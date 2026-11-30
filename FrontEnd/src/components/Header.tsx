@@ -300,7 +300,7 @@ const Header: React.FC = () => {
       ),
     },
     {
-      label: 'Candidate Database',
+      label: 'Talent Pool',
       href: '/candidates',
       icon: (
         <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -1365,7 +1365,7 @@ export default function ClientsPage() {
     setIsSavingEdit(false);
     setEditModalOpen(false);
     setEditingLink(null);
-    showToast(`✓ Updated client portal for ${newClientName}`);
+    showToast(`✓ Updated client details for ${newClientName}`);
   };
 
   const handleOpenDeleteConfirm = (link: SharedClientLink) => {
@@ -1408,7 +1408,7 @@ export default function ClientsPage() {
     setIsDeleting(false);
     setDeleteConfirmOpen(false);
     setLinkToDelete(null);
-    showToast(`✓ Revoked and deleted client portal for ${name}`);
+    showToast(`✓ Deleted client account for ${name}`);
   };
 
   const handleDeleteShare = (id: string, name: string) => {
@@ -1421,7 +1421,7 @@ export default function ClientsPage() {
       try {
         localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updated));
       } catch { }
-      showToast(`Revoked portal link for ${name}`);
+      showToast(`Deleted client ${name}`);
     }
   };
 
@@ -1459,7 +1459,7 @@ export default function ClientsPage() {
             </div>
             <h2 className="text-xl font-bold text-[#101828] mb-2">Administrator Access Required</h2>
             <p className="text-sm text-[#667085] mb-6">
-              The Client Portals section is restricted to administrators. Only administrative accounts can generate and manage client transparency links.
+              The Clients &amp; Requisitions section is restricted to administrators. Only administrative accounts can manage client accounts and requisitions.
             </p>
             <Link
               href="/dashboard"
@@ -1556,7 +1556,7 @@ export default function ClientsPage() {
 
                           {link.clientEmail && (
                             <a
-                              href={`mailto:${link.clientEmail}?subject=${encodeURIComponent(`Hiring & JD Submission Portal: ${link.clientName}`)}&body=${encodeURIComponent(`Hello ${link.contactName || link.clientName},\n\nPlease use your secure link below to upload your Job Descriptions directly into our screening system:\n\n${link.shareUrl}\n\nBest regards,\nRecruitment Team`)}`}
+                              href={`mailto:${link.clientEmail}?subject=${encodeURIComponent(`Job Requisitions Update: ${link.clientName}`)}&body=${encodeURIComponent(`Hello ${link.contactName || link.clientName},\n\nWe are actively working on your open requisitions in our ATS.\n\nBest regards,\nRecruitment Team`)}`}
                               className="p-1.5 rounded-xl text-slate-400 hover:text-[#3563E9] hover:bg-slate-100 transition-colors"
                               title={`Send email to ${link.clientEmail}`}
                             >
@@ -1570,7 +1570,7 @@ export default function ClientsPage() {
                             type="button"
                             onClick={() => handleOpenEditModal(link)}
                             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                            title={`Edit ${link.clientName} portal details`}
+                            title={`Edit ${link.clientName} details`}
                           >
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -1581,7 +1581,7 @@ export default function ClientsPage() {
                             type="button"
                             onClick={() => handleOpenDeleteConfirm(link)}
                             className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title={`Delete ${link.clientName} portal`}
+                            title={`Delete ${link.clientName} client account`}
                           >
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -1594,13 +1594,21 @@ export default function ClientsPage() {
                       <div className="grid grid-cols-2 gap-3 mb-4">
                         {/* Tile 1: JDs Uploaded */}
                         <div
-                          onClick={() => handleOpenJdViewer(link)}
+                          onClick={() => {
+                            if (uploadedCount === 0) {
+                              handleOpenQuickJdModal(link);
+                            } else {
+                              handleOpenJdViewer(link);
+                            }
+                          }}
                           className="bg-[#F8F9FC] hover:bg-[#EFF4FF] border border-[#EAECF0] hover:border-[#D1E0FF] rounded-2xl p-3.5 transition-all cursor-pointer group/tile flex flex-col justify-between"
-                          title="Click to view & upload JDs"
+                          title={uploadedCount > 0 ? "Click to view requisitions & upload JDs" : "Click to upload a JD PDF"}
                         >
                           <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[#667085] group-hover/tile:text-[#3563E9]">
                             <span>Requisitions</span>
-                            <span className="text-[10px] text-[#3563E9] font-bold group-hover/tile:underline">View →</span>
+                            <span className="text-[10px] text-[#3563E9] font-bold group-hover/tile:underline">
+                              {uploadedCount > 0 ? 'View →' : '+ Upload'}
+                            </span>
                           </div>
                           <div className="my-1.5 flex items-baseline gap-1.5">
                             <span className="text-xl font-black text-[#101828]">
@@ -1826,16 +1834,16 @@ export default function ClientsPage() {
                     </div>
                   </div>
 
-                  {/* Row 3: Welcome Note / Submission Instructions */}
+                  {/* Row 3: Internal Guidelines & Account Notes */}
                   <div>
                     <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Instructions / Welcome Note for Client <span className="text-[#667085] font-normal">(Optional)</span>
+                      Internal Account Notes / Hiring Preferences <span className="text-[#667085] font-normal">(Optional)</span>
                     </label>
                     <textarea
                       rows={2}
                       value={welcomeNote}
                       onChange={e => setWelcomeNote(e.target.value)}
-                      placeholder="e.g. Please upload your open role descriptions here. Our agency team will begin screening matching candidates immediately."
+                      placeholder="e.g. Focus on candidates with 5+ years experience and hybrid availability. Priority requisition domains: Full-Stack and Backend."
                       className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20 resize-none"
                     />
                   </div>
@@ -1967,7 +1975,7 @@ export default function ClientsPage() {
                             </div>
                           ) : (
                             <p className="text-[11px] text-[#667085] italic">
-                              No JDs uploaded yet. This assignment will automatically be applied to incoming JDs submitted via this client link.
+                              No JDs uploaded yet. Upload a JD PDF for this client to assign requisitions.
                             </p>
                           )}
                         </div>
@@ -2360,7 +2368,7 @@ export default function ClientsPage() {
                                 </div>
                                 <div className="min-w-0">
                                   <div className="text-xs font-bold text-[#101828] truncate">{docName}</div>
-                                  <div className="text-[11px] text-slate-400">Client uploaded document</div>
+                                  <div className="text-[11px] text-slate-400">Job Description PDF</div>
                                 </div>
                               </div>
                               <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 shrink-0">
