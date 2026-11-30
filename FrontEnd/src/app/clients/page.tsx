@@ -1109,8 +1109,6 @@ export default function ClientsPage() {
       });
       setJobs(atsStore.getJobs());
     }
-
-    showToast('Client JD upload link generated successfully!');
   };
 
   const handleOpenQuickJdModal = (link: SharedClientLink) => {
@@ -1242,7 +1240,7 @@ export default function ClientsPage() {
     try {
       localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updatedWithJd));
       localStorage.setItem('tasknera_client_shares', JSON.stringify(updatedWithJd));
-    } catch {}
+    } catch { }
 
     setIsSubmittingQuickJd(false);
     setQuickJdModalOpen(false);
@@ -1761,8 +1759,7 @@ export default function ClientsPage() {
                 </button>
               </div>
 
-              {!generatedLink ? (
-                <div className="mt-5 space-y-4">
+              <div className="mt-5 space-y-4">
                   {/* Row 1: Company Name & Contact Name */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -1862,45 +1859,6 @@ export default function ClientsPage() {
                     </select>
                   </div>
 
-                  {/* Row 5: Link Expiry */}
-                  <div className="grid grid-cols-1 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-[#101828] mb-1.5">Link Validity</label>
-                      <select
-                        value={expirationDays}
-                        onChange={e => setExpirationDays(Number(e.target.value))}
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      >
-                        <option value={14}>14 Days (Standard)</option>
-                        <option value={30}>30 Days</option>
-                        <option value={60}>60 Days</option>
-                        <option value={90}>90 Days</option>
-                        <option value={0}>No Expiration (Permanent)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Feature Highlights */}
-                  <div className="rounded-xl border border-[#D1E0FF] bg-[#EFF4FF]/60 p-3.5 space-y-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#3563E9]">
-                      What the client can do via this link:
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-[#182230]">
-                      <div className="flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#15966A]" />
-                        <span className="font-medium">Upload new JDs (PDF/Doc/Text)</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#15966A]" />
-                        <span className="font-medium">Live candidate screening status</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#15966A]" />
-                        <span className="font-medium">Review &amp; Schedule interviews</span>
-                      </div>
-                    </div>
-                  </div>
-
                   <div className="mt-6 flex items-center justify-end gap-3 border-t border-[#EAECF0] pt-4">
                     <button
                       type="button"
@@ -1922,102 +1880,8 @@ export default function ClientsPage() {
                     </button>
                   </div>
                 </div>
-              ) : (
-                /* Link Created Success View */
-                <div className="mt-5 space-y-4">
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
-                    <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
-                      <svg className="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                      </svg>
-                      Client JD Upload Link Created for {clientCompanyName}
-                    </div>
-                    <p className="mt-1 text-xs text-emerald-700">
-                      Share this link with {contactPersonName ? `${contactPersonName} at ` : ''}{clientCompanyName}.
-                      They can immediately open this link to upload their open Job Descriptions into HireIQ and monitor screened candidate profiles in real time.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">Shareable Client Portal Link</label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        value={generatedLink}
-                        className="w-full rounded-xl border border-[#EAECF0] bg-slate-50 px-3.5 py-2.5 text-xs font-mono text-[#182230] select-all outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleCopyLink(generatedLink)}
-                        className={`shrink-0 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${copiedLink
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-[#3563E9] hover:bg-[#2851D6] text-white'
-                          }`}
-                      >
-                        {copiedLink ? '✓ Copied' : 'Copy Link'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-2">
-                    <a
-                      href={generatedLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#182230] text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      <span>Preview Client Portal</span>
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                      </svg>
-                    </a>
-
-                    {clientEmail && (
-                      <a
-                        href={`mailto:${clientEmail}?subject=${encodeURIComponent(`Hiring & JD Submission Portal: ${clientCompanyName}`)}&body=${encodeURIComponent(`Hello ${contactPersonName || clientCompanyName},\n\nPlease use your secure hiring link below to upload your Job Descriptions (JDs) directly into our screening system:\n\n${generatedLink}\n\n${welcomeNote ? `${welcomeNote}\n\n` : ''}You will be able to review verified candidate profiles, screening status, and schedule interviews with complete transparency.\n\nBest regards,\nRecruitment Team`)}`}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#EAECF0] hover:bg-slate-50 text-[#182230] text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <svg className="w-3.5 h-3.5 text-[#3563E9]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                        </svg>
-                        <span>Email Link to Client</span>
-                      </a>
-                    )}
-
-                    {clientPhone && (
-                      <a
-                        href={`https://wa.me/${clientPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${contactPersonName || clientCompanyName}, here is your secure hiring portal link to upload your Job Descriptions and track screened candidates: ${generatedLink}`)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <span>Send on WhatsApp</span>
-                      </a>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setGeneratedLink(null)}
-                      className="ml-auto text-xs font-semibold text-[#667085] hover:text-[#101828] cursor-pointer"
-                    >
-                      + Create Another Link
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-end border-t border-[#EAECF0] pt-3">
-                    <button
-                      type="button"
-                      onClick={() => setShareModalOpen(false)}
-                      className="rounded-xl bg-[#101828] px-5 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              )}
+              </div>
             </div>
-          </div>
         )}
 
         {/* Assign JD to Organization Member Modal */}
@@ -2213,8 +2077,8 @@ export default function ClientsPage() {
                         </label>
                         <div className="grid grid-cols-1 gap-2">
                           <label className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${selectedJobScope === 'ALL'
-                              ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
-                              : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
+                            ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
+                            : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
                             }`}>
                             <input
                               type="radio"
@@ -2230,8 +2094,8 @@ export default function ClientsPage() {
                             <label
                               key={job.id}
                               className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${selectedJobScope === job.id
-                                  ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
-                                  : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
+                                ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
+                                : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
                                 }`}
                             >
                               <input
@@ -2380,8 +2244,8 @@ export default function ClientsPage() {
                                 type="button"
                                 onClick={() => setSelectedJdDetailIndex(idx)}
                                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${selectedJdDetailIndex === idx
-                                    ? 'bg-[#3563E9] text-white shadow-sm'
-                                    : 'bg-slate-100 text-[#475467] hover:bg-slate-200 hover:text-[#101828]'
+                                  ? 'bg-[#3563E9] text-white shadow-sm'
+                                  : 'bg-slate-100 text-[#475467] hover:bg-slate-200 hover:text-[#101828]'
                                   }`}
                               >
                                 <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" />
@@ -2659,9 +2523,9 @@ export default function ClientsPage() {
                     </svg>
                   </div>
                   <div>
-                    <h2 className="text-xl font-bold text-[#101828]">Edit Client Portal</h2>
+                    <h2 className="text-xl font-bold text-[#101828]">Edit Client</h2>
                     <p className="text-xs text-[#667085]">
-                      Update client details, contact information, validity, or assigned recruiter
+                      Update client details, contact information, or assigned recruiter
                     </p>
                   </div>
                 </div>
@@ -2766,25 +2630,6 @@ export default function ClientsPage() {
                     ))}
                   </select>
                 </div>
-
-                {/* Row 5: Link Validity */}
-                <div>
-                  <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                    Link Validity / Expiration
-                  </label>
-                  <select
-                    value={editExpirationOption}
-                    onChange={e => setEditExpirationOption(e.target.value)}
-                    className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                  >
-                    <option value="keep">Keep Current ({editingLink.expiresAt})</option>
-                    <option value="14">Set / Extend by 14 Days</option>
-                    <option value="30">Set / Extend by 30 Days</option>
-                    <option value="60">Set / Extend by 60 Days</option>
-                    <option value="90">Set / Extend by 90 Days</option>
-                    <option value="never">Permanent (Never expires)</option>
-                  </select>
-                </div>
               </div>
 
               <div className="mt-6 flex items-center justify-end gap-3 border-t border-[#EAECF0] pt-4">
@@ -2840,10 +2685,10 @@ export default function ClientsPage() {
                   </svg>
                 </div>
                 <h3 className="text-lg font-bold text-slate-900 mb-1">
-                  Delete Client Portal?
+                  Delete Client?
                 </h3>
                 <p className="text-xs text-slate-500 leading-relaxed max-w-xs mx-auto">
-                  Are you sure you want to delete the portal for <span className="font-bold text-slate-800">{linkToDelete.clientName}</span>? This will immediately revoke the public upload link and remove this client.
+                  Are you sure you want to delete <span className="font-bold text-slate-800">{linkToDelete.clientName}</span>? This will remove this client and their associated requisition history.
                 </p>
                 <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-left text-[11px] space-y-1">
                   <div className="flex justify-between text-slate-600">
@@ -2856,10 +2701,6 @@ export default function ClientsPage() {
                       <span className="font-medium text-slate-900">{linkToDelete.contactName}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-slate-600">
-                    <span>Expires:</span>
-                    <span className="font-medium text-slate-900">{linkToDelete.expiresAt}</span>
-                  </div>
                 </div>
               </div>
               <div className="border-t border-slate-100 px-6 py-4 bg-slate-50 flex items-center justify-end gap-2.5">

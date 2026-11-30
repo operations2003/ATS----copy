@@ -87,7 +87,7 @@ export const parseJobDescriptionController = async (
           });
           return;
         }
-      } catch (e) {}
+      } catch (e) { }
     }
 
     let rawText = "";
@@ -400,14 +400,14 @@ export const parseJobDescriptionController = async (
     const aiExperienceBounds =
       typeof aiMin === "number" && Number.isFinite(aiMin) && aiMin > 0
         ? {
-            min: aiMin,
-            max:
-              typeof aiMax === "number" &&
+          min: aiMin,
+          max:
+            typeof aiMax === "number" &&
               Number.isFinite(aiMax) &&
               aiMax >= aiMin
-                ? aiMax
-                : null,
-          }
+              ? aiMax
+              : null,
+        }
         : null;
 
     const experienceBounds =
@@ -423,8 +423,8 @@ export const parseJobDescriptionController = async (
 
       const experienceText = String(
         result.data.experience ||
-          normalizedExperience?.description ||
-          requiredExperienceLabel,
+        normalizedExperience?.description ||
+        requiredExperienceLabel,
       ).trim();
 
       // Identify technology/domain-specific experience.
@@ -674,30 +674,30 @@ export const createJob = async (
     // Format requirements if passed
     let requirementsData = Array.isArray(requirements)
       ? deduplicateRequirements(
-          requirements
-            .map((r: any) => ({
-              requirement: String(r.requirement || r.text || "").trim(),
-              category: r.category ? String(r.category).trim() : "Other",
-              is_mandatory: Boolean(r.is_mandatory ?? r.isMandatory ?? false),
-              weight: typeof r.weight === "number" ? r.weight : (Boolean(r.is_mandatory ?? r.isMandatory) ? 2.0 : 1.0),
-              evidence_required: Boolean(
-                r.evidence_required ?? r.evidenceRequired ?? false,
-              ),
-              source_evidence: String(
-                r.sourceEvidence ||
-                  r.source_evidence ||
-                  r.requirement ||
-                  r.text ||
-                  "",
-              ).trim(),
-              needs_verification: Boolean(
-                r.needsVerification ?? r.needs_verification ?? false,
-              ),
-              aliases: Array.isArray(r.aliases) ? r.aliases : [],
-              context: r.context ? String(r.context).trim() : null,
-            }))
-            .filter((r: any) => r.requirement.length > 0)
-        )
+        requirements
+          .map((r: any) => ({
+            requirement: String(r.requirement || r.text || "").trim(),
+            category: r.category ? String(r.category).trim() : "Other",
+            is_mandatory: Boolean(r.is_mandatory ?? r.isMandatory ?? false),
+            weight: typeof r.weight === "number" ? r.weight : (Boolean(r.is_mandatory ?? r.isMandatory) ? 2.0 : 1.0),
+            evidence_required: Boolean(
+              r.evidence_required ?? r.evidenceRequired ?? false,
+            ),
+            source_evidence: String(
+              r.sourceEvidence ||
+              r.source_evidence ||
+              r.requirement ||
+              r.text ||
+              "",
+            ).trim(),
+            needs_verification: Boolean(
+              r.needsVerification ?? r.needs_verification ?? false,
+            ),
+            aliases: Array.isArray(r.aliases) ? r.aliases : [],
+            context: r.context ? String(r.context).trim() : null,
+          }))
+          .filter((r: any) => r.requirement.length > 0)
+      )
       : [];
 
     // Semantic AI Representation
@@ -792,25 +792,7 @@ export const createJob = async (
           });
           return;
         }
-      } catch (e) {}
-
-      try {
-        const org = await prisma.organization.findUnique({
-          where: { id: targetOrgId },
-        });
-        if (org && org.maxActiveJobs) {
-          const consumedJds = await getConsumedJdCount(targetOrgId);
-          if (consumedJds >= org.maxActiveJobs) {
-            res.status(400).json({
-              error: `Job requisition limit reached. Your organization is allowed ${org.maxActiveJobs} evaluated Job Descriptions on the ${org.subscriptionPlan || 'STARTER'} plan. You have already evaluated ${consumedJds} / ${org.maxActiveJobs} JDs. Please upgrade your subscription to add more JDs.`,
-              code: 'JD_LIMIT_REACHED',
-            });
-            return;
-          }
-        }
-      } catch (quotaErr) {
-        // Continue if checking fails non-fatally
-      }
+      } catch (e) { }
     }
 
     try {
@@ -1289,9 +1271,9 @@ export const getAllJobs = async (
           (fj.client &&
             gJob.client &&
             fj.client.trim().toLowerCase() ===
-              gJob.client.trim().toLowerCase() &&
+            gJob.client.trim().toLowerCase() &&
             (fj.position || fj.title || "").trim().toLowerCase() ===
-              (gJob.position || gJob.title || "").trim().toLowerCase()),
+            (gJob.position || gJob.title || "").trim().toLowerCase()),
       );
       if (!alreadyExists) {
         // Enforce user and tenant isolation:
@@ -1798,9 +1780,9 @@ export const updateJob = async (
         ...(client !== undefined ? { client: String(client).trim() } : {}),
         ...(position !== undefined
           ? {
-              position: String(position).trim(),
-              title: String(position).trim(),
-            }
+            position: String(position).trim(),
+            title: String(position).trim(),
+          }
           : {}),
         ...(location !== undefined
           ? { location: String(location).trim() }

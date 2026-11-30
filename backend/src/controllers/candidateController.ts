@@ -92,7 +92,7 @@ export const saveCandidateToPersistentPool = (candidate: CandidateRecord): void 
       try {
         const fileContent = fs.readFileSync(targetFile, 'utf-8');
         existingList = JSON.parse(fileContent);
-      } catch {}
+      } catch { }
     }
     const idx = existingList.findIndex(c =>
       c.id === candidate.id ||
@@ -592,10 +592,10 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
     for (const c of rawList) {
       const key = (c.email && c.email.trim().toLowerCase()) ||
-                  (c.fileHash && c.fileHash.trim()) ||
-                  (c.fileName && c.fileName.trim().toLowerCase()) ||
-                  (c.name && c.name.trim().toLowerCase()) ||
-                  c.id;
+        (c.fileHash && c.fileHash.trim()) ||
+        (c.fileName && c.fileName.trim().toLowerCase()) ||
+        (c.name && c.name.trim().toLowerCase()) ||
+        c.id;
 
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -819,10 +819,10 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
 
     for (const c of rawList) {
       const key = (c.email && c.email.trim().toLowerCase()) ||
-                  (c.fileHash && c.fileHash.trim()) ||
-                  (c.fileName && c.fileName.trim().toLowerCase()) ||
-                  (c.name && c.name.trim().toLowerCase()) ||
-                  c.id;
+        (c.fileHash && c.fileHash.trim()) ||
+        (c.fileName && c.fileName.trim().toLowerCase()) ||
+        (c.name && c.name.trim().toLowerCase()) ||
+        c.id;
 
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -932,7 +932,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
               context: r.context || null
             }));
           }
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1023,7 +1023,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
           (c as any).decision = decision;
           (c as any).recommendation = decision;
           (c as any).mandatoryCompliance = compliance;
-        } catch {}
+        } catch { }
       }
 
       const isFailed = c.parsingStatus === 'FAILED';
@@ -1157,7 +1157,7 @@ export async function evaluateAndEnrichCandidateRecord(
       try {
         const parsed = typeof req.body.requirements === 'string' ? JSON.parse(req.body.requirements) : req.body.requirements;
         if (Array.isArray(parsed) && parsed.length > 0) customReqs = parsed;
-      } catch {}
+      } catch { }
     }
 
     const jobTitle = targetJob?.position || targetJob?.title || reqJobPosition || 'Job Requisition';
@@ -1252,7 +1252,7 @@ export async function evaluateAndEnrichCandidateRecord(
               context: r.context || null
             }));
           }
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1494,7 +1494,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         }
       }
     }
-    
+
     // Support files from multer array, any fields, or single file fallback
     let files: Express.Multer.File[] = [];
     if (Array.isArray(req.files)) {
@@ -1514,66 +1514,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     if (!files || files.length === 0) {
       res.status(400).json({ error: 'No files provided for candidate CV upload. Ensure field is named "files" or "files[]"' });
       return;
-    }
-
-    // ── SUBSCRIPTION RESUME QUOTA ENFORCEMENT (STARTER: 500, PROFESSIONAL: 2500) ──
-    if (!isSuperAdmin) {
-      const org = await prisma.organization.findUnique({
-        where: { id: userOrgId },
-        select: { subscriptionPlan: true, maxResumesPerMonth: true, maxActiveJobs: true, status: true }
-      });
-
-      const planName = (org?.subscriptionPlan || 'STARTER').toUpperCase();
-      const planLimit = org?.maxResumesPerMonth ?? (planName === 'PROFESSIONAL' ? 2500 : 500);
-
-      const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-      const currentMonthUsage = await prisma.candidate.count({
-        where: {
-          organizationId: userOrgId,
-          created_at: {
-            gte: startOfMonth,
-            lte: endOfMonth
-          }
-        }
-      });
-
-      if (currentMonthUsage + files.length > planLimit) {
-        res.status(403).json({
-          error: `Monthly resume quota reached for your ${planName} plan.`,
-          message: `Your ${planName} plan allows ${planLimit.toLocaleString()} candidate resumes per month. You have processed ${currentMonthUsage.toLocaleString()} / ${planLimit.toLocaleString()} resumes this month. Uploading ${files.length} more resume(s) would exceed your quota. Please upgrade your subscription to the Professional Plan (2,500 resumes/month) to continue evaluating candidates.`,
-          quotaExceeded: true,
-          plan: planName,
-          limit: planLimit,
-          used: currentMonthUsage,
-          remaining: Math.max(0, planLimit - currentMonthUsage)
-        });
-        return;
-      }
-
-      // ── SUBSCRIPTION JD QUOTA ENFORCEMENT (STARTER: 20, PROFESSIONAL: 100) ──
-      if (dbJobId) {
-        try {
-          const isEvaluated = await isJdAlreadyEvaluated(dbJobId);
-          if (!isEvaluated) {
-            const maxJobs = org?.maxActiveJobs ?? (planName === 'PROFESSIONAL' ? 100 : 20);
-            const currentConsumed = await getConsumedJdCount(userOrgId);
-            if (currentConsumed >= maxJobs) {
-              res.status(403).json({
-                error: `Job Description quota reached for your ${planName} plan.`,
-                message: `Your organization has already consumed the limit of ${maxJobs} evaluated Job Descriptions on the ${planName} Plan. Evaluating CVs against a new Job Description requires upgrading your subscription.`,
-                quotaExceeded: true,
-                code: 'JD_QUOTA_EXCEEDED'
-              });
-              return;
-            }
-          }
-        } catch (jdQuotaErr: any) {
-          console.warn('[uploadCandidateCVs] JD quota check notice:', jdQuotaErr.message);
-        }
-      }
     }
 
     console.log(`\n=============================================================`);
@@ -1601,12 +1541,12 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       const fileMd5 = crypto.createHash('md5').update(file.buffer).digest('hex');
 
       console.log(`\n--- [Processing File] ${fileName} (${fileSize} bytes, Hash: ${fileHash.substring(0, 10)}) ---`);
-      
+
       // Persist original file buffer immediately
       if (file.buffer) {
         persistOriginalResumeFile(file.buffer, fileName, undefined, fileHash);
       }
-      
+
       // ── DUPLICATE CANDIDATE CHECK (FILE HASH / FILENAME / CLIENT VALIDATION) ──
       const normalizedFileName = fileName.trim().toLowerCase();
       let dbCandidateId: string | null = null;
@@ -1731,7 +1671,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       if (existingProfile) {
         console.log(`[CV Processing] Existing CV detected for: ${fileName}.`);
         const existingCandId = existingDbCandidate?.id || existingProfile.id;
-        
+
         // 1. If uploading to Talent Pool and candidate already exists:
         if (isPoolUpload) {
           console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=duplicate`);
@@ -2834,7 +2774,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
           where: { id: candidateId },
           include: { user: true }
         });
-      } catch (err) {}
+      } catch (err) { }
     }
     if (!existingCandidate) {
       existingCandidate = await findCandidateRecord(candidateId, jobId);
@@ -2859,7 +2799,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
 
     const standardDecision: 'REVIEW' | 'SUBMIT' | 'REJECT' =
       (rawDecision === 'ACCEPT' || rawDecision === 'SUBMIT') ? 'SUBMIT' :
-      (rawDecision === 'DO NOT SUBMIT' || rawDecision === 'REJECT') ? 'REJECT' : 'REVIEW';
+        (rawDecision === 'DO NOT SUBMIT' || rawDecision === 'REJECT') ? 'REJECT' : 'REVIEW';
 
     // 1. Update in-memory stores
     if (jobId && CANDIDATE_STORE.has(jobId)) {
@@ -2987,7 +2927,7 @@ export async function findCandidateRecord(candidateId: string, jobId?: string, t
         return foundInPool;
       }
     }
-  } catch {}
+  } catch { }
 
   return null;
 }

@@ -238,7 +238,7 @@ export async function markJdAsConsumed(
 }
 
 /**
- * Concurrency-safe quota check inside a transaction or query
+ * Concurrency-safe quota check inside a transaction or query - unlimited users enabled
  */
 export async function checkUserQuota(
   tx: any,
@@ -249,44 +249,29 @@ export async function checkUserQuota(
     where: { id: organizationId }
   });
 
-  if (!org) {
-    throw new Error(`Organization "${organizationId}" not found.`);
-  }
-
-  if (org.status !== 'ACTIVE') {
-    throw new Error(`Organization is currently ${org.status.toLowerCase()}. User provisioning is suspended.`);
-  }
-
   // Count ALL accounts belonging to this organization (including Client Admin)
   const currentUsers = await tx.user.count({
     where: { organizationId }
   });
 
-  if (currentUsers >= org.maxUsers) {
-    throw new Error(
-      `User limit reached. Your organization is allowed ${org.maxUsers} user accounts and currently has ${currentUsers}. Please contact your platform administrator to increase your limit.`
-    );
-  }
-
   const isRecruiterRole = ['RECRUITER', 'MEMBER', 'TEAM_LEADER'].includes(role.toUpperCase());
   let currentRecruiters = 0;
 
-  if (isRecruiterRole && org.maxRecruiters > 0) {
+  if (isRecruiterRole) {
     currentRecruiters = await tx.user.count({
       where: {
         organizationId,
         role: { in: ['RECRUITER', 'MEMBER', 'TEAM_LEADER'] }
       }
     });
-
-    if (currentRecruiters >= org.maxRecruiters) {
-      throw new Error(
-        `Recruiter limit reached. Your organization is allowed ${org.maxRecruiters} recruiter accounts and currently has ${currentRecruiters}. Please contact your platform administrator to increase your limit.`
-      );
-    }
   }
 
-  return { org, currentUsers, currentRecruiters };
+  // Unlimited users and recruiters allowed for all accounts
+  return {
+    org: org || { id: organizationId, status: 'ACTIVE', maxUsers: 999999, maxRecruiters: 999999 },
+    currentUsers,
+    currentRecruiters
+  };
 }
 
 /**
@@ -355,19 +340,19 @@ export async function getOrganizationQuota(organizationId: string) {
     subscriptionPlan: planKey,
     billingCycle: org.billingCycle,
     subscriptionExpiry: org.subscriptionExpiry,
-    totalLimit: org.maxUsers,
+    totalLimit: 999999,
     currentUsers: totalUsers,
-    availableSlots: Math.max(0, org.maxUsers - totalUsers),
-    maxRecruiters: org.maxRecruiters,
+    availableSlots: 999999,
+    maxRecruiters: 999999,
     currentRecruiters: recruiterCount,
-    availableRecruiterSlots: Math.max(0, org.maxRecruiters - recruiterCount),
-    maxActiveJobs: org.maxActiveJobs,
+    availableRecruiterSlots: 999999,
+    maxActiveJobs: 999999,
     currentActiveJobs: consumedJobsCount,
-    availableJobSlots: Math.max(0, org.maxActiveJobs - consumedJobsCount),
-    maxResumesPerMonth,
+    availableJobSlots: 999999,
+    maxResumesPerMonth: 999999,
     currentMonthResumes,
-    availableResumes,
-    percentUsed,
+    availableResumes: 999999,
+    percentUsed: 0,
     resetsOn
   };
 }
@@ -800,15 +785,15 @@ export async function getAllOrganizationsWithStats() {
       return {
         ...org,
         allowJdUpload: (org as any).allowJdUpload ?? true,
-        maxResumesPerMonth: org.maxResumesPerMonth || (PLAN_LIMITS[org.subscriptionPlan?.toUpperCase()]?.maxResumesPerMonth ?? 500),
+        maxResumesPerMonth: 999999,
         currentMonthResumes,
-        availableResumes: Math.max(0, (org.maxResumesPerMonth || 500) - currentMonthResumes),
+        availableResumes: 999999,
         currentUsers: totalUsers,
-        availableUserSlots: Math.max(0, org.maxUsers - totalUsers),
+        availableUserSlots: 999999,
         currentRecruiters: recruiterCount,
-        availableRecruiterSlots: Math.max(0, org.maxRecruiters - recruiterCount),
+        availableRecruiterSlots: 999999,
         currentActiveJobs: consumedJobsCount,
-        availableJobSlots: Math.max(0, org.maxActiveJobs - consumedJobsCount),
+        availableJobSlots: 999999,
         totalCandidates: candidatesCount,
         totalEvaluations: evaluationsCount,
         clientAdmin
@@ -834,40 +819,40 @@ export async function deleteOrganization(organizationId: string, superAdminUserI
   // 1. Delete dependent evaluation, activity, share, and batch records
   await prisma.candidateHiringActivity.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   await prisma.evaluation.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // Deleting shares cascades to items
   await prisma.clientCandidateShare.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // Deleting batches cascades to items
   await prisma.bulkUploadBatch.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   await prisma.candidateApplication.deleteMany({
     where: { job: { organizationId } }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 2. Delete candidates
   await prisma.candidate.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 3. Delete jobs
   await prisma.job.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 4. Delete audit logs
   await prisma.auditLog.deleteMany({
     where: { organizationId }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 5. Delete non-super-admin users belonging to this organization
   await prisma.user.deleteMany({
@@ -876,7 +861,7 @@ export async function deleteOrganization(organizationId: string, superAdminUserI
       role: { not: 'SUPER_ADMIN' },
       email: { notIn: ['operations@tasknera.com', 'demo@gmail.com', 'admin@gmail.com'] }
     }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 6. Detach any super-admin user that had this organizationId
   await prisma.user.updateMany({
@@ -885,7 +870,7 @@ export async function deleteOrganization(organizationId: string, superAdminUserI
       role: 'SUPER_ADMIN'
     },
     data: { organizationId: null }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // 7. Delete organization record
   await prisma.organization.delete({
@@ -912,12 +897,12 @@ export async function deleteAllOrganizations(superAdminUserId?: string): Promise
       role: { not: 'SUPER_ADMIN' },
       email: { notIn: ['operations@tasknera.com', 'demo@gmail.com', 'admin@gmail.com'] }
     }
-  }).catch(() => {});
+  }).catch(() => { });
 
   await prisma.user.updateMany({
     where: { role: 'SUPER_ADMIN' },
     data: { organizationId: null }
-  }).catch(() => {});
+  }).catch(() => { });
 
   return { success: true, deletedCount: count };
 }

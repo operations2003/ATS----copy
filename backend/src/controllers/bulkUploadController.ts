@@ -43,32 +43,6 @@ export const createBulkBatch = async (req: AuthRequest, res: Response): Promise<
         res.status(403).json({ error: 'Forbidden: Cannot access job from another organization' });
         return;
       }
-
-      // ── SUBSCRIPTION JD QUOTA ENFORCEMENT ──
-      if (!isSuperAdmin) {
-        try {
-          const isEvaluated = await isJdAlreadyEvaluated(jobId);
-          if (!isEvaluated) {
-            const org = await prisma.organization.findUnique({
-              where: { id: userOrgId },
-              select: { maxActiveJobs: true, subscriptionPlan: true },
-            });
-            const maxJobs = org?.maxActiveJobs ?? 20;
-            const currentConsumed = await getConsumedJdCount(userOrgId);
-            if (currentConsumed >= maxJobs) {
-              res.status(403).json({
-                error: `Job Description quota reached for your ${org?.subscriptionPlan || 'STARTER'} plan.`,
-                message: `Your organization has already consumed the limit of ${maxJobs} evaluated Job Descriptions. Evaluating CVs against a new Job Description requires upgrading your subscription.`,
-                quotaExceeded: true,
-                code: 'JD_QUOTA_EXCEEDED',
-              });
-              return;
-            }
-          }
-        } catch (jdQuotaErr: any) {
-          console.warn('[createBulkBatch] JD quota check notice:', jdQuotaErr.message);
-        }
-      }
     }
 
     const totalFiles = parseInt(req.body?.totalFiles || '0', 10);
@@ -123,40 +97,6 @@ export const uploadFilesToBatch = async (req: AuthRequest, res: Response): Promi
     if (files.length === 0) {
       res.status(400).json({ error: 'No files provided for batch upload' });
       return;
-    }
-
-    // ── SUBSCRIPTION RESUME QUOTA ENFORCEMENT ──
-    if (!isSuperAdmin) {
-      const org = await prisma.organization.findUnique({
-        where: { id: userOrgId },
-        select: { subscriptionPlan: true, maxResumesPerMonth: true }
-      });
-
-      const planName = (org?.subscriptionPlan || 'STARTER').toUpperCase();
-      const planLimit = org?.maxResumesPerMonth ?? (planName === 'PROFESSIONAL' ? 2500 : 500);
-
-      const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-      const currentMonthUsage = await prisma.candidate.count({
-        where: {
-          organizationId: userOrgId,
-          created_at: {
-            gte: startOfMonth,
-            lte: endOfMonth
-          }
-        }
-      });
-
-      if (currentMonthUsage + files.length > planLimit) {
-        res.status(403).json({
-          error: `Monthly resume quota reached for your ${planName} plan.`,
-          message: `Your ${planName} plan allows ${planLimit.toLocaleString()} resumes per month. Current usage: ${currentMonthUsage.toLocaleString()} / ${planLimit.toLocaleString()}. Please upgrade to the Professional Plan (2,500 resumes/month).`,
-          quotaExceeded: true
-        });
-        return;
-      }
     }
 
     const addedItems = [];

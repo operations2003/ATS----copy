@@ -79,13 +79,6 @@ export default function AdminPage() {
   const [deleteError, setDeleteError] = useState('');
   const [deleteSuccess, setDeleteSuccess] = useState('');
 
-  // Subscription Plan Modal State
-  const [showPlanModal, setShowPlanModal] = useState(false);
-  const [planUpdating, setPlanUpdating] = useState(false);
-  const [inquiryLoading, setInquiryLoading] = useState(false);
-  const [planSuccess, setPlanSuccess] = useState('');
-  const [planError, setPlanError] = useState('');
-
   // Live state from Store
   const [recruiters, setRecruiters] = useState<RecruiterMetric[]>([]);
   const [jobs, setJobs] = useState<JobItem[]>([]);
@@ -224,72 +217,6 @@ export default function AdminPage() {
       console.warn('Failed to fetch quota:', err);
     } finally {
       setLoadingQuota(false);
-    }
-  };
-
-  const handleSwitchPlan = async (newPlan: 'STARTER' | 'PROFESSIONAL') => {
-    setPlanUpdating(true);
-    setPlanError('');
-    setPlanSuccess('');
-    try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const res = await fetch(`${backendUrl}/users/subscription`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ plan: newPlan })
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to update subscription plan');
-      }
-
-      setPlanSuccess(`Successfully switched to ${newPlan === 'STARTER' ? 'Starter Pack (500 resumes/month)' : 'Professional Pack (2,500 resumes/month)'}!`);
-      await fetchQuota();
-      setTimeout(() => {
-        setShowPlanModal(false);
-        setPlanSuccess('');
-      }, 1500);
-    } catch (err: any) {
-      setPlanError(err?.message || 'Failed to switch subscription plan');
-    } finally {
-      setPlanUpdating(false);
-    }
-  };
-
-  const handleRequestUpgrade = async (plan: string) => {
-    setInquiryLoading(true);
-    setPlanError('');
-    setPlanSuccess('');
-    try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const res = await fetch(`${backendUrl}/auth/subscription-inquiry`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
-          plan,
-          notes: `Client admin requested upgrade to ${plan} pack (2,500 resumes/month) for ${quota?.organizationName || 'organization'}`
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to submit upgrade inquiry');
-      }
-
-      setPlanSuccess('Upgrade inquiry submitted! TaskNera Super Admin has been notified and will upgrade your account shortly.');
-    } catch (err: any) {
-      setPlanError(err?.message || 'Failed to submit upgrade inquiry. Please contact operations@tasknera.com directly.');
-    } finally {
-      setInquiryLoading(false);
     }
   };
 
@@ -871,40 +798,21 @@ export default function AdminPage() {
           <div className="flex shrink-0 flex-wrap items-center gap-2.5">
             <button
               type="button"
-              disabled={quota ? quota.availableSlots <= 0 : false}
               onClick={() => {
                 setAddMemberError('');
                 setAddMemberSuccess('');
                 setShowAddMemberModal(true);
               }}
-              title={quota && quota.availableSlots <= 0
-                ? `User quota reached (${quota.totalLimit} accounts). Please contact platform administrator to increase limit.`
-                : 'Provision new team member'}
-              className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-bold transition ${
-                quota && quota.availableSlots <= 0
-                  ? 'cursor-not-allowed bg-slate-300 text-slate-500'
-                  : 'cursor-pointer border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-[#DDC6E7] hover:bg-[#F4ECF8] hover:text-[#54236C]'
-              }`}
+              title="Provision new team member"
+              className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-bold transition cursor-pointer border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-[#DDC6E7] hover:bg-[#F4ECF8] hover:text-[#54236C]"
             >
               <span className="text-base leading-none font-black">+</span>
-              <span>{quota && quota.availableSlots <= 0 ? 'User Quota Reached' : 'Add Team Member'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPlanError('');
-                setPlanSuccess('');
-                setShowPlanModal(true);
-              }}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#54236C] px-4 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-[#54236C]/90"
-            >
-              <span aria-hidden="true">★</span>
-              <span>{isSuperAdmin ? 'Switch Plan' : quota?.subscriptionPlan === 'PROFESSIONAL' ? 'View Plan Quota' : 'Upgrade to Pro (2,500)'}</span>
+              <span>Add Team Member</span>
             </button>
           </div>
         </div>
 
-        {/* ── ORGANIZATION QUOTA & CREDENTIAL LIMIT BANNER ── */}
+        {/* ── ORGANIZATION OVERVIEW BANNER ── */}
         {quota && (
           <div className="mb-8 p-5 bg-white border border-slate-200/90 rounded-3xl shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
             <div className="flex items-center gap-3.5">
@@ -917,10 +825,10 @@ export default function AdminPage() {
                 <div className="flex items-center gap-2">
                   <h3 className="text-base font-black text-slate-900">{quota.organizationName || 'Client Organization'}</h3>
                   <span className="px-2.5 py-0.5 rounded-full bg-[#F4ECF8] text-[#54236C] text-[10px] font-black uppercase tracking-wider">
-                    {quota.subscriptionPlan} Plan
+                    Unlimited Plan
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                    {quota.status}
+                    Active
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
@@ -931,40 +839,36 @@ export default function AdminPage() {
 
             <div className="flex flex-wrap items-center gap-4 sm:gap-6 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
               <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">User Credential Quota</div>
+                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Active Team Members</div>
                 <div className="text-sm font-black text-slate-900 mt-0.5">
-                  {quota.currentUsers} / {quota.totalLimit} <span className="text-xs font-normal text-slate-500">accounts</span>
+                  {quota.currentUsers} <span className="text-xs font-normal text-slate-500">accounts (Unlimited)</span>
                 </div>
               </div>
 
               <div className="h-8 w-px bg-slate-200 hidden sm:block"></div>
 
               <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Available Slots</div>
-                <div className={`text-sm font-black mt-0.5 ${quota.availableSlots <= 0 ? 'text-rose-600 font-black' : 'text-emerald-600 font-black'}`}>
-                  {quota.availableSlots} {quota.availableSlots === 1 ? 'slot' : 'slots'} remaining
+                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">User Provisioning</div>
+                <div className="text-sm font-black text-emerald-600 mt-0.5">
+                  Unlimited Slots
                 </div>
               </div>
 
               <div className="h-8 w-px bg-slate-200 hidden sm:block"></div>
 
               <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Evaluated JDs Quota</div>
+                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Evaluated JDs</div>
                 <div className="text-sm font-black text-slate-900 mt-0.5">
-                  {quota.currentActiveJobs} / {quota.maxActiveJobs}
+                  {quota.currentActiveJobs} active
                 </div>
               </div>
 
               <div className="h-8 w-px bg-slate-200 hidden sm:block"></div>
 
               <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Monthly Resume Quota</div>
-                <div className="text-sm font-black text-slate-900 mt-0.5 flex items-baseline gap-1">
-                  <span>{(quota.currentMonthResumes ?? 0).toLocaleString()} / {quota.maxResumesPerMonth.toLocaleString()}</span>
-                  <span className="text-[10px] font-bold text-slate-500">CVs</span>
-                </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">
-                  {quota.availableResumes !== undefined ? `${quota.availableResumes.toLocaleString()} remaining` : 'Monthly quota'}
+                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Resume Reviews</div>
+                <div className="text-sm font-black text-emerald-600 mt-0.5">
+                  Unlimited CVs
                 </div>
               </div>
 
@@ -1510,27 +1414,15 @@ export default function AdminPage() {
                 </button>
               </div>
 
-              {/* Quota Status Notice */}
-              {quota && (
-                <div className={`mb-4 p-3 rounded-xl border text-xs flex items-center justify-between ${
-                  quota.availableSlots <= 0
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : 'bg-[#F4ECF8] border-[#DDC6E7] text-[#54236C]'
-                }`}>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold">{quota.availableSlots <= 0 ? '⚠️' : 'ℹ️'}</span>
-                    <span>
-                      {quota.availableSlots <= 0 ? (
-                        <strong>User limit reached ({quota.totalLimit}/{quota.totalLimit}). No available slots. Contact platform administrator.</strong>
-                      ) : (
-                        <span>
-                          Organization user quota: <strong>{quota.currentUsers} / {quota.totalLimit}</strong> ({quota.availableSlots} slots available)
-                        </span>
-                      )}
-                    </span>
-                  </div>
+              {/* User Provisioning Notice */}
+              <div className="mb-4 p-3 rounded-xl border border-[#DDC6E7] bg-[#F4ECF8] text-[#54236C] text-xs flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold">✓</span>
+                  <span>
+                    Team Accounts: <strong>{quota ? quota.currentUsers : recruiters.length} active members</strong> (Unlimited user provisioning enabled)
+                  </span>
                 </div>
-              )}
+              </div>
 
               {addMemberError && (
                 <div className="mb-4 p-3 bg-rose-50 rounded-xl border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
@@ -1611,7 +1503,7 @@ export default function AdminPage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={addMemberLoading || (quota ? quota.availableSlots <= 0 : false)}
+                    disabled={addMemberLoading}
                     className="px-5 py-2.5 bg-brand-orange hover:bg-brand-orange-hover text-white text-xs font-black rounded-xl shadow-orange transition-all cursor-pointer disabled:opacity-60 flex items-center gap-2"
                   >
                     {addMemberLoading ? (
@@ -1622,8 +1514,6 @@ export default function AdminPage() {
                         </svg>
                         <span>Provisioning Member...</span>
                       </>
-                    ) : quota && quota.availableSlots <= 0 ? (
-                      <span>Quota Full (0 Slots)</span>
                     ) : (
                       <span>Save &amp; Create Member</span>
                     )}
@@ -1895,166 +1785,6 @@ export default function AdminPage() {
                     </>
                   )}
                 </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ── SUBSCRIPTION PLAN MODAL (STARTER: 500 / PRO: 2,500) ── */}
-        {showPlanModal && (
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setShowPlanModal(false);
-            }}
-            className="fixed inset-0 z-[250] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
-          >
-            <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 max-w-2xl w-full shadow-2xl relative animate-in zoom-in-95 duration-150">
-              <button
-                onClick={() => setShowPlanModal(false)}
-                className="absolute top-5 right-5 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-sm font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-
-              <div className="mb-6">
-                <span className={`px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider ${
-                  isSuperAdmin ? 'bg-[#F4ECF8] text-[#54236C]' : 'bg-slate-100 text-slate-700'
-                }`}>
-                  {isSuperAdmin ? 'Super Admin Plan Manager' : 'Subscription & Quota Details'}
-                </span>
-                <h3 className="text-xl font-black text-slate-900 mt-2">
-                  {isSuperAdmin ? 'Manage Company Subscription Plan' : 'Hiring Quota & Resume Allowance'}
-                </h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  {isSuperAdmin
-                    ? 'Switch company between Starter (500 resumes/month) and Professional (2,500 resumes/month) tiers.'
-                    : 'Review your monthly resume screening allocation and request plan upgrades.'}
-                </p>
-              </div>
-
-              {!isSuperAdmin && (
-                <div className="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3 text-xs text-amber-900">
-                  <span className="text-base leading-none mt-0.5">🔒</span>
-                  <div>
-                    <div className="font-bold text-amber-950">Subscription changes are restricted to Super Administrators</div>
-                    <p className="mt-0.5 text-amber-800 leading-relaxed">
-                      Company subscription plans can only be switched by TaskNera Super Administrators. You can submit an upgrade inquiry below or contact <a href="mailto:operations@tasknera.com" className="font-bold underline text-amber-950">operations@tasknera.com</a>.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {planSuccess && (
-                <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold">
-                  ✓ {planSuccess}
-                </div>
-              )}
-              {planError && (
-                <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold">
-                  ⚠ {planError}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-                {/* Starter Pack */}
-                <div className={`p-5 rounded-2xl border-2 transition-all relative ${
-                  quota?.subscriptionPlan === 'STARTER'
-                    ? 'border-brand-orange bg-blue-50/20 shadow-xs'
-                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                }`}>
-                  {quota?.subscriptionPlan === 'STARTER' && (
-                    <span className="absolute -top-3 right-4 px-2.5 py-0.5 rounded-full bg-brand-orange text-white text-[10px] font-black uppercase">
-                      Current Plan
-                    </span>
-                  )}
-                  <h4 className="text-base font-black text-slate-900">Starter Pack</h4>
-                  <div className="text-2xl font-black text-slate-900 mt-1">
-                    500 <span className="text-xs font-semibold text-slate-500">resumes / month</span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                    Essential resume intelligence for boutique agencies and small hiring teams.
-                  </p>
-                  <ul className="text-xs text-slate-600 space-y-1.5 mt-4 pt-4 border-t border-slate-100">
-                    <li className="flex items-center gap-1.5">✓ <strong>500</strong> candidate resumes per month</li>
-                    <li className="flex items-center gap-1.5">✓ Up to <strong>5</strong> recruiter accounts</li>
-                    <li className="flex items-center gap-1.5">✓ Up to <strong>20</strong> evaluated job requisitions</li>
-                    <li className="flex items-center gap-1.5">✓ Deterministic ATS scoring engine</li>
-                  </ul>
-                  {isSuperAdmin ? (
-                    <button
-                      disabled={quota?.subscriptionPlan === 'STARTER' || planUpdating}
-                      onClick={() => handleSwitchPlan('STARTER')}
-                      className={`w-full mt-5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                        quota?.subscriptionPlan === 'STARTER'
-                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
-                      }`}
-                    >
-                      {quota?.subscriptionPlan === 'STARTER' ? 'Active Plan' : planUpdating ? 'Switching...' : 'Switch to Starter'}
-                    </button>
-                  ) : (
-                    <button
-                      disabled
-                      className="w-full mt-5 py-2.5 text-xs font-bold rounded-xl bg-slate-100 text-slate-400 cursor-not-allowed"
-                    >
-                      {quota?.subscriptionPlan === 'STARTER' ? 'Active Plan' : 'Managed by Super Admin'}
-                    </button>
-                  )}
-                </div>
-
-                {/* Professional Pack */}
-                <div className={`p-5 rounded-2xl border-2 transition-all relative ${
-                  quota?.subscriptionPlan === 'PROFESSIONAL'
-                    ? 'border-[#54236C] bg-[#F4ECF8]/50 shadow-xs'
-                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                }`}>
-                  <span className="absolute -top-3 right-4 px-2.5 py-0.5 rounded-full bg-[#54236C] text-white text-[10px] font-black uppercase">
-                    {quota?.subscriptionPlan === 'PROFESSIONAL' ? 'Current Plan' : 'Most Popular'}
-                  </span>
-                  <h4 className="text-base font-black text-slate-900">Professional Pack</h4>
-                  <div className="text-2xl font-black text-slate-900 mt-1">
-                    2,500 <span className="text-xs font-semibold text-slate-500">resumes / month</span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                    High-volume candidate matching and evaluation for fast-scaling recruitment operations.
-                  </p>
-                  <ul className="text-xs text-slate-600 space-y-1.5 mt-4 pt-4 border-t border-slate-100">
-                    <li className="flex items-center gap-1.5">✓ <strong>2,500</strong> candidate resumes per month</li>
-                    <li className="flex items-center gap-1.5">✓ Up to <strong>15</strong> recruiter accounts</li>
-                    <li className="flex items-center gap-1.5">✓ Up to <strong>100</strong> evaluated job requisitions</li>
-                    <li className="flex items-center gap-1.5">✓ Priority ATS evaluation queue</li>
-                    <li className="flex items-center gap-1.5">✓ Client Candidate Share Portals</li>
-                  </ul>
-                  {isSuperAdmin ? (
-                    <button
-                      disabled={quota?.subscriptionPlan === 'PROFESSIONAL' || planUpdating}
-                      onClick={() => handleSwitchPlan('PROFESSIONAL')}
-                      className={`w-full mt-5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                        quota?.subscriptionPlan === 'PROFESSIONAL'
-                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                          : 'bg-[#54236C] hover:bg-[#54236C]/90 text-white cursor-pointer shadow-md'
-                      }`}
-                    >
-                      {quota?.subscriptionPlan === 'PROFESSIONAL' ? 'Active Plan' : planUpdating ? 'Switching...' : 'Switch to Professional'}
-                    </button>
-                  ) : (
-                    <button
-                      disabled={quota?.subscriptionPlan === 'PROFESSIONAL' || inquiryLoading}
-                      onClick={() => handleRequestUpgrade('PROFESSIONAL')}
-                      className={`w-full mt-5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                        quota?.subscriptionPlan === 'PROFESSIONAL'
-                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                          : 'bg-[#54236C] hover:bg-[#54236C]/90 text-white cursor-pointer shadow-md'
-                      }`}
-                    >
-                      {quota?.subscriptionPlan === 'PROFESSIONAL'
-                        ? 'Active Plan'
-                        : inquiryLoading
-                        ? 'Submitting Request...'
-                        : 'Request Upgrade to Professional (2,500 CVs)'}
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
           </div>
