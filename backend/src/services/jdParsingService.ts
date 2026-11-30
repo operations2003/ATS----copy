@@ -288,7 +288,9 @@ export const recoverTextFromPdfStreams = (buffer: Buffer): string => {
     const str = buffer.toString("binary");
     const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
     let match;
-    const textPieces: string[] = [];
+    const lines: string[] = [];
+    let currentY: number | null = null;
+    let currentLine = "";
 
     while ((match = streamRegex.exec(str)) !== null) {
       const rawStream = Buffer.from(match[1], "binary");
@@ -303,29 +305,87 @@ export const recoverTextFromPdfStreams = (buffer: Buffer): string => {
 
       if (decomp) {
         const decompStr = decomp.toString("latin1");
-        // Match both [(...)...] TJ and (...) Tj
-        const tjRegex = /(?:\[([\s\S]*?)\]\s*TJ|\(([\s\S]*?)\)\s*Tj)/g;
-        let m;
-        while ((m = tjRegex.exec(decompStr)) !== null) {
-          if (m[1] !== undefined) {
-            // It's a TJ array: extract all ( ... ) strings
-            const subRegex = /\(([\s\S]*?)(?<!\\)\)/g;
-            let sub;
-            let piece = "";
-            while ((sub = subRegex.exec(m[1])) !== null) {
-              piece += sub[1].replace(/\\([\\()])/g, "$1");
+        if (!decompStr.includes("BT") && !decompStr.includes("TJ") && !decompStr.includes("Tj")) continue;
+
+        const btRegex = /BT([\s\S]*?)ET/g;
+        let btMatch;
+        let hadBt = false;
+
+        while ((btMatch = btRegex.exec(decompStr)) !== null) {
+          hadBt = true;
+          const block = btMatch[1];
+          const tmMatch = block.match(/([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm/);
+          const tdMatch = block.match(/([-\d.]+)\s+([-\d.]+)\s+T[dD]/);
+          const y = tmMatch ? parseFloat(tmMatch[6]) : (tdMatch ? parseFloat(tdMatch[2]) : null);
+
+          const opRegex = /(?:\[([\s\S]*?)\]\s*TJ|\(([\s\S]*?)(?<!\\)\)\s*Tj)/g;
+          let opMatch;
+          let blockText = "";
+
+          while ((opMatch = opRegex.exec(block)) !== null) {
+            if (opMatch[1] !== undefined) {
+              const itemRegex = /\(([\s\S]*?)(?<!\\)\)|([-\d.]+)/g;
+              let item;
+              while ((item = itemRegex.exec(opMatch[1])) !== null) {
+                if (item[1] !== undefined) {
+                  blockText += item[1].replace(/\\([\\()])/g, "$1");
+                } else if (item[2] !== undefined) {
+                  const num = parseFloat(item[2]);
+                  if (num < -120) blockText += " ";
+                }
+              }
+            } else if (opMatch[2] !== undefined) {
+              blockText += opMatch[2].replace(/\\([\\()])/g, "$1");
             }
-            if (piece && piece.trim()) textPieces.push(piece.trim());
-          } else if (m[2] !== undefined) {
-            const piece = m[2].replace(/\\([\\()])/g, "$1");
-            if (piece && piece.trim()) textPieces.push(piece.trim());
           }
+
+          blockText = blockText.trim();
+          if (!blockText) continue;
+
+          if (y !== null && currentY !== null && Math.abs(y - currentY) > 3) {
+            if (currentLine) lines.push(currentLine.trim());
+            currentLine = blockText;
+            currentY = y;
+          } else {
+            if (currentLine) currentLine += " " + blockText;
+            else currentLine = blockText;
+            if (y !== null) currentY = y;
+          }
+        }
+
+        // Fallback for streams without standard BT/ET wrapper
+        if (!hadBt) {
+          const opRegex = /(?:\[([\s\S]*?)\]\s*TJ|\(([\s\S]*?)(?<!\\)\)\s*Tj)/g;
+          let opMatch;
+          while ((opMatch = opRegex.exec(decompStr)) !== null) {
+            let piece = "";
+            if (opMatch[1] !== undefined) {
+              const subRegex = /\(([\s\S]*?)(?<!\\)\)/g;
+              let sub;
+              while ((sub = subRegex.exec(opMatch[1])) !== null) {
+                piece += sub[1].replace(/\\([\\()])/g, "$1") + " ";
+              }
+            } else if (opMatch[2] !== undefined) {
+              piece = opMatch[2].replace(/\\([\\()])/g, "$1");
+            }
+            if (piece.trim()) {
+              lines.push(piece.trim());
+            }
+          }
+        }
+
+        if (currentLine) {
+          lines.push(currentLine.trim());
+          currentLine = "";
+          currentY = null;
         }
       }
     }
 
-    if (textPieces.length > 5) {
-      return textPieces.join(" ");
+    if (currentLine) lines.push(currentLine.trim());
+
+    if (lines.length > 0) {
+      return lines.join("\n");
     }
   } catch (err) {
     console.warn("[PDF Stream Recovery Notice]:", err);
@@ -338,27 +398,29 @@ export const recoverTextFromPdfStreams = (buffer: Buffer): string => {
  */
 export const extractTextFromBuffer = async (
   buffer: Buffer,
-  arg2: string,
-  arg3: string,
+  arg2?: string,
+  arg3?: string,
 ): Promise<{
   text: string;
   pageCount: number;
   method: string;
   ocrUsed: boolean;
 }> => {
-  let mimeType = (arg2 || "").trim();
-  let filename = (arg3 || "").trim();
+  const str2 = String(arg2 || "").trim();
+  const str3 = String(arg3 || "").trim();
+  let mimeType = str2;
+  let filename = str3;
 
   // Robust argument auto-detection (handles either (buf, mime, filename) or (buf, filename, mime))
-  if (arg2.includes("/") && !arg3.includes("/")) {
-    mimeType = arg2;
-    filename = arg3;
-  } else if (arg3.includes("/") && !arg2.includes("/")) {
-    mimeType = arg3;
-    filename = arg2;
-  } else if (arg2.includes(".") && !arg3.includes(".")) {
-    filename = arg2;
-    mimeType = arg3;
+  if (str2.includes("/") && !str3.includes("/")) {
+    mimeType = str2;
+    filename = str3;
+  } else if (str3.includes("/") && !str2.includes("/")) {
+    mimeType = str3;
+    filename = str2;
+  } else if (str2.includes(".") && !str3.includes(".")) {
+    filename = str2;
+    mimeType = str3;
   }
 
   const lowerName = filename.toLowerCase();

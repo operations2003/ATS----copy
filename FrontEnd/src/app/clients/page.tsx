@@ -1135,20 +1135,73 @@ export default function ClientsPage() {
     const effectiveRecruiter = quickJdClient.assignedMember || 'Technical Recruiter';
     const newJobId = `jd-portal-${Date.now()}`;
 
+    let parsedTitle = quickJdTitle.trim();
+    let parsedLocation = 'Remote / Hybrid';
+    let parsedMode: 'Remote' | 'Hybrid' | 'Onsite' = 'Hybrid';
+    let parsedSalary = 'Competitive Market Rate';
+    let parsedDesc = `Client uploaded Job Description PDF: ${quickJdTitle.trim()}.pdf`;
+    let mandatoryCount = 3;
+    let totalCount = 6;
+    let extractedReqs: any[] = [];
+
+    const backendUrl = getResolvedBackendUrl();
+    const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+
+    // Automatically parse the uploaded JD PDF if available
+    if (quickJdFile) {
+      try {
+        const formData = new FormData();
+        formData.append('file', quickJdFile);
+        const parseRes = await fetch(`${backendUrl}/jobs/parse`, {
+          method: 'POST',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: formData
+        });
+        if (parseRes.ok) {
+          const parsedData = await parseRes.json();
+          if (parsedData.position && parsedData.position.trim()) {
+            parsedTitle = parsedData.position.trim();
+          }
+          if (parsedData.location && parsedData.location.trim()) {
+            parsedLocation = parsedData.location.trim();
+          }
+          if (parsedData.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsedData.workMode)) {
+            parsedMode = parsedData.workMode;
+          }
+          if (parsedData.salary && parsedData.salary.trim()) {
+            parsedSalary = parsedData.salary.trim();
+          }
+          if (parsedData.extractedText && parsedData.extractedText.trim()) {
+            parsedDesc = parsedData.extractedText.trim();
+          }
+          if (Array.isArray(parsedData.requirements) && parsedData.requirements.length > 0) {
+            extractedReqs = parsedData.requirements;
+            totalCount = parsedData.requirements.length;
+            mandatoryCount = parsedData.requirements.filter((r: any) => r.mandatory).length || 3;
+          }
+        }
+      } catch (err) {
+        console.warn('JD PDF parse notice, fallback to file name:', err);
+      }
+    }
+
     const newJdItem = {
       id: newJobId,
-      title: quickJdTitle.trim(),
+      title: parsedTitle,
       client: clientName,
-      location: 'Remote / Hybrid',
-      workMode: 'Hybrid' as const,
-      mode: 'Hybrid' as const,
-      salary: 'Competitive Market Rate',
+      location: parsedLocation,
+      workMode: parsedMode,
+      mode: parsedMode,
+      salary: parsedSalary,
       status: 'Active Screening',
       assignedRecruiter: effectiveRecruiter,
       createdAt: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-      description: `Client uploaded Job Description PDF: ${quickJdTitle.trim()}.pdf`,
-      mandatoryRequirementsCount: 3,
-      totalRequirementsCount: 6,
+      description: parsedDesc,
+      mandatoryRequirementsCount: mandatoryCount,
+      totalRequirementsCount: totalCount,
+      requirements: extractedReqs,
       uploadedBy: 'RECRUITER',
       fileName: quickJdTitle.trim() + '.pdf'
     };
@@ -1166,9 +1219,9 @@ export default function ClientsPage() {
           topScore: 0,
           status: 'Active',
           assignedRecruiter: effectiveRecruiter,
-          pod: 'Client Portal Inflow',
-          mandatoryRequirementsCount: 3,
-          totalRequirementsCount: 6,
+          pod: 'Client Requisitions',
+          mandatoryRequirementsCount: mandatoryCount,
+          totalRequirementsCount: totalCount,
           description: newJdItem.description
         },
         user?.name || currentEmail || 'Agency Team',
@@ -1204,15 +1257,39 @@ export default function ClientsPage() {
         candidatesCount: 0,
         candidates: 0,
         topScore: 0,
-        description: newJdItem.description
+        description: newJdItem.description,
+        requirements: extractedReqs
       };
       localStorage.setItem('tasknera_created_jobs', JSON.stringify([createdEntry, ...(Array.isArray(createdList) ? createdList : [])]));
     } catch { }
 
-    // 4. Send to backend API so it syncs immediately to the client's live portal
+    // 4. Save to backend database if token is available
     try {
-      const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      if (token) {
+        await fetch(`${backendUrl}/jobs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            client: clientName,
+            position: parsedTitle,
+            location: parsedLocation,
+            work_mode: parsedMode,
+            salary: parsedSalary,
+            jd_text: parsedDesc,
+            status: 'Active',
+            requirements: extractedReqs
+          })
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to save job in database:', err);
+    }
+
+    // 5. Send to backend client-portals API so it syncs with client requisition store
+    try {
       await fetch(`${backendUrl}/client-portals/${quickJdClient.id}/jds`, {
         method: 'POST',
         headers: {
@@ -1225,7 +1302,7 @@ export default function ClientsPage() {
       console.warn('Failed to upload JD to backend:', err);
     }
 
-    // 5. Update sharedLinks locally and persist to storage
+    // 6. Update sharedLinks locally and persist to storage
     const updatedWithJd = sharedLinks.map(l => {
       if (l.id === quickJdClient.id || l.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
         const currentJds = Array.isArray(l.jds) ? l.jds : [];
