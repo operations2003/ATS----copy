@@ -11,6 +11,7 @@ import {
 } from "../utils/requirementUtils";
 import { extractDocumentTextViaPython } from "../services/pythonDocumentClient";
 import { CANDIDATE_STORE } from "./candidateController";
+import { getClientPortalsSnapshot } from "./clientPortalController";
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -20,6 +21,25 @@ import {
 // Standard 36-character UUID format regex
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const INTERNAL_ORG_IDS = [
+  "org-tasknera",
+  "2935c7d6-af40-4215-bc36-87aa454aca1c",
+];
+
+const buildOrgFilter = (orgId?: string | null) => {
+  const resolved = orgId || "org-tasknera";
+  return INTERNAL_ORG_IDS.includes(resolved)
+    ? { in: INTERNAL_ORG_IDS }
+    : resolved;
+};
+
+const isSameOrg = (orgA?: string | null, orgB?: string | null): boolean => {
+  const a = String(orgA || "org-tasknera").trim();
+  const b = String(orgB || "org-tasknera").trim();
+  if (a === b) return true;
+  return INTERNAL_ORG_IDS.includes(a) && INTERNAL_ORG_IDS.includes(b);
+};
 
 // In-memory store for client-created or non-UUID jobs
 export const GLOBAL_JOB_STORE = new Map<string, any>();
@@ -1084,11 +1104,11 @@ export const getAllJobs = async (
     const isClientAdmin =
       callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN";
 
-    // Strictly scope by tenant organization
+    // Strictly scope by tenant organization (supporting TaskNera internal org alias)
     if (!isSuperAdmin) {
-      whereClause.organizationId = req.user.organizationId || "org-tasknera";
+      whereClause.organizationId = buildOrgFilter(req.user.organizationId);
     } else if (req.query.organizationId) {
-      whereClause.organizationId = String(req.query.organizationId);
+      whereClause.organizationId = buildOrgFilter(String(req.query.organizationId));
     }
 
     // Recruiters see jobs they created, plus JDs uploaded for their organization by Super Admin or Client Admin
@@ -1279,7 +1299,7 @@ export const getAllJobs = async (
         // Enforce user and tenant isolation:
         if (!isSuperAdmin) {
           const jobOrg = gJob.organizationId || "org-tasknera";
-          if (jobOrg !== (req.user.organizationId || "org-tasknera")) {
+          if (!isSameOrg(jobOrg, req.user.organizationId)) {
             continue;
           }
           if (!isClientAdmin) {
@@ -1316,6 +1336,78 @@ export const getAllJobs = async (
           creator: null,
         });
       }
+    }
+
+    // Merge Client Portal JDs so every JD uploaded/submitted under Clients also appears in Job Requisitions
+    try {
+      const targetOrgId = isSuperAdmin && req.query.organizationId
+        ? String(req.query.organizationId)
+        : req.user.organizationId;
+      const portals = await getClientPortalsSnapshot(targetOrgId, isSuperAdmin);
+      for (const portal of portals) {
+        if (!Array.isArray(portal.jds) || portal.jds.length === 0) continue;
+        for (const jd of portal.jds) {
+          const resolvedId = String(jd.jobId || jd.id || "").trim();
+          const rawId = String(jd.id || "").trim();
+          const jdTitle = (jd.title || "").trim();
+          if (!resolvedId || !jdTitle) continue;
+
+          const existingMatch = formattedJobs.find(
+            (fj) =>
+              fj.id === resolvedId ||
+              fj.id === rawId ||
+              (fj.client &&
+                portal.clientName &&
+                fj.client.trim().toLowerCase() === portal.clientName.trim().toLowerCase() &&
+                (fj.position || fj.title || "").trim().toLowerCase() === jdTitle.toLowerCase())
+          );
+
+          if (existingMatch) {
+            if (!existingMatch.portalId) existingMatch.portalId = portal.id;
+            if (!existingMatch.source) existingMatch.source = "client_portal";
+            continue;
+          }
+
+          const memCount =
+            (CANDIDATE_STORE.get(resolvedId)?.length || 0) ||
+            (CANDIDATE_STORE.get(rawId)?.length || 0);
+          const statTotal = jd.submissionStats?.total || 0;
+          const totalCount = Math.max(statTotal, memCount);
+          const recruiterName = jd.assignedRecruiter || portal.assignedMember || jd.uploadedByName || "Administrator";
+
+          formattedJobs.unshift({
+            id: resolvedId,
+            position: jdTitle,
+            title: jdTitle,
+            client: portal.clientName || "Client Organization",
+            location: jd.location || "Remote / Hybrid",
+            work_mode: jd.workMode || jd.mode || "Hybrid",
+            salary: jd.salary || "Competitive Market Rate",
+            status: "active",
+            jd_text: jd.description || "",
+            candidatesCount: totalCount,
+            candidates: totalCount,
+            topScore: null,
+            workedBy: [
+              {
+                id: portal.createdBy || "client-portal",
+                name: recruiterName,
+                email: "",
+                role: jd.uploadedBy === "ADMIN" ? "ADMIN" : "MEMBER",
+                action: jd.uploadedBy === "CLIENT" ? "Client Submitted JD" : "Uploaded JD",
+                isCreator: true,
+              },
+            ],
+            assignedRecruiter: recruiterName,
+            creator: null,
+            created_at: new Date().toISOString(),
+            portalId: portal.id,
+            source: "client_portal",
+          });
+        }
+      }
+    } catch (portalErr) {
+      console.warn("[Get All Jobs] Client portal JD merge warning:", portalErr);
     }
 
     res.status(200).json({
@@ -1459,7 +1551,7 @@ export const getJobById = async (
       const gJob = GLOBAL_JOB_STORE.get(jobId);
       if (!isSuperAdmin) {
         const jobOrg = gJob.organizationId || "org-tasknera";
-        if (jobOrg !== userOrgId) {
+        if (!isSameOrg(jobOrg, userOrgId)) {
           res.status(403).json({
             error:
               "Forbidden: Access denied to other organization job requisition.",
@@ -1525,7 +1617,7 @@ export const getJobById = async (
         // Enforce Multi-Tenancy & RBAC
         const jobOrg = job.organizationId || "org-tasknera";
         if (!isSuperAdmin) {
-          if (jobOrg !== userOrgId) {
+          if (!isSameOrg(jobOrg, userOrgId)) {
             res.status(403).json({
               error:
                 "Forbidden: Access denied to other organization job requisition.",
@@ -1673,7 +1765,7 @@ export const getJobById = async (
           s.position.toLowerCase().includes(jobId.toLowerCase()),
       );
 
-    if (matchedSample && (isSuperAdmin || userOrgId === "org-tasknera")) {
+    if (matchedSample && (isSuperAdmin || isSameOrg(userOrgId, "org-tasknera"))) {
       const sampleWithOrg = {
         ...matchedSample,
         organizationId: "org-tasknera",
@@ -1681,6 +1773,39 @@ export const getJobById = async (
       GLOBAL_JOB_STORE.set(jobId, sampleWithOrg);
       res.status(200).json({ job: sampleWithOrg });
       return;
+    }
+
+    // 4. Check Client Portal JDs (allows opening any client JD seamlessly from Job Requisitions)
+    try {
+      const portals = await getClientPortalsSnapshot(userOrgId, isSuperAdmin);
+      for (const portal of portals) {
+        const matchedJd = (portal.jds || []).find(
+          (j) => j.id === jobId || j.jobId === jobId
+        );
+        if (matchedJd) {
+          const portalJob = {
+            id: matchedJd.jobId || matchedJd.id,
+            position: matchedJd.title,
+            title: matchedJd.title,
+            client: portal.clientName || "Client Organization",
+            location: matchedJd.location || "Remote / Hybrid",
+            work_mode: matchedJd.workMode || matchedJd.mode || "Hybrid",
+            salary: matchedJd.salary || "Competitive Market Rate",
+            jd_text: matchedJd.description || "",
+            status: "active",
+            requirements: Array.isArray(matchedJd.requirements) ? matchedJd.requirements : [],
+            organizationId: portal.organizationId || "org-tasknera",
+            portalId: portal.id,
+            source: "client_portal",
+            assignedRecruiter: matchedJd.assignedRecruiter || portal.assignedMember || "Administrator",
+          };
+          GLOBAL_JOB_STORE.set(jobId, portalJob);
+          res.status(200).json({ job: portalJob });
+          return;
+        }
+      }
+    } catch (portalErr) {
+      console.warn("[Get Job By ID] Client portal fallback warning:", portalErr);
     }
 
     res.status(404).json({ error: `Job with ID "${jobId}" not found.` });

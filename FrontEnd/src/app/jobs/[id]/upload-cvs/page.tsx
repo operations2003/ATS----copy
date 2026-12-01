@@ -43,6 +43,7 @@ export interface BatchFileItem {
   maxAttempts?: number;
   errorMessage?: string;
   fieldWarnings?: Record<string, string>;
+  decision?: 'REVIEW' | 'SUBMIT' | 'REJECT';
 }
 
 interface BatchMetrics {
@@ -123,6 +124,7 @@ export default function BatchCVUploadPage() {
   const [batchMetrics, setBatchMetrics] = useState<BatchMetrics | null>(null);
   const [uploadProgressPercentage, setUploadProgressPercentage] = useState(0);
   const [validationAlert, setValidationAlert] = useState<{ message: string; type: 'warning' | 'error' | 'info' } | null>(null);
+  const [decisionUpdatingId, setDecisionUpdatingId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -389,10 +391,10 @@ export default function BatchCVUploadPage() {
         if (isStillProcessing) {
           pollTimerRef.current = setTimeout(() => pollBatchStatus(batchId), 2500);
         } else if (data.metrics && (data.metrics.parsedCount > 0 || data.metrics.completedCount > 0)) {
-          // Finished processing! Auto-shift directly to the candidates table
-          setTimeout(() => {
-            router.push(`/jobs/${jobId}/candidates#candidates-table`);
-          }, 1200);
+          setValidationAlert({
+            message: 'CV evaluation completed! Use Submit or Reject on each evaluated candidate below, or click View Candidates.',
+            type: 'info',
+          });
         }
       }
     } catch (err) {
@@ -587,6 +589,54 @@ export default function BatchCVUploadPage() {
       }
     } catch (err) {
       console.warn('Retry all failed notice:', err);
+    }
+  };
+
+  // ── Submit / Reject Evaluated Candidate ───────────────────────────────────
+  const handleCandidateDecision = async (item: BatchFileItem, decision: 'SUBMIT' | 'REJECT') => {
+    if (!item.candidateId || decisionUpdatingId === item.candidateId) return;
+    const candidateId = item.candidateId;
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+
+    setDecisionUpdatingId(candidateId);
+    setFileQueue(prev =>
+      prev.map(q => (q.id === item.id || q.candidateId === candidateId ? { ...q, decision } : q))
+    );
+
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(`tasknera_decision_${jobId}_${candidateId}`, decision);
+        localStorage.setItem(`tasknera_decision_${candidateId}`, decision);
+        window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { candidateId, decision } }));
+      } catch {}
+    }
+
+    try {
+      const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}/decision`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ decision }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to save candidate decision');
+      }
+
+      setValidationAlert({
+        message: `${item.candidateName || item.name} marked as ${decision === 'SUBMIT' ? 'Submitted' : 'Rejected'}.`,
+        type: 'info',
+      });
+    } catch (err: any) {
+      setValidationAlert({
+        message: err?.message || 'Could not save decision to server.',
+        type: 'error',
+      });
+    } finally {
+      setDecisionUpdatingId(null);
     }
   };
 
@@ -1152,12 +1202,44 @@ export default function BatchCVUploadPage() {
 
                         {/* Actions */}
                         <td className="py-3.5 px-4 text-right">
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {/* Submit / Reject buttons once CV evaluation is completed */}
+                            {(isCompleted || isNeedsReview) && item.candidateId && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={decisionUpdatingId === item.candidateId}
+                                  onClick={() => handleCandidateDecision(item, 'SUBMIT')}
+                                  className={`px-2.5 py-1 rounded-lg font-bold text-xs border transition-colors cursor-pointer ${
+                                    item.decision === 'SUBMIT'
+                                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200'
+                                  }`}
+                                  title="Submit candidate for this requisition"
+                                >
+                                  {item.decision === 'SUBMIT' ? '✓ Submitted' : '✓ Submit'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={decisionUpdatingId === item.candidateId}
+                                  onClick={() => handleCandidateDecision(item, 'REJECT')}
+                                  className={`px-2.5 py-1 rounded-lg font-bold text-xs border transition-colors cursor-pointer ${
+                                    item.decision === 'REJECT'
+                                      ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                      : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border-rose-200'
+                                  }`}
+                                  title="Reject candidate for this requisition"
+                                >
+                                  {item.decision === 'REJECT' ? '✕ Rejected' : '✕ Reject'}
+                                </button>
+                              </>
+                            )}
+
                             {/* Candidate link after completion */}
                             {item.candidateId && (
                               <Link
                                 href={`/evaluations/${item.candidateId}?jobId=${jobId}`}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-bold text-xs border border-emerald-200 transition-colors"
+                                className="px-2.5 py-1 rounded-lg bg-slate-50 text-slate-700 hover:bg-slate-100 font-bold text-xs border border-slate-200 transition-colors"
                               >
                                 Scorecard ➔
                               </Link>

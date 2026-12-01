@@ -2880,9 +2880,16 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
       existingCandidate = await findCandidateRecord(candidateId, jobId);
     }
 
+    const internalOrgIds = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const isSameOrg = (a?: string | null, b?: string | null) => {
+      const orgA = String(a || 'org-tasknera').trim();
+      const orgB = String(b || 'org-tasknera').trim();
+      return orgA === orgB || (internalOrgIds.includes(orgA) && internalOrgIds.includes(orgB));
+    };
+
     if (existingCandidate && !isSuperAdmin) {
       const candOrgId = existingCandidate.organizationId || existingCandidate.user?.organizationId || 'org-tasknera';
-      if (candOrgId !== userOrgId) {
+      if (!isSameOrg(candOrgId, userOrgId)) {
         res.status(403).json({ error: 'Unauthorized: Cannot update candidate from another organization' });
         return;
       }
@@ -2891,7 +2898,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
     // Verify jobId if provided
     if (jobId && !isSuperAdmin) {
       const job = await getJobFromStoreOrDb(jobId);
-      if (job && (job.organizationId || 'org-tasknera') !== userOrgId) {
+      if (job && !isSameOrg(job.organizationId, userOrgId)) {
         res.status(403).json({ error: 'Unauthorized: Cannot link decision to job from another organization' });
         return;
       }
@@ -2931,16 +2938,37 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
     if (isCandUuid) {
       try {
         const dbDecision = standardDecision === 'REJECT' ? 'DO NOT SUBMIT' : standardDecision;
+        const isJobUuid = Boolean(jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId));
+        const evalWhere: any = { candidateId };
+        if (jobId) {
+          evalWhere.OR = isJobUuid
+            ? [{ jobId }, { candidateJobId: jobId }]
+            : [{ candidateJobId: jobId }];
+        }
         await prisma.evaluation.updateMany({
-          where: { candidateId, ...(jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId) ? { jobId } : {}) },
+          where: evalWhere,
           data: { decision: dbDecision, updatedAt: new Date() }
         });
 
         const stage = standardDecision === 'SUBMIT' ? 'SHORTLISTED' : standardDecision === 'REJECT' ? 'REJECTED' : 'REVIEW';
         await prisma.candidateApplication.updateMany({
-          where: { candidate_id: candidateId, ...(jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId) ? { job_id: jobId } : {}) },
-          data: { stage }
+          where: { candidate_id: candidateId, ...(isJobUuid ? { job_id: jobId } : {}) },
+          data: { stage, status: standardDecision === 'REJECT' ? 'rejected' : 'active' }
         });
+
+        if (isJobUuid) {
+          const updatedBy = req.user?.email || 'Recruiter';
+          await prisma.candidateHiringActivity.create({
+            data: {
+              organizationId: existingCandidate?.organizationId || userOrgId,
+              jobId,
+              candidateId,
+              status: standardDecision === 'SUBMIT' ? 'SENT_FOR_INTERVIEW' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
+              updatedBy,
+              updatedByRole: String(req.user?.role || 'MEMBER').toUpperCase(),
+            },
+          }).catch(() => null);
+        }
       } catch (dbErr) {
         console.warn('[updateCandidateDecision] DB persistence non-fatal error:', dbErr);
       }

@@ -763,11 +763,12 @@ export default function JobCandidatesPage() {
   const getCandidateDecision = useCallback((c: any): 'REVIEW' | 'SUBMIT' | 'REJECT' => {
     if (!c) return 'REVIEW';
     if (c.id && candidateDecisions[c.id]) return candidateDecisions[c.id];
+    const raw = String(c.decision || c.recommendation || '').toUpperCase().trim();
+    if (raw === 'ACCEPT' || raw === 'SUBMIT' || raw === 'SHORTLISTED' || raw === 'SELECTED') return 'SUBMIT';
+    if (raw === 'REJECT' || raw === 'REJECTED' || raw === 'DO NOT SUBMIT') return 'REJECT';
+    if (raw === 'REVIEW') return 'REVIEW';
     const score = Number(c.atsScore ?? c.matchScore ?? c.evaluation?.atsScore ?? c.evaluation?.score);
     if (Number.isFinite(score)) return score >= 80 ? 'SUBMIT' : score >= 60 ? 'REVIEW' : 'REJECT';
-    const raw = String(c.decision || c.recommendation || '').toUpperCase();
-    if (raw === 'ACCEPT' || raw === 'SUBMIT') return 'SUBMIT';
-    if (raw === 'REJECT' || raw === 'DO NOT SUBMIT') return 'REJECT';
     return 'REVIEW';
   }, [candidateDecisions, jobId]);
 
@@ -2664,12 +2665,42 @@ export default function JobCandidatesPage() {
                           })()}
                         </td>
 
-                        {/* Manual Decision Tag Dropdown: Review, Submit, Reject */}
+                        {/* Manual Decision Tag Dropdown & Submit/Reject actions once evaluation completes */}
                         <td className="px-4 py-4 text-center whitespace-nowrap">
-                          <DecisionTagDropdown
-                            value={getCandidateDecision(c)}
-                            onChange={(newVal) => handleUpdateDecision(c.id, newVal)}
-                          />
+                          <div className="inline-flex flex-col items-center gap-1.5">
+                            <DecisionTagDropdown
+                              value={getCandidateDecision(c)}
+                              onChange={(newVal) => handleUpdateDecision(c.id, newVal)}
+                            />
+                            {(c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') && (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateDecision(c.id, 'SUBMIT')}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
+                                    getCandidateDecision(c) === 'SUBMIT'
+                                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                  }`}
+                                  title="Submit candidate"
+                                >
+                                  ✓ Submit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateDecision(c.id, 'REJECT')}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
+                                    getCandidateDecision(c) === 'REJECT'
+                                      ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                                      : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                                  }`}
+                                  title="Reject candidate"
+                                >
+                                  ✕ Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </td>
 
                         {/* Parsing Status */}
@@ -2865,12 +2896,34 @@ export default function JobCandidatesPage() {
 
 
               {/* 3. PERMANENTLY FIXED BOTTOM FOOTER CONTROLS */}
-              <div className="p-4 border-t border-slate-200 bg-white flex items-center justify-between flex-shrink-0 z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.04)] select-none">
+              <div className="p-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 flex-shrink-0 z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.04)] select-none">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-slate-500">Evaluation Status:</span>
                   <MatchBadge score={selectedCandidate.matchScore} size="sm" />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateDecision(selectedCandidate.id, 'SUBMIT')}
+                    className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg border transition-all shadow-2xs cursor-pointer flex items-center gap-1 ${
+                      getCandidateDecision(selectedCandidate) === 'SUBMIT'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                    }`}
+                  >
+                    <span>✓ {getCandidateDecision(selectedCandidate) === 'SUBMIT' ? 'Submitted' : 'Submit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateDecision(selectedCandidate.id, 'REJECT')}
+                    className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg border transition-all shadow-2xs cursor-pointer flex items-center gap-1 ${
+                      getCandidateDecision(selectedCandidate) === 'REJECT'
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                    }`}
+                  >
+                    <span>✕ {getCandidateDecision(selectedCandidate) === 'REJECT' ? 'Rejected' : 'Reject'}</span>
+                  </button>
                   <button
                     onClick={() => handleRetryCandidate(selectedCandidate.id)}
                     className="px-3.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg transition-all shadow-2xs cursor-pointer"

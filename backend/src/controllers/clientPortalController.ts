@@ -228,14 +228,33 @@ const restorePortalsFromDb = async (): Promise<void> => {
   }
 };
 
+const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+
+const orgsMatch = (orgA?: string | null, orgB?: string | null): boolean => {
+  const a = String(orgA || 'org-tasknera').trim();
+  const b = String(orgB || 'org-tasknera').trim();
+  if (a === b) return true;
+  return INTERNAL_ORG_IDS.includes(a) && INTERNAL_ORG_IDS.includes(b);
+};
+
+export const getClientPortalsSnapshot = async (
+  organizationId?: string | null,
+  isSuperAdmin: boolean = false
+): Promise<ClientPortalRecord[]> => {
+  loadPortals();
+  await restorePortalsFromDb();
+  if (isSuperAdmin) return portalCache;
+  return portalCache.filter((p) => orgsMatch(p.organizationId, organizationId));
+};
+
 /**
  * Ensures a ClientJdRecord has a backing PostgreSQL Job record so any recruiter can upload CVs
  * against it and get deterministic ATS scoring.
  */
-const ensureJobForClientJd = async (
+export const ensureJobForClientJd = async (
   portal: ClientPortalRecord,
   jd: ClientJdRecord,
-  user: AuthRequest['user']
+  user?: AuthRequest['user']
 ): Promise<string | undefined> => {
   const existingJobId = jd.jobId || (isUuid(jd.id) ? jd.id : undefined);
   if (existingJobId && isUuid(existingJobId)) {
@@ -248,13 +267,40 @@ const ensureJobForClientJd = async (
     where: {
       client: { equals: portal.clientName.trim(), mode: 'insensitive' },
       position: { equals: jd.title.trim(), mode: 'insensitive' },
-      ...(portal.organizationId ? { organizationId: portal.organizationId } : {}),
+      ...(portal.organizationId
+        ? {
+            organizationId: INTERNAL_ORG_IDS.includes(portal.organizationId)
+              ? { in: INTERNAL_ORG_IDS }
+              : portal.organizationId,
+          }
+        : {}),
     },
     select: { id: true },
   }).catch(() => null);
   if (matchedByTitle) return matchedByTitle.id;
 
-  if (!user?.userId || !isUuid(user.userId)) return undefined;
+  let creatorUserId: string | undefined =
+    user?.userId && isUuid(user.userId)
+      ? user.userId
+      : portal.createdBy && isUuid(portal.createdBy)
+      ? portal.createdBy
+      : undefined;
+
+  if (!creatorUserId) {
+    const targetOrg = portal.organizationId || user?.organizationId || 'org-tasknera';
+    const fallbackUser = await prisma.user.findFirst({
+      where: {
+        organizationId: INTERNAL_ORG_IDS.includes(targetOrg)
+          ? { in: INTERNAL_ORG_IDS }
+          : targetOrg,
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    }).catch(() => null);
+    creatorUserId = fallbackUser?.id;
+  }
+
+  if (!creatorUserId || !isUuid(creatorUserId)) return undefined;
 
   const reqList = Array.isArray(jd.requirements)
     ? deduplicateRequirements(
@@ -273,6 +319,7 @@ const ensureJobForClientJd = async (
     : [];
 
   try {
+    const resolvedOrgId = portal.organizationId || user?.organizationId || 'org-tasknera';
     const createdJob = await prisma.job.create({
       data: {
         client: portal.clientName.trim(),
@@ -283,8 +330,8 @@ const ensureJobForClientJd = async (
         jd_text: jd.description || '',
         jd_file_url: jd.fileName || undefined,
         status: 'active',
-        created_by: user.userId,
-        organizationId: portal.organizationId || user.organizationId || 'org-tasknera',
+        created_by: creatorUserId,
+        organizationId: resolvedOrgId,
         requirements: reqList.length > 0 ? { create: reqList } : undefined,
       },
     });
@@ -694,27 +741,34 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
     const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : jd ? [jd] : [];
     for (const newJd of incomingJds) {
       if (!newJd || !newJd.title) continue;
+      const resolvedJobId = await ensureJobForClientJd(portal, newJd, undefined);
+      const normalizedRecord: ClientJdRecord = {
+        id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+        jobId: resolvedJobId || newJd.jobId,
+        title: newJd.title,
+        description: newJd.description || '',
+        location: newJd.location || 'Remote / Hybrid',
+        workMode: newJd.workMode || newJd.mode || 'Hybrid',
+        mode: newJd.workMode || newJd.mode || 'Hybrid',
+        salary: newJd.salary || 'Competitive Market Rate',
+        status: newJd.status || 'Open for CV Submissions',
+        assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
+        createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+        mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
+        totalRequirementsCount: newJd.totalRequirementsCount || 6,
+        uploadedBy: 'CLIENT',
+        fileName: newJd.fileName,
+      };
       const existingIdx = portal.jds.findIndex(
-        (j) => (newJd.id && j.id === newJd.id) || j.title.toLowerCase().trim() === newJd.title.toLowerCase().trim()
+        (j) =>
+          (normalizedRecord.jobId && j.jobId === normalizedRecord.jobId) ||
+          j.id === normalizedRecord.id ||
+          j.title.toLowerCase().trim() === normalizedRecord.title.toLowerCase().trim()
       );
       if (existingIdx !== -1) {
-        portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...newJd };
+        portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...normalizedRecord };
       } else {
-        portal.jds.unshift({
-          id: newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-          title: newJd.title,
-          description: newJd.description || '',
-          location: newJd.location || 'Remote / Hybrid',
-          workMode: newJd.workMode || newJd.mode || 'Hybrid',
-          mode: newJd.workMode || newJd.mode || 'Hybrid',
-          salary: newJd.salary || 'Competitive Market Rate',
-          status: newJd.status || 'Open for CV Submissions',
-          assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
-          createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-          mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
-          uploadedBy: 'CLIENT',
-          fileName: newJd.fileName,
-        });
+        portal.jds.unshift(normalizedRecord);
       }
     }
 

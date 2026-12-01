@@ -330,22 +330,52 @@ export default function JobsPage() {
       }
 
       let fetchedRaw: any[] = [];
+      let fetchedPortals: any[] = [];
       try {
-        const res = await fetch(`${backendUrl}/jobs`, {
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          }
-        });
-        if (res.ok) {
-          const data = await res.json();
+        const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+        const [jobsResult, portalsResult] = await Promise.allSettled([
+          fetch(`${backendUrl}/jobs`, { headers: authHeaders, cache: 'no-store' }),
+          fetch('/api/client-portals', { headers: authHeaders, cache: 'no-store' }),
+        ]);
+
+        if (jobsResult.status === 'fulfilled' && jobsResult.value.ok) {
+          const data = await jobsResult.value.json();
           if (Array.isArray(data.jobs)) {
             fetchedRaw = data.jobs;
           } else if (Array.isArray(data.data)) {
             fetchedRaw = data.data;
           }
         }
+
+        if (portalsResult.status === 'fulfilled' && portalsResult.value.ok) {
+          const portalData = await portalsResult.value.json();
+          if (Array.isArray(portalData.portals)) {
+            fetchedPortals = portalData.portals;
+          } else if (Array.isArray(portalData.clientPortals)) {
+            fetchedPortals = portalData.clientPortals;
+          }
+        }
       } catch (e) {
         console.warn('API fetch warning:', e);
+      }
+
+      // Also include any locally cached client portals if server portals didn't cover them
+      if (typeof window !== 'undefined') {
+        try {
+          const localPortalsRaw = localStorage.getItem('tasknera_clients_v3_portals');
+          if (localPortalsRaw) {
+            const localPortals = JSON.parse(localPortalsRaw);
+            if (Array.isArray(localPortals)) {
+              const seenPortalIds = new Set(fetchedPortals.map((p: any) => String(p.id || p.clientName || '').toLowerCase()));
+              for (const lp of localPortals) {
+                const key = String(lp.id || lp.clientName || '').toLowerCase();
+                if (key && !seenPortalIds.has(key)) {
+                  fetchedPortals.push(lp);
+                }
+              }
+            }
+          }
+        } catch {}
       }
 
       // Merge live API jobs with any un-synced local jobs cleanly
@@ -371,6 +401,80 @@ export default function JobsPage() {
             ];
           }
           combinedMap.set(String(item.id), item);
+        }
+      }
+
+      // Ensure all JDs from Client Portals also appear in Job Requisitions
+      for (const portal of fetchedPortals) {
+        if (!portal || !Array.isArray(portal.jds)) continue;
+        const clientName = portal.clientName || 'Client Organization';
+        for (const jd of portal.jds) {
+          if (!jd || !jd.title) continue;
+          const jdId = String(jd.jobId || jd.id || '').trim();
+          const rawJdId = String(jd.id || '').trim();
+          const jdTitle = String(jd.title || '').trim();
+          if (!jdId || !jdTitle) continue;
+
+          const portalJobCandidate = {
+            id: jdId,
+            position: jdTitle,
+            title: jdTitle,
+            client: clientName,
+            company: clientName,
+          };
+          if (isBadJob(portalJobCandidate)) continue;
+
+          const existingMatch =
+            combinedMap.get(jdId) ||
+            combinedMap.get(rawJdId) ||
+            Array.from(combinedMap.values()).find((ex: any) => {
+              const exTitle = (ex.position || ex.title || '').trim().toLowerCase();
+              const exClient = (ex.client || ex.company || '').trim().toLowerCase();
+              return exTitle.length > 0 && exTitle === jdTitle.toLowerCase() && exClient === clientName.toLowerCase();
+            });
+
+          const totalFromStats = typeof jd.submissionStats?.total === 'number' ? jd.submissionStats.total : 0;
+          const recruiterName = jd.assignedRecruiter || portal.assignedMember || jd.uploadedByName || 'Administrator';
+
+          if (existingMatch) {
+            if (totalFromStats > (existingMatch.candidatesCount || 0)) {
+              existingMatch.candidatesCount = totalFromStats;
+              existingMatch.candidates = totalFromStats;
+            }
+          } else {
+            const worker: JobWorker[] = !isExcludedRecruiterName(recruiterName)
+              ? [{
+                  id: `rec-${recruiterName.toLowerCase().replace(/\s+/g, '-')}`,
+                  name: recruiterName,
+                  email: `${recruiterName.toLowerCase().replace(/\s+/g, '.')}@tasknera.com`,
+                  role: portal.assignedMemberRole || (jd.uploadedBy === 'ADMIN' ? 'ADMIN' : 'Recruiter'),
+                  action: jd.uploadedBy === 'CLIENT' ? 'Client Submitted JD' : 'Uploaded JD',
+                  isCreator: true,
+                }]
+              : [];
+
+            combinedMap.set(jdId, {
+              id: jdId,
+              position: jdTitle,
+              title: jdTitle,
+              client: clientName,
+              company: clientName,
+              location: jd.location || 'Remote / Hybrid',
+              work_mode: jd.workMode || jd.mode || 'Hybrid',
+              workMode: jd.workMode || jd.mode || 'Hybrid',
+              mode: jd.workMode || jd.mode || 'Hybrid',
+              salary: jd.salary || 'Competitive Market Rate',
+              status: 'Active',
+              created_at: jd.createdAt || new Date().toISOString(),
+              assignedRecruiter: !isExcludedRecruiterName(recruiterName) ? recruiterName : undefined,
+              workedBy: worker,
+              candidatesCount: totalFromStats,
+              candidates: totalFromStats,
+              topScore: null,
+              description: jd.description || `Client Job Description for ${clientName}`,
+              source: 'client_portal',
+            });
+          }
         }
       }
 
