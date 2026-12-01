@@ -165,6 +165,7 @@ export default function ClientsPage() {
   const { user } = useAuth();
   const [cachedRole, setCachedRole] = useState<string | null>(null);
   const [cachedEmail, setCachedEmail] = useState<string | null>(null);
+  const [cachedName, setCachedName] = useState<string | null>(null);
   const [cachedUserId, setCachedUserId] = useState<string | null>(null);
 
   const [clients, setClients] = useState<ClientAccount[]>([]);
@@ -177,6 +178,7 @@ export default function ClientsPage() {
   const [jdStats, setJdStats] = useState<SubmissionStats>(EMPTY_STATS);
   const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | WorkflowStatus>('ALL');
+  const [uploaderFilter, setUploaderFilter] = useState<'ALL' | 'MINE' | string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFullJdText, setShowFullJdText] = useState(false);
 
@@ -250,6 +252,7 @@ export default function ClientsPage() {
     if (typeof window !== 'undefined') {
       setCachedRole(localStorage.getItem('tasknera_role'));
       setCachedEmail(localStorage.getItem('tasknera_email'));
+      setCachedName(localStorage.getItem('tasknera_name'));
       setCachedUserId(localStorage.getItem('tasknera_user_id'));
 
       // One-time cleanup of stale legacy client/JD browser cache
@@ -289,6 +292,9 @@ export default function ClientsPage() {
     currentEmail === 'admin@gmail.com' ||
     currentEmail === 'demo@gmail.com';
   const isAdmin = isSuperAdmin || currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
+  const currentUserName = String(
+    (user as any)?.name || cachedName || currentEmail.split('@')[0] || (isAdmin ? 'Admin' : 'Recruiter')
+  ).trim();
 
   const FALLBACK_STORAGE_KEY = 'tasknera_clients_v3_portals';
 
@@ -420,6 +426,32 @@ export default function ClientsPage() {
             }
             list = Array.from(byId.values());
           }
+          list = list.map((client) => {
+            const summaryStats: SubmissionStats = { ...EMPTY_STATS };
+            const hydratedJds = (client.jds || []).map((jd) => {
+              const localCands = readLocalJdCandidates(jd.id);
+              const stats =
+                localCands.length > 0
+                  ? computeSubmissionStats(localCands)
+                  : jd.submissionStats || { ...EMPTY_STATS };
+              summaryStats.total += stats.total;
+              summaryStats.pendingReview += stats.pendingReview;
+              summaryStats.sentForInterview += stats.sentForInterview;
+              summaryStats.notSent += stats.notSent;
+              summaryStats.selected += stats.selected;
+              summaryStats.rejected += stats.rejected;
+              return {
+                ...jd,
+                jobId: jd.jobId || jd.id,
+                submissionStats: stats,
+              };
+            });
+            return {
+              ...client,
+              jds: hydratedJds,
+              summaryStats,
+            };
+          });
           writeLocalPortals(list);
         } else if (typeof window !== 'undefined') {
           localStorage.removeItem(FALLBACK_STORAGE_KEY);
@@ -442,7 +474,7 @@ export default function ClientsPage() {
     } finally {
       setIsLoadingClients(false);
     }
-  }, [getAuthHeaders, readLocalPortals, requestClientApi, writeLocalPortals]);
+  }, [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, readLocalPortals, requestClientApi, writeLocalPortals]);
 
   useEffect(() => {
     fetchClients();
@@ -541,10 +573,84 @@ export default function ClientsPage() {
     return totals;
   }, [clients]);
 
+  const isCandidateUploadedByMe = useCallback(
+    (c: SubmittedCandidate): boolean => {
+      const matchesId = Boolean(currentUserId && currentUserId !== 'cached' && c.uploadedBy?.id === currentUserId);
+      const matchesEmail = Boolean(currentEmail && c.uploadedBy?.email?.toLowerCase() === currentEmail);
+      const matchesName = Boolean(
+        !c.uploadedBy?.email &&
+          currentUserName &&
+          c.uploadedBy?.name?.toLowerCase().trim() === currentUserName.toLowerCase().trim()
+      );
+      return matchesId || matchesEmail || matchesName;
+    },
+    [currentEmail, currentUserId, currentUserName]
+  );
+
+  const getCandidateUploaderKey = useCallback((c: SubmittedCandidate): string => {
+    const email = (c.uploadedBy?.email || '').toLowerCase().trim();
+    const id = (c.uploadedBy?.id || '').trim();
+    const name = (c.uploadedBy?.name || 'Recruiter').trim();
+    return email || (id && id !== 'local-user' ? id : name.toLowerCase());
+  }, []);
+
+  const myUploadedCandidates = useMemo(
+    () => candidates.filter((c) => isCandidateUploadedByMe(c)),
+    [candidates, isCandidateUploadedByMe]
+  );
+
+  const myUploadedStats = useMemo(
+    () => computeSubmissionStats(myUploadedCandidates),
+    [computeSubmissionStats, myUploadedCandidates]
+  );
+
+  const recruiterBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        email: string;
+        role: string;
+        count: number;
+        pending: number;
+        interview: number;
+        selected: number;
+        rejected: number;
+      }
+    >();
+    for (const c of candidates) {
+      const key = getCandidateUploaderKey(c);
+      const name = (c.uploadedBy?.name || c.uploadedBy?.email || 'Recruiter').trim();
+      const prev = map.get(key) || {
+        key,
+        name,
+        email: c.uploadedBy?.email || '',
+        role: c.uploadedBy?.role || 'RECRUITER',
+        count: 0,
+        pending: 0,
+        interview: 0,
+        selected: 0,
+        rejected: 0,
+      };
+      prev.count += 1;
+      if (c.workflowStatus === 'SENT_FOR_INTERVIEW') prev.interview += 1;
+      else if (c.workflowStatus === 'SELECTED') prev.selected += 1;
+      else if (c.workflowStatus === 'REJECTED' || c.workflowStatus === 'NOT_SENT') prev.rejected += 1;
+      else prev.pending += 1;
+      map.set(key, prev);
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [candidates, getCandidateUploaderKey]);
+
   // Filtered candidates in active JD table
   const filteredCandidates = useMemo(() => {
     return candidates.filter((c) => {
       if (statusFilter !== 'ALL' && c.workflowStatus !== statusFilter) return false;
+      if (uploaderFilter === 'MINE' && !isCandidateUploadedByMe(c)) return false;
+      if (uploaderFilter !== 'ALL' && uploaderFilter !== 'MINE' && getCandidateUploaderKey(c) !== uploaderFilter) {
+        return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const hay = [
@@ -553,6 +659,7 @@ export default function ClientsPage() {
           c.currentTitle,
           c.currentCompany,
           c.uploadedBy?.name,
+          c.uploadedBy?.email,
           ...(c.skills || []),
         ]
           .join(' ')
@@ -561,7 +668,7 @@ export default function ClientsPage() {
       }
       return true;
     });
-  }, [candidates, statusFilter, searchQuery]);
+  }, [candidates, getCandidateUploaderKey, isCandidateUploadedByMe, searchQuery, statusFilter, uploaderFilter]);
 
   // ── ADMIN: CREATE / EDIT CLIENT ────────────────────────────────────────────
   const openAddClientModal = () => {
@@ -991,7 +1098,7 @@ export default function ClientsPage() {
       const newFallbackCandidates: SubmittedCandidate[] = [];
       const errors: string[] = [];
 
-      const uploaderName = (user as any)?.name || currentEmail.split('@')[0] || 'Recruiter';
+      const uploaderName = currentUserName;
 
       for (let i = 0; i < validFiles.length; i++) {
         const file = validFiles[i];
@@ -1005,7 +1112,7 @@ export default function ClientsPage() {
             ...getAuthHeaders(),
             'x-user-name': uploaderName,
             'x-user-email': currentEmail || '',
-            'x-user-role': currentRole || 'RECRUITER',
+            'x-user-role': currentRole || (isAdmin ? 'ADMIN' : 'RECRUITER'),
           },
           body: formData,
         });
@@ -1016,24 +1123,39 @@ export default function ClientsPage() {
         }
         if (result.fallback) usedFallback = true;
 
-        const cand = Array.isArray(result.candidates) ? result.candidates[0] : result.candidate;
-        if (cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE' || result.status === 'duplicate') {
-          duplicateCount += 1;
-        } else {
-          successCount += 1;
-          if (result.fallback && cand) {
-            newFallbackCandidates.push({
-              ...cand,
-              uploadedBy: {
-                id: currentUserId || 'local-user',
-                name: uploaderName,
-                email: currentEmail || '',
-                role: currentRole || 'RECRUITER',
-              },
-            });
+        const returnedList = Array.isArray(result.candidates)
+          ? result.candidates
+          : result.candidate
+          ? [result.candidate]
+          : [];
+
+        if (returnedList.length === 0) {
+          errors.push(`${file.name}: Server returned no parsed candidate record.`);
+          continue;
+        }
+
+        for (const cand of returnedList) {
+          if (cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE' || result.status === 'duplicate') {
+            duplicateCount += 1;
+          } else {
+            successCount += 1;
+            if (result.fallback) {
+              newFallbackCandidates.push({
+                ...cand,
+                uploadedBy: {
+                  id: currentUserId || currentEmail || 'local-user',
+                  name: uploaderName,
+                  email: currentEmail || '',
+                  role: currentRole || (isAdmin ? 'ADMIN' : 'RECRUITER'),
+                },
+              });
+            }
           }
         }
       }
+
+      setStatusFilter('ALL');
+      setUploaderFilter('ALL');
 
       if (usedFallback) {
         const existingLocal = readLocalJdCandidates(activeJd.id);
@@ -1222,10 +1344,11 @@ export default function ClientsPage() {
         </div>
 
         {/* ── PIPELINE KPI STRIP ── */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-7">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-7">
           {[
             { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
             { label: 'Open JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
+            { label: 'Uploaded CVs', value: overallTotals.total, tone: 'text-slate-900', pill: 'bg-emerald-50 text-emerald-700' },
             { label: 'Pending Review', value: overallTotals.pendingReview, tone: 'text-amber-700', pill: 'bg-amber-50 text-amber-700' },
             { label: 'Sent for Interview', value: overallTotals.sentForInterview, tone: 'text-blue-700', pill: 'bg-blue-50 text-blue-700' },
             { label: 'Selected', value: overallTotals.selected, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
@@ -1363,10 +1486,14 @@ export default function ClientsPage() {
                         </div>
 
                         {/* Metrics Summary inside Card */}
-                        <div className="grid grid-cols-4 gap-2 mb-4 text-center">
+                        <div className="grid grid-cols-5 gap-1.5 mb-4 text-center">
                           <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <div className="text-sm font-black text-slate-900">{jdsCount}</div>
                             <div className="text-[10px] font-semibold text-slate-500">JDs</div>
+                          </div>
+                          <div className="bg-indigo-50/70 rounded-xl p-2 border border-indigo-100">
+                            <div className="text-sm font-black text-indigo-700">{st.total}</div>
+                            <div className="text-[10px] font-semibold text-indigo-700">CVs</div>
                           </div>
                           <div className="bg-amber-50/70 rounded-xl p-2 border border-amber-100">
                             <div className="text-sm font-black text-amber-700">{st.pendingReview}</div>
@@ -1492,6 +1619,7 @@ export default function ClientsPage() {
                                 onClick={() => {
                                   setSelectedJdId(jd.id);
                                   setStatusFilter('ALL');
+                                  setUploaderFilter('ALL');
                                   setShowFullJdText(false);
                                 }}
                                 className="flex items-center gap-2 text-xs font-bold cursor-pointer text-left"
@@ -1597,6 +1725,88 @@ export default function ClientsPage() {
                           </div>
                         )}
 
+                        {/* Role-Based CV Upload Visibility Strip (Admin Breakdown / Recruiter Count) */}
+                        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          {isAdmin ? (
+                            <>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-extrabold text-slate-900">
+                                  Total CVs Uploaded: {candidates.length}
+                                </span>
+                                <span className="text-xs text-slate-400">|</span>
+                                <span className="text-[11px] font-semibold text-slate-600">
+                                  Uploaded by Recruiter:
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setUploaderFilter('ALL')}
+                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                    uploaderFilter === 'ALL'
+                                      ? 'bg-[#3563E9] text-white border-[#3563E9]'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  All ({candidates.length})
+                                </button>
+                                {recruiterBreakdown.map((rec) => (
+                                  <button
+                                    key={rec.key}
+                                    type="button"
+                                    onClick={() =>
+                                      setUploaderFilter((prev) => (prev === rec.key ? 'ALL' : rec.key))
+                                    }
+                                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                      uploaderFilter === rec.key
+                                        ? 'bg-[#3563E9] text-white border-[#3563E9]'
+                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                    title={`${rec.name}${rec.email ? ` (${rec.email})` : ''} — ${rec.pending} Pending, ${rec.interview} Interview, ${rec.selected} Selected`}
+                                  >
+                                    {rec.name}: {rec.count} CV{rec.count === 1 ? '' : 's'}
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                                  You Uploaded: {myUploadedCandidates.length} CV{myUploadedCandidates.length === 1 ? '' : 's'}
+                                </span>
+                                <span className="text-xs font-semibold text-slate-600">
+                                  {myUploadedStats.pendingReview} Pending · {myUploadedStats.sentForInterview} Interview · {myUploadedStats.selected} Selected
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setUploaderFilter('ALL')}
+                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                    uploaderFilter === 'ALL'
+                                      ? 'bg-[#101828] text-white border-[#101828]'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  All JD CVs ({candidates.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setUploaderFilter('MINE')}
+                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                    uploaderFilter === 'MINE'
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  My Uploads ({myUploadedCandidates.length})
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+
                         {/* Filter Tabs & Search */}
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1678,9 +1888,7 @@ export default function ClientsPage() {
                                 <tbody className="divide-y divide-slate-100 text-xs">
                                   {filteredCandidates.map((cand) => {
                                     const meta = WORKFLOW_STATUS_META[cand.workflowStatus] || WORKFLOW_STATUS_META.PENDING_REVIEW;
-                                    const isOwnUpload =
-                                      (currentUserId && cand.uploadedBy?.id === currentUserId) ||
-                                      (currentEmail && cand.uploadedBy?.email?.toLowerCase() === currentEmail);
+                                    const isOwnUpload = isCandidateUploadedByMe(cand);
                                     const isHigh = cand.atsScore >= 75;
                                     const isLow = cand.atsScore < 50;
 

@@ -62,9 +62,19 @@ export async function POST(
     const uploadedFiles: File[] = [];
     for (const [key, value] of formData.entries()) {
       upstreamForm.append(key, value);
-      if (key === 'files' && value instanceof File) {
-        uploadedFiles.push(value);
+      if (value && typeof value === 'object' && typeof (value as any).arrayBuffer === 'function') {
+        uploadedFiles.push(value as File);
       }
+    }
+
+    if (uploadedFiles.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'No CV file received in upload payload.',
+        },
+        { status: 400 }
+      );
     }
 
     try {
