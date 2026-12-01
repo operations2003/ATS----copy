@@ -901,32 +901,37 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       if (matchedJob) resolvedJobId = matchedJob.id;
     }
 
-    if (!resolvedJobId || !isUuid(resolvedJobId)) {
-      res.status(200).json({ success: true, jobId: resolvedJobId || null, candidates: [], stats: emptyStats() });
-      return;
-    }
-
-    const [directCandidates, applications, activities] = await Promise.all([
-      prisma.candidate.findMany({
-        where: { job_id: resolvedJobId },
-        include: {
-          user: { select: { id: true, name: true, email: true, role: true } },
-          skills: { select: { skill: true } },
-          evaluations: {
-            where: { jobId: resolvedJobId },
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-          },
-          applications: {
-            where: { job_id: resolvedJobId },
-            take: 1,
+    const evalRows = await prisma.evaluation.findMany({
+      where: {
+        OR: [
+          ...(resolvedJobId && isUuid(resolvedJobId) ? [{ jobId: resolvedJobId }] : []),
+          { candidateJobId: rawJdId },
+          ...(targetJd?.jobId ? [{ candidateJobId: targetJd.jobId }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        candidate: {
+          include: {
+            user: { select: { id: true, name: true, email: true, role: true } },
+            skills: { select: { skill: true } },
+            evaluations: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+            applications: {
+              orderBy: { updated_at: 'desc' },
+              take: 1,
+            },
           },
         },
-      }),
-      prisma.candidateApplication.findMany({
-        where: { job_id: resolvedJobId },
-        include: {
-          candidate: {
+      },
+    }).catch(() => []);
+
+    const [directCandidates, applications, activities] = (resolvedJobId && isUuid(resolvedJobId))
+      ? await Promise.all([
+          prisma.candidate.findMany({
+            where: { job_id: resolvedJobId },
             include: {
               user: { select: { id: true, name: true, email: true, role: true } },
               skills: { select: { skill: true } },
@@ -935,19 +940,47 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
                 orderBy: { createdAt: 'desc' },
                 take: 1,
               },
+              applications: {
+                where: { job_id: resolvedJobId },
+                take: 1,
+              },
             },
-          },
-        },
-      }),
-      prisma.candidateHiringActivity.findMany({
-        where: { jobId: resolvedJobId },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+          }),
+          prisma.candidateApplication.findMany({
+            where: { job_id: resolvedJobId },
+            include: {
+              candidate: {
+                include: {
+                  user: { select: { id: true, name: true, email: true, role: true } },
+                  skills: { select: { skill: true } },
+                  evaluations: {
+                    where: { jobId: resolvedJobId },
+                    orderBy: { createdAt: 'desc' },
+                    take: 1,
+                  },
+                },
+              },
+            },
+          }),
+          prisma.candidateHiringActivity.findMany({
+            where: { jobId: resolvedJobId },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ])
+      : [[], [], []];
 
     const candMap = new Map<string, any>();
+    for (const ev of evalRows) {
+      if (ev.candidate && !candMap.has(ev.candidate.id)) {
+        candMap.set(ev.candidate.id, {
+          ...ev.candidate,
+          appStage: ev.candidate.applications?.[0]?.stage || null,
+          appScore: ev.atsScore ?? ev.score ?? null,
+        });
+      }
+    }
     for (const app of applications) {
-      if (app.candidate) {
+      if (app.candidate && !candMap.has(app.candidate.id)) {
         candMap.set(app.candidate.id, { ...app.candidate, appStage: app.stage, appScore: app.match_score });
       }
     }
@@ -961,8 +994,22 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       }
     }
 
-    const historyByCand = new Map<string, typeof activities>();
-    for (const act of activities) {
+    const candIdsList = Array.from(candMap.keys());
+    const effectiveActivities =
+      activities.length > 0 || !candIdsList.length
+        ? activities
+        : await prisma.candidateHiringActivity
+            .findMany({
+              where: {
+                candidateId: { in: candIdsList },
+                ...(resolvedJobId && isUuid(resolvedJobId) ? { jobId: resolvedJobId } : {}),
+              },
+              orderBy: { createdAt: 'desc' },
+            })
+            .catch(() => []);
+
+    const historyByCand = new Map<string, typeof effectiveActivities>();
+    for (const act of effectiveActivities) {
       const list = historyByCand.get(act.candidateId) || [];
       list.push(act);
       historyByCand.set(act.candidateId, list);

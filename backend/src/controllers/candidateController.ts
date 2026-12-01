@@ -510,10 +510,14 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
     let dbCandidates: CandidateRecord[] = [];
 
+    const internalOrgIds = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const buildOrgFilter = (orgId: string) =>
+      internalOrgIds.includes(orgId) ? { in: internalOrgIds } : orgId;
+
     try {
       const poolWhere: any = {};
       if (!isSuperAdmin) {
-        poolWhere.organizationId = userOrgId;
+        poolWhere.organizationId = buildOrgFilter(userOrgId);
         if (!isClientAdmin && currentUserId) {
           poolWhere.created_by = currentUserId;
         }
@@ -718,107 +722,109 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
     }
 
     let dbCandidates: CandidateRecord[] = [];
-    if (isJobUuid) {
-      try {
+    const internalOrgIdsForJob = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const jobOrgFilter = internalOrgIdsForJob.includes(userOrgId) ? { in: internalOrgIdsForJob } : userOrgId;
+
+    try {
+      const candidateListSelect = {
+        id: true,
+        job_id: true,
+        name: true,
+        email: true,
+        phone: true,
+        location: true,
+        total_experience: true,
+        current_title: true,
+        current_company: true,
+        summary: true,
+        resume_file_url: true,
+        raw_text: true,
+        parsing_status: true,
+        source: true,
+        created_at: true,
+        organizationId: true,
+        created_by: true,
+        user: {
+          select: { id: true, name: true, email: true }
+        },
+        skills: {
+          select: { skill: true }
+        },
+        experiences: {
+          select: {
+            title: true,
+            company: true,
+            start_date: true,
+            end_date: true,
+            duration: true
+          }
+        },
+        education: {
+          select: {
+            degree: true,
+            institution: true,
+            field: true,
+            start_year: true
+          }
+        },
+        evaluations: {
+          where: isJobUuid
+            ? { OR: [{ jobId }, { candidateJobId: jobId }] }
+            : { candidateJobId: jobId },
+          orderBy: { createdAt: 'desc' as const },
+          take: 1,
+          select: {
+            id: true,
+            score: true,
+            atsScore: true,
+            decision: true,
+            matchLevel: true,
+            mandatoryCompliance: true
+          }
+        },
+        applications: {
+          where: isJobUuid ? { job_id: jobId } : undefined,
+          orderBy: { updated_at: 'desc' as const },
+          take: 1,
+          select: {
+            match_score: true,
+            stage: true,
+            status: true
+          }
+        }
+      };
+
+      const combinedCands: any[] = [];
+      const seenCandIds = new Set<string>();
+
+      if (isJobUuid) {
         const appWhere: any = { job_id: jobId };
         const directWhere: any = { job_id: jobId };
         if (!isSuperAdmin) {
-          directWhere.organizationId = userOrgId;
-          appWhere.candidate = { organizationId: userOrgId };
+          directWhere.organizationId = jobOrgFilter;
+          appWhere.candidate = { organizationId: jobOrgFilter };
         }
 
-        const candidateListSelect = {
-          id: true,
-          job_id: true,
-          name: true,
-          email: true,
-          phone: true,
-          location: true,
-          total_experience: true,
-          current_title: true,
-          current_company: true,
-          summary: true,
-          resume_file_url: true,
-          raw_text: true,
-          parsing_status: true,
-          source: true,
-          created_at: true,
-          organizationId: true,
-          created_by: true,
-          user: {
-            select: { id: true, name: true, email: true }
-          },
-          skills: {
-            select: { skill: true }
-          },
-          experiences: {
-            select: {
-              title: true,
-              company: true,
-              start_date: true,
-              end_date: true,
-              duration: true
-            }
-          },
-          education: {
-            select: {
-              degree: true,
-              institution: true,
-              field: true,
-              start_year: true
-            }
-          },
-          evaluations: {
-            where: isJobUuid
-              ? { OR: [{ jobId }, { candidateJobId: jobId }] }
-              : { candidateJobId: jobId },
-            orderBy: { createdAt: 'desc' as const },
-            take: 1,
+        const [apps, directCands] = await Promise.all([
+          (prisma as any).candidateApplication?.findMany({
+            where: appWhere,
             select: {
               id: true,
-              score: true,
-              atsScore: true,
-              decision: true,
-              matchLevel: true,
-              mandatoryCompliance: true
-            }
-          },
-          applications: {
-            where: { job_id: jobId },
-            orderBy: { updated_at: 'desc' as const },
-            take: 1,
-            select: {
+              job_id: true,
+              candidate_id: true,
               match_score: true,
               stage: true,
-              status: true
-            }
-          }
-        };
-
-        const apps = await (prisma as any).candidateApplication?.findMany({
-          where: appWhere,
-          select: {
-            id: true,
-            job_id: true,
-            candidate_id: true,
-            match_score: true,
-            stage: true,
-            status: true,
-            candidate: {
-              select: candidateListSelect
-            }
-          },
-          orderBy: { created_at: 'desc' }
-        });
-
-        const directCands = await (prisma as any).candidate?.findMany({
-          where: directWhere,
-          select: candidateListSelect,
-          orderBy: { created_at: 'desc' }
-        });
-
-        const combinedCands: any[] = [];
-        const seenCandIds = new Set<string>();
+              status: true,
+              candidate: { select: candidateListSelect }
+            },
+            orderBy: { created_at: 'desc' }
+          }),
+          (prisma as any).candidate?.findMany({
+            where: directWhere,
+            select: candidateListSelect,
+            orderBy: { created_at: 'desc' }
+          })
+        ]);
 
         if (apps && apps.length > 0) {
           for (const app of apps) {
@@ -836,13 +842,32 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
             }
           }
         }
-
-        if (combinedCands.length > 0) {
-          dbCandidates = combinedCands.map((c: any) => mapDbCandidateToRecord(c, jobId));
-        }
-      } catch (dbErr) {
-        console.warn('[Candidates] Database query fallback to memory store:', dbErr);
       }
+
+      // Also resolve candidates evaluated under a client-portal / non-UUID jobId (stored in Evaluation.candidateJobId)
+      const evalMatches = await prisma.evaluation.findMany({
+        where: {
+          ...(isJobUuid ? { OR: [{ jobId }, { candidateJobId: jobId }] } : { candidateJobId: jobId }),
+          ...(!isSuperAdmin ? { organizationId: jobOrgFilter } : {})
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          candidate: { select: candidateListSelect }
+        }
+      }).catch(() => []);
+
+      for (const ev of evalMatches) {
+        if (ev.candidate && !seenCandIds.has(ev.candidate.id)) {
+          seenCandIds.add(ev.candidate.id);
+          combinedCands.push(ev.candidate);
+        }
+      }
+
+      if (combinedCands.length > 0) {
+        dbCandidates = combinedCands.map((c: any) => mapDbCandidateToRecord(c, jobId));
+      }
+    } catch (dbErr) {
+      console.warn('[Candidates] Database query fallback to memory store:', dbErr);
     }
 
     // 2. Check memory store (scoped to tenant and current user)

@@ -508,7 +508,7 @@ export default function ClientsPage() {
   }, [activeClient, selectedJdId]);
 
   const fetchJdCandidates = useCallback(
-    async (clientId: string, jdId: string) => {
+    async (clientId: string, jdId: string, overrideJobId?: string): Promise<SubmittedCandidate[]> => {
       setIsLoadingCandidates(true);
       try {
         const res = await requestClientApi(
@@ -518,30 +518,85 @@ export default function ClientsPage() {
             cache: 'no-store',
           }
         );
+        let serverList: SubmittedCandidate[] = [];
+        let isFallbackResponse = false;
+        let serverStats: SubmissionStats | null = null;
+
         if (res.ok) {
           const data = await res.json();
-          const serverList: SubmittedCandidate[] = Array.isArray(data.candidates) ? data.candidates : [];
-          if (data.fallback) {
-            const localList = readLocalJdCandidates(jdId);
-            const byId = new Map<string, SubmittedCandidate>();
-            for (const c of serverList) byId.set(c.id, c);
-            for (const c of localList) {
-              if (!byId.has(c.id)) byId.set(c.id, c);
+          serverList = Array.isArray(data.candidates) ? data.candidates : [];
+          isFallbackResponse = Boolean(data.fallback);
+          serverStats = data.stats || null;
+        }
+
+        // Secondary lookup via /jobs/:jobId/candidates if client-portal route returned empty
+        if (serverList.length === 0) {
+          const lookupJobId = overrideJobId || jdId;
+          try {
+            const jobRes = await requestClientApi(`/jobs/${encodeURIComponent(lookupJobId)}/candidates`, {
+              headers: getAuthHeaders(),
+              cache: 'no-store',
+            });
+            if (jobRes.ok) {
+              const jobData = await jobRes.json();
+              const jobCands = Array.isArray(jobData.candidates) ? jobData.candidates : [];
+              if (jobCands.length > 0) {
+                serverList = jobCands.map((c: any) => ({
+                  id: c.id,
+                  jobId: c.jobId || lookupJobId,
+                  name: c.name || 'Candidate',
+                  email: c.email || '',
+                  phone: c.phone || '',
+                  location: c.location || 'Remote',
+                  totalExperience: c.totalExperience || c.total_experience || '0 yrs',
+                  currentTitle: c.currentTitle || c.current_title || 'Candidate',
+                  currentCompany: c.currentCompany || c.current_company || '',
+                  summary: c.summary || '',
+                  fileName: c.fileName || c.resume_file_url || '',
+                  skills: Array.isArray(c.skills) ? c.skills : [],
+                  atsScore: Math.round(Number(c.atsScore ?? c.matchScore ?? 0) || 0),
+                  matchLevel: c.matchLevel || 'MATCH',
+                  evaluationId: c.evaluationId || null,
+                  uploadedBy: {
+                    id: c.uploadedBy || c.createdBy || '',
+                    name: c.uploadedByName || 'Recruiter',
+                    email: '',
+                    role: 'RECRUITER',
+                  },
+                  uploadedAt: c.uploadedAt || new Date().toISOString(),
+                  workflowStatus: 'PENDING_REVIEW',
+                  hiringHistory: [],
+                }));
+                isFallbackResponse = false;
+                serverStats = computeSubmissionStats(serverList);
+              }
             }
-            const merged = Array.from(byId.values());
-            writeLocalJdCandidates(jdId, merged);
-            setCandidates(merged);
-            setJdStats(computeSubmissionStats(merged));
-          } else {
-            if (typeof window !== 'undefined') {
-              localStorage.removeItem(`tasknera_jd_candidates_v1_${jdId}`);
-            }
-            setCandidates(serverList);
-            setJdStats(data.stats || EMPTY_STATS);
+          } catch {}
+        }
+
+        if (isFallbackResponse || serverList.length === 0) {
+          const localList = readLocalJdCandidates(jdId);
+          const byId = new Map<string, SubmittedCandidate>();
+          for (const c of serverList) byId.set(c.id, c);
+          for (const c of localList) {
+            if (!byId.has(c.id)) byId.set(c.id, c);
           }
+          const merged = Array.from(byId.values());
+          writeLocalJdCandidates(jdId, merged);
+          setCandidates(merged);
+          setJdStats(computeSubmissionStats(merged));
+          return merged;
+        } else {
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem(`tasknera_jd_candidates_v1_${jdId}`);
+          }
+          setCandidates(serverList);
+          setJdStats(serverStats || computeSubmissionStats(serverList));
+          return serverList;
         }
       } catch (err) {
         console.error('Failed to load JD candidates:', err);
+        return [];
       } finally {
         setIsLoadingCandidates(false);
       }
@@ -551,9 +606,9 @@ export default function ClientsPage() {
 
   useEffect(() => {
     if (activeClient && activeJd) {
-      fetchJdCandidates(activeClient.id, activeJd.id);
+      fetchJdCandidates(activeClient.id, activeJd.id, activeJd.jobId);
     }
-  }, [activeClient?.id, activeJd?.id, fetchJdCandidates]);
+  }, [activeClient?.id, activeJd?.id, activeJd?.jobId, fetchJdCandidates]);
 
   // Global summary metrics across all clients
   const overallTotals = useMemo(() => {
@@ -1139,17 +1194,32 @@ export default function ClientsPage() {
             duplicateCount += 1;
           } else {
             successCount += 1;
-            if (result.fallback) {
-              newFallbackCandidates.push({
-                ...cand,
-                uploadedBy: {
-                  id: currentUserId || currentEmail || 'local-user',
-                  name: uploaderName,
-                  email: currentEmail || '',
-                  role: currentRole || (isAdmin ? 'ADMIN' : 'RECRUITER'),
-                },
-              });
-            }
+            newFallbackCandidates.push({
+              id: cand.id || `cand-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              jobId: cand.jobId || targetJobId,
+              name: cand.name || file.name.replace(/\.[^/.]+$/, ''),
+              email: cand.email || 'Not provided',
+              phone: cand.phone || 'Not provided',
+              location: cand.location || 'Remote',
+              totalExperience: cand.totalExperience || cand.total_experience || '0 yrs',
+              currentTitle: cand.currentTitle || cand.current_title || 'Candidate',
+              currentCompany: cand.currentCompany || cand.current_company || '',
+              summary: cand.summary || '',
+              fileName: cand.fileName || cand.resume_file_url || file.name,
+              skills: Array.isArray(cand.skills) ? cand.skills : [],
+              atsScore: Math.round(Number(cand.atsScore ?? cand.matchScore ?? 75) || 0),
+              matchLevel: cand.matchLevel || 'MATCH',
+              evaluationId: cand.evaluationId || null,
+              uploadedBy: {
+                id: currentUserId || currentEmail || 'local-user',
+                name: uploaderName,
+                email: currentEmail || '',
+                role: currentRole || (isAdmin ? 'ADMIN' : 'RECRUITER'),
+              },
+              uploadedAt: cand.uploadedAt || new Date().toISOString(),
+              workflowStatus: 'PENDING_REVIEW',
+              hiringHistory: Array.isArray(cand.hiringHistory) ? cand.hiringHistory : [],
+            });
           }
         }
       }
@@ -1157,21 +1227,28 @@ export default function ClientsPage() {
       setStatusFilter('ALL');
       setUploaderFilter('ALL');
 
-      if (usedFallback) {
+      let loadedFromServer: SubmittedCandidate[] = [];
+      if (!usedFallback) {
+        const [fetchedCands] = await Promise.all([
+          fetchJdCandidates(activeClient.id, activeJd.id, targetJobId),
+          fetchClients(),
+        ]);
+        loadedFromServer = fetchedCands;
+      }
+
+      if (usedFallback || loadedFromServer.length === 0) {
         const existingLocal = readLocalJdCandidates(activeJd.id);
-        const existingNames = new Set(existingLocal.map((c) => c.fileName.toLowerCase().trim()));
-        const uniqueIncoming = newFallbackCandidates.filter((c) => !existingNames.has(c.fileName.toLowerCase().trim()));
+        const existingIds = new Set(existingLocal.map((c) => c.id));
+        const existingNames = new Set(existingLocal.map((c) => (c.fileName || '').toLowerCase().trim()).filter(Boolean));
+        const uniqueIncoming = newFallbackCandidates.filter(
+          (c) => !existingIds.has(c.id) && !(c.fileName && existingNames.has(c.fileName.toLowerCase().trim()))
+        );
         const merged = [...uniqueIncoming, ...existingLocal];
         writeLocalJdCandidates(activeJd.id, merged);
         setCandidates(merged);
         const updatedStats = computeSubmissionStats(merged);
         setJdStats(updatedStats);
         syncClientJdStatsLocal(activeClient.id, activeJd.id, updatedStats);
-      } else {
-        await Promise.all([
-          fetchJdCandidates(activeClient.id, activeJd.id),
-          fetchClients(),
-        ]);
       }
 
       if (errors.length > 0) {
