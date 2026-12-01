@@ -1099,23 +1099,25 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
           });
           finalScore = centralResult.atsScore;
           matchLevel = centralResult.matchLevel;
-          decision = centralResult.recommendation;
           compliance = `${centralResult.mandatoryCompliance.matched}/${centralResult.mandatoryCompliance.total}`;
           (c as any).matchScore = finalScore;
           (c as any).atsScore = finalScore;
           (c as any).matchLevel = matchLevel;
-          (c as any).decision = decision;
-          (c as any).recommendation = decision;
+          (c as any).recommendation = centralResult.recommendation;
           (c as any).mandatoryCompliance = compliance;
         } catch { }
       }
 
       const isFailed = c.parsingStatus === 'FAILED';
       const resolvedScore = !isFailed && typeof finalScore === 'number' ? Math.round(finalScore) : (!isFailed && typeof (c as any).matchScore === 'number' ? Math.round((c as any).matchScore) : undefined);
-      const effectiveDecision = isFailed ? 'FAILED' : (decision || (c as any).decision || (c as any).recommendation);
-      const resolvedDecision = isFailed ? 'REJECT' : (effectiveDecision
-        ? (effectiveDecision === 'DO NOT SUBMIT' ? 'REJECT' : (effectiveDecision === 'ACCEPT' ? 'SUBMIT' : effectiveDecision))
-        : (resolvedScore !== undefined ? (resolvedScore >= 75 ? 'SUBMIT' : (resolvedScore >= 50 ? 'REVIEW' : 'REJECT')) : 'REVIEW'));
+      const rawHumanDecision = String(decision || (c as any).decision || '').toUpperCase().trim();
+      const resolvedDecision = isFailed
+        ? 'REJECT'
+        : rawHumanDecision === 'SUBMIT' || rawHumanDecision === 'ACCEPT'
+        ? 'SUBMIT'
+        : rawHumanDecision === 'REJECT'
+        ? 'REJECT'
+        : 'REVIEW';
       const resolvedLevel = isFailed ? 'NOT EVALUATED' : (matchLevel || (c as any).matchLevel || (resolvedScore !== undefined ? (resolvedScore >= 75 ? 'STRONG MATCH' : (resolvedScore >= 50 ? 'MODERATE MATCH' : 'LOW FIT')) : undefined));
 
       return {
@@ -1124,7 +1126,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         atsScore: resolvedScore,
         matchLevel: resolvedLevel,
         decision: resolvedDecision,
-        recommendation: resolvedDecision,
+        recommendation: (c as any).recommendation || resolvedDecision,
         mandatoryCompliance: isFailed ? 'N/A' : (compliance || (c as any).mandatoryCompliance || 'N/A')
       };
     }));
@@ -1385,14 +1387,15 @@ export async function evaluateAndEnrichCandidateRecord(
       const complianceStr = evalPayload.mandatoryCompliance
         ? `${evalPayload.mandatoryCompliance.met}/${evalPayload.mandatoryCompliance.total}`
         : 'N/A';
-      const decision = evalPayload.recommendation || (finalScore >= 80 ? 'SUBMIT' : (finalScore >= 60 ? 'REVIEW' : 'DO NOT SUBMIT'));
+      // Initial human review decision always starts as REVIEW (Not Reviewed) until explicitly Submitted/Rejected
+      const decision = 'REVIEW';
 
       (candidateRecord as any).matchScore = finalScore;
       (candidateRecord as any).atsScore = evalPayload.atsScore ?? finalScore;
       (candidateRecord as any).matchLevel = evalPayload.matchLevel;
       (candidateRecord as any).mandatoryCompliance = complianceStr;
       (candidateRecord as any).decision = decision;
-      (candidateRecord as any).recommendation = decision;
+      (candidateRecord as any).recommendation = evalPayload.recommendation || decision;
       (candidateRecord as any).evaluation = evalPayload;
 
       // Save permanently to database with evaluatedBy attribution
@@ -2943,8 +2946,9 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
     // 2. Persist to Prisma database if UUID
     if (isCandUuid) {
       try {
-        const dbDecision = standardDecision === 'REJECT' ? 'DO NOT SUBMIT' : standardDecision;
-        const isJobUuid = Boolean(jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId));
+        const dbDecision = standardDecision;
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const isJobUuid = Boolean(jobId && uuidRegex.test(jobId));
         const evalWhere: any = { candidateId };
         if (jobId) {
           evalWhere.OR = isJobUuid
@@ -2956,18 +2960,29 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
           data: { decision: dbDecision, updatedAt: new Date() }
         });
 
+        let resolvedUuidJobId: string | null = isJobUuid ? jobId : null;
+        if (!resolvedUuidJobId && jobId) {
+          const evalRow = await prisma.evaluation.findFirst({
+            where: { candidateId, candidateJobId: jobId },
+            select: { jobId: true },
+          }).catch(() => null);
+          if (evalRow?.jobId && uuidRegex.test(evalRow.jobId)) {
+            resolvedUuidJobId = evalRow.jobId;
+          }
+        }
+
         const stage = standardDecision === 'SUBMIT' ? 'SHORTLISTED' : standardDecision === 'REJECT' ? 'REJECTED' : 'REVIEW';
         await prisma.candidateApplication.updateMany({
-          where: { candidate_id: candidateId, ...(isJobUuid ? { job_id: jobId } : {}) },
+          where: { candidate_id: candidateId, ...(resolvedUuidJobId ? { job_id: resolvedUuidJobId } : {}) },
           data: { stage, status: standardDecision === 'REJECT' ? 'rejected' : 'active' }
         });
 
-        if (isJobUuid) {
+        if (resolvedUuidJobId) {
           const updatedBy = req.user?.email || 'Recruiter';
           await prisma.candidateHiringActivity.create({
             data: {
               organizationId: existingCandidate?.organizationId || userOrgId,
-              jobId,
+              jobId: resolvedUuidJobId,
               candidateId,
               status: standardDecision === 'SUBMIT' ? 'SENT_FOR_INTERVIEW' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
               updatedBy,

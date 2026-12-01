@@ -497,7 +497,10 @@ export default function ClientsPage() {
           const matchingSent = submittedDetailsList.filter((d: any) => {
             const dClient = String(d.clientName || '').toLowerCase().trim();
             const dJob = String(d.jobId || '').trim();
-            return (clientKey && dClient === clientKey) || (dJob && jdIdSet.has(dJob));
+            if (dJob) {
+              return jdIdSet.has(dJob);
+            }
+            return Boolean(clientKey && dClient === clientKey);
           });
           const uniqueSentIds = new Set(matchingSent.map((d: any) => String(d.candidateId || d.id)));
           const existingStats = client.summaryStats || { ...EMPTY_STATS };
@@ -612,7 +615,14 @@ export default function ClientsPage() {
                     const rawDet = localStorage.getItem('tasknera_candidate_details_v1');
                     const detList = rawDet ? JSON.parse(rawDet) : [];
                     if (Array.isArray(detList)) {
-                      submittedCandIds = new Set(detList.map((d: any) => String(d.candidateId || '')));
+                      submittedCandIds = new Set(
+                        detList
+                          .filter((d: any) => {
+                            const dJob = String(d.jobId || '').trim();
+                            return !dJob || dJob === jdId || dJob === lookupJobId;
+                          })
+                          .map((d: any) => String(d.candidateId || ''))
+                      );
                     }
                   } catch {}
                 }
@@ -620,6 +630,7 @@ export default function ClientsPage() {
                   const localDec =
                     typeof window !== 'undefined'
                       ? (localStorage.getItem(`tasknera_decision_${lookupJobId}_${c.id}`) ||
+                         localStorage.getItem(`tasknera_decision_${jdId}_${c.id}`) ||
                          localStorage.getItem(`tasknera_decision_${c.id}`) ||
                          '')
                       : '';
@@ -627,7 +638,7 @@ export default function ClientsPage() {
                   let wfStatus: WorkflowStatus = 'PENDING_REVIEW';
                   if (submittedCandIds.has(String(c.id)) || rawDec === 'SUBMIT' || rawDec === 'ACCEPT' || rawDec === 'SHORTLISTED') {
                     wfStatus = 'SENT_FOR_INTERVIEW';
-                  } else if (localDec === 'REJECT' || rawDec === 'REJECTED') {
+                  } else if (rawDec === 'REJECT' || rawDec === 'REJECTED') {
                     wfStatus = 'REJECTED';
                   }
                   return {

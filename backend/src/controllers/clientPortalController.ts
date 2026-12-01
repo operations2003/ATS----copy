@@ -98,7 +98,14 @@ const emptyStats = (): SubmissionStats => ({
 
 const normalizeWorkflowStatus = (raw?: string | null): ClientJdWorkflowStatus => {
   const s = String(raw || '').toUpperCase().trim();
-  if (s === 'SENT_FOR_INTERVIEW' || s === 'INTERVIEW' || s === 'INTERVIEW_SCHEDULED' || s === 'SHORTLISTED') {
+  if (
+    s === 'SENT_FOR_INTERVIEW' ||
+    s === 'INTERVIEW' ||
+    s === 'INTERVIEW_SCHEDULED' ||
+    s === 'SHORTLISTED' ||
+    s === 'SUBMIT' ||
+    s === 'ACCEPT'
+  ) {
     return 'SENT_FOR_INTERVIEW';
   }
   if (s === 'NOT_SENT' || s === 'DECLINED' || s === 'DO_NOT_SEND') {
@@ -107,7 +114,7 @@ const normalizeWorkflowStatus = (raw?: string | null): ClientJdWorkflowStatus =>
   if (s === 'SELECTED' || s === 'HIRED' || s === 'OFFERED') {
     return 'SELECTED';
   }
-  if (s === 'REJECTED') {
+  if (s === 'REJECTED' || s === 'REJECT') {
     return 'REJECTED';
   }
   return 'PENDING_REVIEW';
@@ -504,14 +511,15 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
           for (const a of matchedJob.applications) candStageMap.set(a.candidate_id, a.stage);
         }
 
-        const evalCandidates = [
-          ...(resolvedJobId ? evalsByJobKey.get(resolvedJobId) || [] : []),
-          ...(jd.id && jd.id !== resolvedJobId ? evalsByJobKey.get(jd.id) || [] : []),
-        ];
+        const directJdEvals = jd.id ? evalsByJobKey.get(jd.id) || [] : [];
+        const evalCandidates =
+          directJdEvals.length > 0
+            ? directJdEvals
+            : resolvedJobId
+            ? evalsByJobKey.get(resolvedJobId) || []
+            : [];
         for (const ev of evalCandidates) {
-          if (!candStageMap.has(ev.candidateId)) {
-            candStageMap.set(ev.candidateId, ev.decision);
-          }
+          candStageMap.set(ev.candidateId, ev.decision);
           const dec = String(ev.decision || '').toUpperCase().trim();
           if (dec === 'SUBMIT' || dec === 'ACCEPT') {
             sentSetForJd.add(ev.candidateId);

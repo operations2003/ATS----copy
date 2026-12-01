@@ -769,9 +769,9 @@ export default function JobCandidatesPage() {
       }
       return null;
     }
-    const raw = String(c.decision || c.recommendation || '').toUpperCase().trim();
+    const raw = String(c.decision || '').toUpperCase().trim();
     if (raw === 'ACCEPT' || raw === 'SUBMIT' || raw === 'SHORTLISTED' || raw === 'SELECTED') return 'SUBMIT';
-    if (raw === 'REJECT' || raw === 'REJECTED' || raw === 'DO NOT SUBMIT') return 'REJECT';
+    if (raw === 'REJECT' || raw === 'REJECTED') return 'REJECT';
     return null;
   }, [candidateDecisions]);
 
@@ -950,14 +950,18 @@ export default function JobCandidatesPage() {
 
     try {
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-      await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}/decision`, {
+      const reqInit: RequestInit = {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
         },
         body: JSON.stringify({ decision: newDecision })
-      });
+      };
+      const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}/decision`, reqInit).catch(() => null);
+      if ((!res || !res.ok) && backendUrl !== '/api') {
+        await fetch(`/api/jobs/${jobId}/candidates/${candidateId}/decision`, reqInit).catch(() => null);
+      }
     } catch (e) {
       console.warn('Could not persist decision to backend:', e);
     }
