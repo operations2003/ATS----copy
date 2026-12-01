@@ -1488,10 +1488,10 @@ export default function ClientsPage() {
         {/* ── PIPELINE KPI STRIP ── */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-7">
           {[
-            { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900' },
-            { label: 'Client JDs', value: overallTotals.jds, tone: 'text-[#3563E9]' },
-            { label: 'Applicants', value: overallTotals.total, tone: 'text-indigo-700' },
-            { label: 'Candidates Sent', value: overallTotals.submittedCount, tone: 'text-emerald-700' },
+            { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
+            { label: 'Client JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
+            { label: 'Applicants', value: overallTotals.total, tone: 'text-indigo-700', pill: 'bg-indigo-50 text-indigo-700' },
+            { label: 'Candidates Sent', value: overallTotals.submittedCount, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
           ].map((kpi) => (
             <div
               key={kpi.label}
