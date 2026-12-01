@@ -484,11 +484,19 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
       const latestApp = Array.isArray(c.applications) && c.applications.length > 0 ? c.applications[0] : null;
       const rawScore = latestEval?.score ?? latestEval?.atsScore ?? c.matchScore ?? c.atsScore ?? latestApp?.match_score;
       const hasScore = typeof rawScore === 'number' && !isNaN(rawScore);
-      const evalDecision = latestEval?.decision || c.decision || (hasScore ? (rawScore >= 75 ? 'SUBMIT' : (rawScore >= 50 ? 'REVIEW' : 'DO NOT SUBMIT')) : undefined);
+      const rawDbDecision = String(latestEval?.decision || c.decision || '').toUpperCase().trim();
+      const rawAppStage = String(latestApp?.stage || '').toUpperCase().trim();
+      const evalDecision =
+        rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT' || rawAppStage === 'SHORTLISTED' || rawAppStage === 'SENT_FOR_INTERVIEW' || rawAppStage === 'SELECTED'
+          ? 'SUBMIT'
+          : rawDbDecision === 'REJECT' || rawAppStage === 'REJECTED'
+          ? 'REJECT'
+          : 'REVIEW';
       return {
         matchScore: hasScore ? Math.round(rawScore) : undefined,
         atsScore: hasScore ? Math.round(rawScore) : undefined,
         decision: evalDecision,
+        recommendation: latestEval?.decision || c.recommendation || undefined,
         matchLevel: latestEval?.matchLevel || c.matchLevel,
         mandatoryCompliance: latestEval?.mandatoryCompliance || c.mandatoryCompliance,
       };
@@ -1055,15 +1063,13 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
           const evalPayload = await evaluateCandidateAgainstRequirements(c, jobData, reqs);
           finalScore = evalPayload.overallScore ?? evalPayload.overallMatch ?? 0;
           matchLevel = evalPayload.matchLevel;
-          decision = evalPayload.recommendation || (finalScore >= 65 ? 'SUBMIT' : finalScore >= 50 ? 'REVIEW' : 'DO NOT SUBMIT');
           compliance = evalPayload.mandatoryCompliance
             ? `${evalPayload.mandatoryCompliance.met}/${evalPayload.mandatoryCompliance.total}`
             : 'N/A';
           (c as any).matchScore = finalScore;
           (c as any).atsScore = finalScore;
           (c as any).matchLevel = matchLevel;
-          (c as any).decision = decision;
-          (c as any).recommendation = decision;
+          (c as any).recommendation = evalPayload.recommendation || (c as any).recommendation;
           (c as any).mandatoryCompliance = compliance;
         } catch (freshErr) {
           console.warn('[getCandidatesForJob fresh eval]:', freshErr);
