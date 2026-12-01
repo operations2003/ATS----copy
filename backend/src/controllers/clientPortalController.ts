@@ -20,6 +20,7 @@ export interface SubmissionStats {
   notSent: number;
   selected: number;
   rejected: number;
+  submittedCount?: number;
 }
 
 export interface ClientJdRecord {
@@ -92,6 +93,7 @@ const emptyStats = (): SubmissionStats => ({
   notSent: 0,
   selected: 0,
   rejected: 0,
+  submittedCount: 0,
 });
 
 const normalizeWorkflowStatus = (raw?: string | null): ClientJdWorkflowStatus => {
@@ -349,26 +351,86 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
   if (!portals || portals.length === 0) return [];
 
   try {
-    const allJobs = await prisma.job.findMany({
-      select: {
-        id: true,
-        client: true,
-        position: true,
-        organizationId: true,
-        candidates: { select: { id: true } },
-        applications: { select: { candidate_id: true, stage: true } },
-      },
-    });
+    const [allJobs, allEvaluations, submissionDetailLogs] = await Promise.all([
+      prisma.job.findMany({
+        select: {
+          id: true,
+          client: true,
+          position: true,
+          location: true,
+          work_mode: true,
+          salary: true,
+          jd_text: true,
+          organizationId: true,
+          created_at: true,
+          candidates: { select: { id: true } },
+          applications: { select: { candidate_id: true, stage: true } },
+        },
+      }),
+      prisma.evaluation.findMany({
+        select: {
+          candidateId: true,
+          jobId: true,
+          candidateJobId: true,
+          decision: true,
+        },
+      }),
+      prisma.auditLog.findMany({
+        where: { targetType: 'CANDIDATE_SUBMISSION_DETAILS' },
+        select: { details: true },
+      }),
+    ]);
 
     const jobById = new Map<string, typeof allJobs[number]>();
     const jobByClientTitle = new Map<string, typeof allJobs[number]>();
+    const jobsByClientName = new Map<string, Array<typeof allJobs[number]>>();
     const jobIds: string[] = [];
 
     for (const j of allJobs) {
       jobById.set(j.id, j);
       jobIds.push(j.id);
-      const key = `${j.client.toLowerCase().trim()}:::${j.position.toLowerCase().trim()}`;
+      const cName = j.client.toLowerCase().trim();
+      const key = `${cName}:::${j.position.toLowerCase().trim()}`;
       if (!jobByClientTitle.has(key)) jobByClientTitle.set(key, j);
+      const list = jobsByClientName.get(cName) || [];
+      list.push(j);
+      jobsByClientName.set(cName, list);
+    }
+
+    const evalsByJobKey = new Map<string, Array<{ candidateId: string; decision: string }>>();
+    const pushEval = (key: string | null | undefined, ev: { candidateId: string; decision: string }) => {
+      if (!key) return;
+      const list = evalsByJobKey.get(key) || [];
+      list.push(ev);
+      evalsByJobKey.set(key, list);
+    };
+    for (const ev of allEvaluations) {
+      pushEval(ev.jobId, { candidateId: ev.candidateId, decision: ev.decision });
+      if (ev.candidateJobId && ev.candidateJobId !== ev.jobId) {
+        pushEval(ev.candidateJobId, { candidateId: ev.candidateId, decision: ev.decision });
+      }
+    }
+
+    // Track submitted candidates from Candidate Details form (both by jobId and by clientName)
+    const sentCandsByJobKey = new Map<string, Set<string>>();
+    const sentCandsByClient = new Map<string, Set<string>>();
+    for (const log of submissionDetailLogs) {
+      const det: any = log.details;
+      if (!det || typeof det !== 'object') continue;
+      const cid = String(det.candidateId || det.id || '').trim();
+      if (!cid) continue;
+      const jid = String(det.jobId || '').trim();
+      const cName = String(det.clientName || '').toLowerCase().trim();
+      if (jid) {
+        const s = sentCandsByJobKey.get(jid) || new Set<string>();
+        s.add(cid);
+        sentCandsByJobKey.set(jid, s);
+      }
+      if (cName) {
+        const s = sentCandsByClient.get(cName) || new Set<string>();
+        s.add(cid);
+        sentCandsByClient.set(cName, s);
+      }
     }
 
     const activities = jobIds.length
@@ -390,32 +452,106 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
 
     return portals.map((portal) => {
       const summaryStats = emptyStats();
-      const enrichedJds = (portal.jds || []).map((jd) => {
+      const normalizedClientName = portal.clientName.toLowerCase().trim();
+
+      // Merge portal.jds + any DB Jobs matching portal.clientName
+      const baseJds: ClientJdRecord[] = [...(portal.jds || [])];
+      const dbJobsForClient = jobsByClientName.get(normalizedClientName) || [];
+      for (const dbJob of dbJobsForClient) {
+        if (!orgsMatch(dbJob.organizationId, portal.organizationId)) continue;
+        const alreadyListed = baseJds.some(
+          (jd) =>
+            jd.jobId === dbJob.id ||
+            jd.id === dbJob.id ||
+            jd.title.toLowerCase().trim() === dbJob.position.toLowerCase().trim()
+        );
+        if (!alreadyListed) {
+          baseJds.push({
+            id: dbJob.id,
+            jobId: dbJob.id,
+            title: dbJob.position,
+            description: dbJob.jd_text || '',
+            location: dbJob.location || 'Remote / Hybrid',
+            workMode: dbJob.work_mode || 'Hybrid',
+            mode: dbJob.work_mode || 'Hybrid',
+            salary: dbJob.salary || 'Competitive Market Rate',
+            status: 'Open for CV Submissions',
+            createdAt: dbJob.created_at
+              ? dbJob.created_at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+              : 'Recent',
+            uploadedBy: 'ADMIN',
+          });
+        }
+      }
+
+      const clientSentSet = new Set<string>(sentCandsByClient.get(normalizedClientName) || []);
+      const clientApplicantSet = new Set<string>();
+
+      const enrichedJds = baseJds.map((jd) => {
         const matchedJob =
           (jd.jobId ? jobById.get(jd.jobId) : undefined) ||
           (isUuid(jd.id) ? jobById.get(jd.id) : undefined) ||
-          jobByClientTitle.get(`${portal.clientName.toLowerCase().trim()}:::${jd.title.toLowerCase().trim()}`);
+          jobByClientTitle.get(`${normalizedClientName}:::${jd.title.toLowerCase().trim()}`);
 
         const resolvedJobId = matchedJob?.id || jd.jobId || (isUuid(jd.id) ? jd.id : undefined);
         const stats = emptyStats();
 
-        if (matchedJob) {
-          const candSet = new Map<string, string | null>();
-          for (const c of matchedJob.candidates) candSet.set(c.id, null);
-          for (const a of matchedJob.applications) candSet.set(a.candidate_id, a.stage);
+        const candStageMap = new Map<string, string | null>();
+        const sentSetForJd = new Set<string>();
 
-          for (const [candId, appStage] of candSet.entries()) {
-            const st = latestStatusMap.get(`${matchedJob.id}:::${candId}`) || normalizeWorkflowStatus(appStage);
-            stats.total += 1;
-            if (st === 'PENDING_REVIEW') stats.pendingReview += 1;
-            else if (st === 'SENT_FOR_INTERVIEW') stats.sentForInterview += 1;
-            else if (st === 'NOT_SENT') stats.notSent += 1;
-            else if (st === 'SELECTED') stats.selected += 1;
-            else if (st === 'REJECTED') stats.rejected += 1;
+        if (matchedJob) {
+          for (const c of matchedJob.candidates) candStageMap.set(c.id, null);
+          for (const a of matchedJob.applications) candStageMap.set(a.candidate_id, a.stage);
+        }
+
+        const evalCandidates = [
+          ...(resolvedJobId ? evalsByJobKey.get(resolvedJobId) || [] : []),
+          ...(jd.id && jd.id !== resolvedJobId ? evalsByJobKey.get(jd.id) || [] : []),
+        ];
+        for (const ev of evalCandidates) {
+          if (!candStageMap.has(ev.candidateId)) {
+            candStageMap.set(ev.candidateId, ev.decision);
+          }
+          const dec = String(ev.decision || '').toUpperCase().trim();
+          if (dec === 'SUBMIT' || dec === 'ACCEPT') {
+            sentSetForJd.add(ev.candidateId);
           }
         }
 
-        summaryStats.total += stats.total;
+        const submittedDetailCids = [
+          ...(resolvedJobId ? Array.from(sentCandsByJobKey.get(resolvedJobId) || []) : []),
+          ...(jd.id && jd.id !== resolvedJobId ? Array.from(sentCandsByJobKey.get(jd.id) || []) : []),
+        ];
+        for (const cid of submittedDetailCids) {
+          sentSetForJd.add(cid);
+          if (!candStageMap.has(cid)) {
+            candStageMap.set(cid, 'SENT_FOR_INTERVIEW');
+          }
+        }
+
+        for (const [candId, appStage] of candStageMap.entries()) {
+          clientApplicantSet.add(candId);
+          const actStatus = matchedJob ? latestStatusMap.get(`${matchedJob.id}:::${candId}`) : undefined;
+          const st = actStatus || normalizeWorkflowStatus(appStage);
+          stats.total += 1;
+          if (st === 'PENDING_REVIEW') stats.pendingReview += 1;
+          else if (st === 'SENT_FOR_INTERVIEW') {
+            stats.sentForInterview += 1;
+            sentSetForJd.add(candId);
+          } else if (st === 'NOT_SENT') stats.notSent += 1;
+          else if (st === 'SELECTED') {
+            stats.selected += 1;
+            sentSetForJd.add(candId);
+          } else if (st === 'REJECTED') stats.rejected += 1;
+        }
+
+        for (const cid of sentSetForJd) {
+          clientSentSet.add(cid);
+          clientApplicantSet.add(cid);
+        }
+
+        stats.submittedCount = sentSetForJd.size;
+
         summaryStats.pendingReview += stats.pendingReview;
         summaryStats.sentForInterview += stats.sentForInterview;
         summaryStats.notSent += stats.notSent;
@@ -428,6 +564,9 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
           submissionStats: stats,
         };
       });
+
+      summaryStats.total = Math.max(clientApplicantSet.size, clientSentSet.size);
+      summaryStats.submittedCount = clientSentSet.size;
 
       return {
         ...portal,

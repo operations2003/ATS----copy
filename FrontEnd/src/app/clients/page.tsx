@@ -21,6 +21,7 @@ interface SubmissionStats {
   notSent: number;
   selected: number;
   rejected: number;
+  submittedCount?: number;
 }
 
 interface ClientJd {
@@ -160,6 +161,7 @@ const EMPTY_STATS: SubmissionStats = {
   notSent: 0,
   selected: 0,
   rejected: 0,
+  submittedCount: 0,
 };
 
 export default function ClientsPage() {
@@ -408,10 +410,36 @@ export default function ClientsPage() {
   const fetchClients = useCallback(async () => {
     setIsLoadingClients(true);
     try {
-      const res = await requestClientApi('/client-portals', {
-        headers: getAuthHeaders(),
-        cache: 'no-store',
-      });
+      const [res, detailsRes] = await Promise.all([
+        requestClientApi('/client-portals', {
+          headers: getAuthHeaders(),
+          cache: 'no-store',
+        }),
+        requestClientApi('/candidates/submission-details', {
+          headers: getAuthHeaders(),
+          cache: 'no-store',
+        }).catch(() => null),
+      ]);
+
+      let submittedDetailsList: any[] = [];
+      if (detailsRes && detailsRes.ok) {
+        const dData = await detailsRes.json().catch(() => ({}));
+        if (Array.isArray(dData.details)) submittedDetailsList = dData.details;
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const localRaw = localStorage.getItem('tasknera_candidate_details_v1');
+          const localDetails = localRaw ? JSON.parse(localRaw) : [];
+          if (Array.isArray(localDetails) && localDetails.length > 0) {
+            const seen = new Set(submittedDetailsList.map((d: any) => String(d.id || d.candidateId)));
+            for (const ld of localDetails) {
+              const k = String(ld.id || ld.candidateId || '');
+              if (k && !seen.has(k)) submittedDetailsList.push(ld);
+            }
+          }
+        } catch {}
+      }
+
       if (res.ok) {
         const data = await res.json();
         const serverList: ClientAccount[] = Array.isArray(data.clientPortals) ? data.clientPortals : [];
@@ -458,6 +486,32 @@ export default function ClientsPage() {
           localStorage.removeItem(FALLBACK_STORAGE_KEY);
         }
 
+        // Enrich every client card with accurate Candidates Sent & Applicants counts from Candidate Details
+        list = list.map((client) => {
+          const clientKey = (client.clientName || '').toLowerCase().trim();
+          const jdIdSet = new Set(
+            (client.jds || []).flatMap((j) => [j.id, j.jobId].filter(Boolean).map((v) => String(v)))
+          );
+          const matchingSent = submittedDetailsList.filter((d: any) => {
+            const dClient = String(d.clientName || '').toLowerCase().trim();
+            const dJob = String(d.jobId || '').trim();
+            return (clientKey && dClient === clientKey) || (dJob && jdIdSet.has(dJob));
+          });
+          const uniqueSentIds = new Set(matchingSent.map((d: any) => String(d.candidateId || d.id)));
+          const existingStats = client.summaryStats || { ...EMPTY_STATS };
+          const serverSent = existingStats.submittedCount ?? (existingStats.sentForInterview + existingStats.selected);
+          const mergedSent = Math.max(serverSent, uniqueSentIds.size);
+          const mergedTotal = Math.max(existingStats.total, mergedSent);
+          return {
+            ...client,
+            summaryStats: {
+              ...existingStats,
+              total: mergedTotal,
+              submittedCount: mergedSent,
+            },
+          };
+        });
+
         setClients(list);
 
         if (list.length > 0) {
@@ -476,6 +530,14 @@ export default function ClientsPage() {
       setIsLoadingClients(false);
     }
   }, [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, readLocalPortals, requestClientApi, writeLocalPortals]);
+
+  useEffect(() => {
+    const onPortalSync = () => {
+      fetchClients();
+    };
+    window.addEventListener('tasknera_portal_sync', onPortalSync);
+    return () => window.removeEventListener('tasknera_portal_sync', onPortalSync);
+  }, [fetchClients]);
 
   useEffect(() => {
     fetchClients();
@@ -613,7 +675,7 @@ export default function ClientsPage() {
 
   // Global summary metrics across all clients
   const overallTotals = useMemo(() => {
-    const totals = { clients: clients.length, jds: 0, ...EMPTY_STATS };
+    const totals = { clients: clients.length, jds: 0, ...EMPTY_STATS, submittedCount: 0 };
     for (const c of clients) {
       totals.jds += (c.jds || []).length;
       const st = c.summaryStats;
@@ -624,6 +686,7 @@ export default function ClientsPage() {
         totals.notSent += st.notSent;
         totals.selected += st.selected;
         totals.rejected += st.rejected;
+        totals.submittedCount += st.submittedCount ?? (st.sentForInterview + st.selected);
       }
     }
     return totals;
@@ -1423,15 +1486,12 @@ export default function ClientsPage() {
         </div>
 
         {/* ── PIPELINE KPI STRIP ── */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-7">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-7">
           {[
-            { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
-            { label: 'Open JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
-            { label: 'Uploaded CVs', value: overallTotals.total, tone: 'text-slate-900', pill: 'bg-emerald-50 text-emerald-700' },
-            { label: 'Pending Review', value: overallTotals.pendingReview, tone: 'text-amber-700', pill: 'bg-amber-50 text-amber-700' },
-            { label: 'Sent for Interview', value: overallTotals.sentForInterview, tone: 'text-blue-700', pill: 'bg-blue-50 text-blue-700' },
-            { label: 'Selected', value: overallTotals.selected, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
-            { label: 'Rejected / Not Sent', value: overallTotals.rejected + overallTotals.notSent, tone: 'text-rose-700', pill: 'bg-rose-50 text-rose-700' },
+            { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900' },
+            { label: 'Client JDs', value: overallTotals.jds, tone: 'text-[#3563E9]' },
+            { label: 'Applicants', value: overallTotals.total, tone: 'text-indigo-700' },
+            { label: 'Candidates Sent', value: overallTotals.submittedCount, tone: 'text-emerald-700' },
           ].map((kpi) => (
             <div
               key={kpi.label}
@@ -1564,27 +1624,21 @@ export default function ClientsPage() {
                           </div>
                         </div>
 
-                        {/* Metrics Summary inside Card */}
-                        <div className="grid grid-cols-5 gap-1.5 mb-4 text-center">
-                          <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
-                            <div className="text-sm font-black text-slate-900">{jdsCount}</div>
-                            <div className="text-[10px] font-semibold text-slate-500">JDs</div>
+                        {/* Applicant & Candidates Sent Counters inside Client Card */}
+                        <div className="grid grid-cols-3 gap-2 mb-4 text-center">
+                          <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                            <div className="text-base font-black text-slate-900">{jdsCount}</div>
+                            <div className="text-[10px] font-bold text-slate-500">JDs</div>
                           </div>
-                          <div className="bg-indigo-50/70 rounded-xl p-2 border border-indigo-100">
-                            <div className="text-sm font-black text-indigo-700">{st.total}</div>
-                            <div className="text-[10px] font-semibold text-indigo-700">CVs</div>
+                          <div className="bg-indigo-50/70 rounded-xl p-2.5 border border-indigo-100">
+                            <div className="text-base font-black text-indigo-700">{st.total}</div>
+                            <div className="text-[10px] font-bold text-indigo-700">Applicants</div>
                           </div>
-                          <div className="bg-amber-50/70 rounded-xl p-2 border border-amber-100">
-                            <div className="text-sm font-black text-amber-700">{st.pendingReview}</div>
-                            <div className="text-[10px] font-semibold text-amber-700">Pending</div>
-                          </div>
-                          <div className="bg-blue-50/70 rounded-xl p-2 border border-blue-100">
-                            <div className="text-sm font-black text-blue-700">{st.sentForInterview}</div>
-                            <div className="text-[10px] font-semibold text-blue-700">Interview</div>
-                          </div>
-                          <div className="bg-emerald-50/70 rounded-xl p-2 border border-emerald-100">
-                            <div className="text-sm font-black text-emerald-700">{st.selected}</div>
-                            <div className="text-[10px] font-semibold text-emerald-700">Selected</div>
+                          <div className="bg-emerald-50/70 rounded-xl p-2.5 border border-emerald-100">
+                            <div className="text-base font-black text-emerald-700">
+                              {st.submittedCount ?? (st.sentForInterview + st.selected)}
+                            </div>
+                            <div className="text-[10px] font-bold text-emerald-700">Candidates Sent</div>
                           </div>
                         </div>
                       </div>
@@ -1598,7 +1652,7 @@ export default function ClientsPage() {
                           onClick={() => setSelectedClientId(client.id)}
                           className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          {isSelected ? 'Viewing Workspace ↓' : 'Open JDs & CVs →'}
+                          {isSelected ? 'Viewing Applicant CVs ↓' : 'Open JDs & Applicants →'}
                         </button>
 
                         {isAdmin && (
