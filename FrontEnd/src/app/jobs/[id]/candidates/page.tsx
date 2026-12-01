@@ -1261,7 +1261,9 @@ export default function JobCandidatesPage() {
           const nextData = await nextApiRes.json();
           if (Array.isArray(nextData.candidates)) {
             fetchedCandidates = nextData.candidates;
-            backendSuccessful = true;
+            if (fetchedCandidates.length > 0 && !nextData.fallback) {
+              backendSuccessful = true;
+            }
           }
         }
       } catch {}
@@ -2751,12 +2753,37 @@ export default function JobCandidatesPage() {
                           )}
                         </td>
 
-                        {/* Parsing Status */}
+                        {/* Candidate Review / Submission Status (updates immediately on Submit / Reject) */}
                         <td className="px-4 py-4 text-center whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-bold border whitespace-nowrap shrink-0 ${badge.bg}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dot}`} />
-                            <span>{badge.label}</span>
-                          </span>
+                          {(() => {
+                            const decision = getCandidateDecision(c);
+                            const effectiveBadge =
+                              decision === 'SUBMIT'
+                                ? {
+                                    bg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                    dot: 'bg-emerald-500',
+                                    label: 'Submitted',
+                                  }
+                                : decision === 'REJECT'
+                                ? {
+                                    bg: 'bg-rose-50 text-rose-700 border-rose-200',
+                                    dot: 'bg-rose-500',
+                                    label: 'Rejected',
+                                  }
+                                : c.parsingStatus === 'PARSED'
+                                ? {
+                                    bg: 'bg-amber-50 text-amber-800 border-amber-200',
+                                    dot: 'bg-amber-500',
+                                    label: 'Not Reviewed',
+                                  }
+                                : badge;
+                            return (
+                              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-bold border whitespace-nowrap shrink-0 ${effectiveBadge.bg}`}>
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${effectiveBadge.dot}`} />
+                                <span>{effectiveBadge.label}</span>
+                              </span>
+                            );
+                          })()}
                         </td>
 
                         {/* Actions */}

@@ -353,6 +353,7 @@ export default function ClientsPage() {
       else if (c.workflowStatus === 'REJECTED') stats.rejected += 1;
       else stats.pendingReview += 1;
     }
+    stats.submittedCount = stats.sentForInterview + stats.selected;
     return stats;
   }, []);
 
@@ -374,6 +375,7 @@ export default function ClientsPage() {
               summaryStats.notSent += st.notSent;
               summaryStats.selected += st.selected;
               summaryStats.rejected += st.rejected;
+              summaryStats.submittedCount = (summaryStats.submittedCount || 0) + (st.submittedCount ?? (st.sentForInterview + st.selected));
             }
           }
           return { ...client, jds: updatedJds, summaryStats };
@@ -604,32 +606,57 @@ export default function ClientsPage() {
               const jobData = await jobRes.json();
               const jobCands = Array.isArray(jobData.candidates) ? jobData.candidates : [];
               if (jobCands.length > 0) {
-                serverList = jobCands.map((c: any) => ({
-                  id: c.id,
-                  jobId: c.jobId || lookupJobId,
-                  name: c.name || 'Candidate',
-                  email: c.email || '',
-                  phone: c.phone || '',
-                  location: c.location || 'Remote',
-                  totalExperience: c.totalExperience || c.total_experience || '0 yrs',
-                  currentTitle: c.currentTitle || c.current_title || 'Candidate',
-                  currentCompany: c.currentCompany || c.current_company || '',
-                  summary: c.summary || '',
-                  fileName: c.fileName || c.resume_file_url || '',
-                  skills: Array.isArray(c.skills) ? c.skills : [],
-                  atsScore: Math.round(Number(c.atsScore ?? c.matchScore ?? 0) || 0),
-                  matchLevel: c.matchLevel || 'MATCH',
-                  evaluationId: c.evaluationId || null,
-                  uploadedBy: {
-                    id: c.uploadedBy || c.createdBy || '',
-                    name: c.uploadedByName || 'Recruiter',
-                    email: '',
-                    role: 'RECRUITER',
-                  },
-                  uploadedAt: c.uploadedAt || new Date().toISOString(),
-                  workflowStatus: 'PENDING_REVIEW',
-                  hiringHistory: [],
-                }));
+                let submittedCandIds = new Set<string>();
+                if (typeof window !== 'undefined') {
+                  try {
+                    const rawDet = localStorage.getItem('tasknera_candidate_details_v1');
+                    const detList = rawDet ? JSON.parse(rawDet) : [];
+                    if (Array.isArray(detList)) {
+                      submittedCandIds = new Set(detList.map((d: any) => String(d.candidateId || '')));
+                    }
+                  } catch {}
+                }
+                serverList = jobCands.map((c: any) => {
+                  const localDec =
+                    typeof window !== 'undefined'
+                      ? (localStorage.getItem(`tasknera_decision_${lookupJobId}_${c.id}`) ||
+                         localStorage.getItem(`tasknera_decision_${c.id}`) ||
+                         '')
+                      : '';
+                  const rawDec = String(localDec || c.decision || '').toUpperCase().trim();
+                  let wfStatus: WorkflowStatus = 'PENDING_REVIEW';
+                  if (submittedCandIds.has(String(c.id)) || rawDec === 'SUBMIT' || rawDec === 'ACCEPT' || rawDec === 'SHORTLISTED') {
+                    wfStatus = 'SENT_FOR_INTERVIEW';
+                  } else if (localDec === 'REJECT' || rawDec === 'REJECTED') {
+                    wfStatus = 'REJECTED';
+                  }
+                  return {
+                    id: c.id,
+                    jobId: c.jobId || lookupJobId,
+                    name: c.name || 'Candidate',
+                    email: c.email || '',
+                    phone: c.phone || '',
+                    location: c.location || 'Remote',
+                    totalExperience: c.totalExperience || c.total_experience || '0 yrs',
+                    currentTitle: c.currentTitle || c.current_title || 'Candidate',
+                    currentCompany: c.currentCompany || c.current_company || '',
+                    summary: c.summary || '',
+                    fileName: c.fileName || c.resume_file_url || '',
+                    skills: Array.isArray(c.skills) ? c.skills : [],
+                    atsScore: Math.round(Number(c.atsScore ?? c.matchScore ?? 0) || 0),
+                    matchLevel: c.matchLevel || 'MATCH',
+                    evaluationId: c.evaluationId || null,
+                    uploadedBy: {
+                      id: c.uploadedBy || c.createdBy || '',
+                      name: c.uploadedByName || 'Recruiter',
+                      email: '',
+                      role: 'RECRUITER',
+                    },
+                    uploadedAt: c.uploadedAt || new Date().toISOString(),
+                    workflowStatus: wfStatus,
+                    hiringHistory: [],
+                  };
+                });
                 isFallbackResponse = false;
                 serverStats = computeSubmissionStats(serverList);
               }
@@ -645,16 +672,20 @@ export default function ClientsPage() {
             if (!byId.has(c.id)) byId.set(c.id, c);
           }
           const merged = Array.from(byId.values());
+          const mergedStats = computeSubmissionStats(merged);
           writeLocalJdCandidates(jdId, merged);
           setCandidates(merged);
-          setJdStats(computeSubmissionStats(merged));
+          setJdStats(mergedStats);
+          syncClientJdStatsLocal(clientId, jdId, mergedStats);
           return merged;
         } else {
           if (typeof window !== 'undefined') {
             localStorage.removeItem(`tasknera_jd_candidates_v1_${jdId}`);
           }
+          const nextStats = serverStats || computeSubmissionStats(serverList);
           setCandidates(serverList);
-          setJdStats(serverStats || computeSubmissionStats(serverList));
+          setJdStats(nextStats);
+          syncClientJdStatsLocal(clientId, jdId, nextStats);
           return serverList;
         }
       } catch (err) {
@@ -664,7 +695,7 @@ export default function ClientsPage() {
         setIsLoadingCandidates(false);
       }
     },
-    [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, requestClientApi, writeLocalJdCandidates]
+    [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, requestClientApi, syncClientJdStatsLocal, writeLocalJdCandidates]
   );
 
   useEffect(() => {
@@ -765,7 +796,13 @@ export default function ClientsPage() {
   // Filtered candidates in active JD table
   const filteredCandidates = useMemo(() => {
     return candidates.filter((c) => {
-      if (statusFilter !== 'ALL' && c.workflowStatus !== statusFilter) return false;
+      if (statusFilter === 'SENT_FOR_INTERVIEW') {
+        if (c.workflowStatus !== 'SENT_FOR_INTERVIEW' && c.workflowStatus !== 'SELECTED') return false;
+      } else if (statusFilter === 'REJECTED') {
+        if (c.workflowStatus !== 'REJECTED' && c.workflowStatus !== 'NOT_SENT') return false;
+      } else if (statusFilter !== 'ALL' && c.workflowStatus !== statusFilter) {
+        return false;
+      }
       if (uploaderFilter === 'MINE' && !isCandidateUploadedByMe(c)) return false;
       if (uploaderFilter !== 'ALL' && uploaderFilter !== 'MINE' && getCandidateUploaderKey(c) !== uploaderFilter) {
         return false;
@@ -1486,11 +1523,12 @@ export default function ClientsPage() {
         </div>
 
         {/* ── PIPELINE KPI STRIP ── */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-7">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-7">
           {[
             { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
             { label: 'Client JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
             { label: 'Applicants', value: overallTotals.total, tone: 'text-indigo-700', pill: 'bg-indigo-50 text-indigo-700' },
+            { label: 'Not Reviewed', value: overallTotals.pendingReview, tone: 'text-amber-700', pill: 'bg-amber-50 text-amber-700' },
             { label: 'Candidates Sent', value: overallTotals.submittedCount, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
           ].map((kpi) => (
             <div
@@ -1624,21 +1662,25 @@ export default function ClientsPage() {
                           </div>
                         </div>
 
-                        {/* Applicant & Candidates Sent Counters inside Client Card */}
-                        <div className="grid grid-cols-3 gap-2 mb-4 text-center">
-                          <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100">
-                            <div className="text-base font-black text-slate-900">{jdsCount}</div>
+                        {/* Applicant, Not Reviewed & Candidates Sent Counters inside Client Card */}
+                        <div className="grid grid-cols-4 gap-1.5 mb-4 text-center">
+                          <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                            <div className="text-sm font-black text-slate-900">{jdsCount}</div>
                             <div className="text-[10px] font-bold text-slate-500">JDs</div>
                           </div>
-                          <div className="bg-indigo-50/70 rounded-xl p-2.5 border border-indigo-100">
-                            <div className="text-base font-black text-indigo-700">{st.total}</div>
+                          <div className="bg-indigo-50/70 rounded-xl p-2 border border-indigo-100">
+                            <div className="text-sm font-black text-indigo-700">{st.total}</div>
                             <div className="text-[10px] font-bold text-indigo-700">Applicants</div>
                           </div>
-                          <div className="bg-emerald-50/70 rounded-xl p-2.5 border border-emerald-100">
-                            <div className="text-base font-black text-emerald-700">
+                          <div className="bg-amber-50/70 rounded-xl p-2 border border-amber-100">
+                            <div className="text-sm font-black text-amber-700">{st.pendingReview}</div>
+                            <div className="text-[10px] font-bold text-amber-700">Not Reviewed</div>
+                          </div>
+                          <div className="bg-emerald-50/70 rounded-xl p-2 border border-emerald-100">
+                            <div className="text-sm font-black text-emerald-700">
                               {st.submittedCount ?? (st.sentForInterview + st.selected)}
                             </div>
-                            <div className="text-[10px] font-bold text-emerald-700">Candidates Sent</div>
+                            <div className="text-[10px] font-bold text-emerald-700">Sent</div>
                           </div>
                         </div>
                       </div>
@@ -1784,14 +1826,37 @@ export default function ClientsPage() {
 
                         {/* Applicant CV Section (CVs uploaded against this JD) */}
                         <div className="space-y-3 pt-1">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center gap-2.5">
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h4 className="text-sm font-extrabold text-[#101828]">
                                 Applicant CV
                               </h4>
                               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EFF4FF] text-[#3563E9] border border-[#D1E0FF]">
                                 {candidates.length} CV{candidates.length === 1 ? '' : 's'}
                               </span>
+                              <div className="flex flex-wrap items-center gap-1.5 ml-1">
+                                {(
+                                  [
+                                    { key: 'ALL', label: `All (${jdStats.total})` },
+                                    { key: 'PENDING_REVIEW', label: `Not Reviewed (${jdStats.pendingReview})` },
+                                    { key: 'SENT_FOR_INTERVIEW', label: `Submitted (${jdStats.sentForInterview + jdStats.selected})` },
+                                    { key: 'REJECTED', label: `Rejected (${jdStats.rejected})` },
+                                  ] as const
+                                ).map((tab) => (
+                                  <button
+                                    key={tab.key}
+                                    type="button"
+                                    onClick={() => setStatusFilter(tab.key)}
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                      statusFilter === tab.key
+                                        ? 'bg-[#101828] text-white border-[#101828]'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {tab.label}
+                                  </button>
+                                ))}
+                              </div>
                             </div>
 
                             <input
@@ -1799,7 +1864,7 @@ export default function ClientsPage() {
                               value={searchQuery}
                               onChange={(e) => setSearchQuery(e.target.value)}
                               placeholder="Search applicant CV, name, or uploader..."
-                              className="w-full sm:w-64 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium outline-none focus:border-[#3563E9]"
+                              className="w-full md:w-64 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium outline-none focus:border-[#3563E9]"
                             />
                           </div>
 
@@ -1812,7 +1877,7 @@ export default function ClientsPage() {
                               <p className="text-sm font-bold text-slate-800">
                                 {candidates.length === 0
                                   ? `No Applicant CVs uploaded yet for "${activeJd.title}"`
-                                  : 'No applicant CVs match your search'}
+                                  : 'No applicant CVs match the active filter'}
                               </p>
                               <p className="text-xs text-slate-500 mt-1">
                                 Upload and evaluate CVs for this JD in Jobs &amp; Requisitions to view them here.
@@ -1828,6 +1893,7 @@ export default function ClientsPage() {
                                       <th className="px-3 py-3 whitespace-nowrap">Uploaded By</th>
                                       <th className="px-3 py-3 whitespace-nowrap">Experience &amp; Role</th>
                                       <th className="px-3 py-3 text-center whitespace-nowrap">ATS Match</th>
+                                      <th className="px-3 py-3 text-center whitespace-nowrap">Status</th>
                                       <th className="pl-3 pr-5 py-3 text-right whitespace-nowrap">Action</th>
                                     </tr>
                                   </thead>
@@ -1836,6 +1902,24 @@ export default function ClientsPage() {
                                       const isOwnUpload = isCandidateUploadedByMe(cand);
                                       const isHigh = cand.atsScore >= 75;
                                       const isLow = cand.atsScore < 50;
+                                      const statusLabel =
+                                        cand.workflowStatus === 'SENT_FOR_INTERVIEW' || cand.workflowStatus === 'SELECTED'
+                                          ? 'Submitted'
+                                          : cand.workflowStatus === 'REJECTED' || cand.workflowStatus === 'NOT_SENT'
+                                          ? 'Rejected'
+                                          : 'Not Reviewed';
+                                      const statusStyle =
+                                        statusLabel === 'Submitted'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : statusLabel === 'Rejected'
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200';
+                                      const statusDot =
+                                        statusLabel === 'Submitted'
+                                          ? 'bg-emerald-500'
+                                          : statusLabel === 'Rejected'
+                                          ? 'bg-rose-500'
+                                          : 'bg-amber-500';
 
                                       return (
                                         <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">
@@ -1903,6 +1987,13 @@ export default function ClientsPage() {
                                                 }`}
                                               />
                                               <span>{cand.atsScore}% Match</span>
+                                            </span>
+                                          </td>
+
+                                          <td className="px-3 py-3.5 text-center whitespace-nowrap">
+                                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 ${statusStyle}`}>
+                                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`} />
+                                              <span>{statusLabel}</span>
                                             </span>
                                           </td>
 

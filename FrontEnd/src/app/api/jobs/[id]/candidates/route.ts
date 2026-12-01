@@ -60,6 +60,7 @@ export async function GET(
       candidates: mergedList,
       count: mergedList.length,
       total: mergedList.length,
+      ...(mergedList.length === 0 ? { fallback: true } : {}),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
