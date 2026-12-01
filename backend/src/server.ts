@@ -11,6 +11,7 @@ import dashboardRoutes from './routes/dashboardRoutes';
 import clientShareRoutes from './routes/clientShareRoutes';
 import publicClientShareRoutes from './routes/publicClientShareRoutes';
 import clientPortalRoutes from './routes/clientPortalRoutes';
+import workspaceRoutes from './routes/workspaceRoutes';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -77,6 +78,7 @@ app.use('/jobs', clientShareRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/client-portals', clientPortalRoutes);
 app.use('/client-portals', clientPortalRoutes);
+app.use('/api', workspaceRoutes);
 
 // Evaluation Endpoints (Secured by database-level ownership)
 app.get('/api/evaluations', protect, getAllEvaluations);

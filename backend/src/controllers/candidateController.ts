@@ -2326,6 +2326,20 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
             if (file.buffer) {
               persistOriginalResumeFile(file.buffer, fileName, createdDbCand.id, fileHash);
             }
+            const validJob = (dbJobId && await prisma.job.findUnique({ where: { id: dbJobId } }).catch(() => null)) || null;
+            if (validJob) {
+              await prisma.candidateApplication.upsert({
+                where: {
+                  job_id_candidate_id: {
+                    job_id: validJob.id,
+                    candidate_id: createdDbCand.id,
+                  }
+                },
+                update: { stage: 'PARSED', status: 'active' },
+                create: { job_id: validJob.id, candidate_id: createdDbCand.id, stage: 'PARSED', status: 'active' }
+              }).catch(() => null);
+              await ensureInitialHiringActivity(validJob.id, createdDbCand.id, userOrgId, req.user);
+            }
           }
 
           const targetId = dbCandidateId || newRecord.id;

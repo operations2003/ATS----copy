@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
-import { UserRole, OrganizationQuota } from '@/lib/api';
+import { fetchApi, UserRole, OrganizationQuota } from '@/lib/api';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { atsStore, AuditEvent, RecruiterMetric, JobItem, CandidateItem } from '@/lib/atsStore';
 import RecruiterPerformancePipelineTracker from '@/components/admin/RecruiterPerformancePipelineTracker';
 
@@ -102,15 +103,35 @@ export default function AdminPage() {
   const [loadingMembers, setLoadingMembers] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(TARGET_STORAGE_KEY) || '[]');
-      if (Array.isArray(stored)) setRecruitmentTargets(stored);
-    } catch {
-      setRecruitmentTargets([]);
-    } finally {
-      setTargetsLoaded(true);
-    }
-  }, []);
+    let cancelled = false;
+    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    const loadTargets = async () => {
+      try {
+        if (activeToken) {
+          const data = await fetchApi<{ success?: boolean; targets?: RecruitmentTarget[] }>('/users/targets', {}, activeToken);
+          if (!cancelled && Array.isArray(data?.targets)) {
+            setRecruitmentTargets(data.targets);
+            setTargetsLoaded(true);
+            return;
+          }
+        }
+      } catch {}
+      if (!cancelled) {
+        try {
+          const stored = JSON.parse(localStorage.getItem(TARGET_STORAGE_KEY) || '[]');
+          if (Array.isArray(stored)) setRecruitmentTargets(stored);
+        } catch {
+          setRecruitmentTargets([]);
+        } finally {
+          setTargetsLoaded(true);
+        }
+      }
+    };
+    loadTargets();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     if (targetsLoaded) localStorage.setItem(TARGET_STORAGE_KEY, JSON.stringify(recruitmentTargets));
@@ -140,6 +161,12 @@ export default function AdminPage() {
     };
     setRecruitmentTargets(current => [target, ...current.filter(item => item.id !== target.id)]);
     setTargetFeedback(`${metricLabel} target set for ${member.name}.`);
+    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    if (activeToken) {
+      fetchApi('/users/targets', { method: 'POST', body: JSON.stringify(target) }, activeToken).catch(err =>
+        console.warn('[Admin] Failed to persist target to DB:', err)
+      );
+    }
   };
 
   const isPurgedMember = (email?: string, name?: string): boolean => {
@@ -161,7 +188,7 @@ export default function AdminPage() {
   const fetchLiveTAMembers = async () => {
     try {
       setLoadingMembers(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const res = await fetch(`${backendUrl}/users/ta-members`, {
         headers: {
@@ -201,7 +228,7 @@ export default function AdminPage() {
   const fetchQuota = async () => {
     try {
       setLoadingQuota(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       if (!token) return;
       const res = await fetch(`${backendUrl}/users/quota`, {
@@ -292,7 +319,7 @@ export default function AdminPage() {
     setEditMemberLoading(true);
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const cleanNewEmail = editMemberEmail.trim().toLowerCase();
       const cleanOldEmail = memberToEdit.email.trim().toLowerCase();
@@ -410,7 +437,7 @@ export default function AdminPage() {
     setDeleteSuccess('');
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
 
       const deleteEndpoint = `${backendUrl}/users/${encodeURIComponent(memberToDelete.id)}?email=${encodeURIComponent(memberToDelete.email)}`;
@@ -610,7 +637,7 @@ export default function AdminPage() {
 
     setAddMemberLoading(true);
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
 
       const res = await fetch(`${backendUrl}/users/create-member`, {
@@ -1294,7 +1321,7 @@ export default function AdminPage() {
                 {/* 📊 RECRUITER PERFORMANCE & CV EVALUATION PIPELINE TRACKER */}
                 <RecruiterPerformancePipelineTracker
                   recruiter={selectedRecruiter as any}
-                  backendUrl={process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api'}
+                  backendUrl={getResolvedBackendUrl()}
                   token={typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null}
                 />
 

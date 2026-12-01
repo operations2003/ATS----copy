@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { AuthModal } from '@/components/AuthModal';
 import HireIQHiringReality from '@/components/jobs/HireIQHiringReality';
 
@@ -132,7 +133,7 @@ function CreateJobContent() {
     setScanStep('Sending document to backend parsing pipeline...');
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const authToken = token || localStorage.getItem('tasknera_token');
 
       let response: Response;
@@ -160,6 +161,7 @@ function CreateJobContent() {
           body: formData
         });
       }
+      
 
       let resData: any = {};
       try {
@@ -377,7 +379,7 @@ function CreateJobContent() {
     setIsSubmitting(true);
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const authToken = token || localStorage.getItem('tasknera_token');
 
       const response = await fetch(`${backendUrl}/jobs`, {
@@ -410,6 +412,10 @@ function CreateJobContent() {
         resData = await response.json();
       } catch (e) {
         console.warn('Response json parse error', e);
+      }
+
+      if (!response.ok) {
+        throw new Error(resData?.error || `Failed to persist job to database (HTTP ${response.status})`);
       }
 
       const createdJob = {

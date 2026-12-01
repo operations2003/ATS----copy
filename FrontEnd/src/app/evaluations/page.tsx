@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export interface EvaluationItem {
   id: string;
@@ -62,7 +63,7 @@ export default function EvaluationsPage() {
 
   const [scope, setScope] = useState<'mine' | 'all'>('mine');
 
-  const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+  const backendUrl = getResolvedBackendUrl();
 
   const fetchEvaluations = useCallback(async () => {
     try {

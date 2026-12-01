@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
 
@@ -6,18 +7,7 @@ export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
     const authToken = req.headers.get('authorization');
-
-    const backendUrl =
-      process.env.BACKEND_API_URL ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      'http://127.0.0.1:5000/api';
-
-    if (!backendUrl) {
-      return NextResponse.json({
-        success: false,
-        error: 'BACKEND_API_URL environment variable is not configured.',
-      }, { status: 500 });
-    }
+    const backendUrl = getBackendBaseUrl();
 
     try {
       const backendRes = await fetch(`${backendUrl}/candidates/upload`, {

@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthContext';
 import { atsStore } from '@/lib/atsStore';
+import { fetchApi } from '@/lib/api';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import ClientSubmissionDossierModal, { SubmissionDossierData } from '@/components/ClientSubmissionDossierModal';
 
 type PipelineStage =
@@ -240,7 +242,7 @@ export default function PipelinePage() {
 
     async function loadData() {
       setIsLoading(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -252,6 +254,82 @@ export default function PipelinePage() {
         user?.role === 'SUPER_ADMIN' ||
         user?.email?.toLowerCase().trim() === 'operations@tasknera.com' ||
         user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+
+      // 0. Fast PostgreSQL hydration of pipeline candidates, dossiers, interviews & feedback
+      if (token) {
+        try {
+          const pipeRes = await fetchApi<{
+            success?: boolean;
+            requisitions?: Array<{ id: string; label: string }>;
+            candidates?: PipelineCandidate[];
+            interviews?: any[];
+            outcomes?: any[];
+          }>('/pipeline/candidates', {}, token);
+
+          if (pipeRes?.success && Array.isArray(pipeRes.candidates)) {
+            const dbReqOptions: Array<{ id: string; label: string }> = [
+              { id: 'all', label: 'All requisitions' },
+              ...(Array.isArray(pipeRes.requisitions) ? pipeRes.requisitions : []),
+            ];
+
+            const outMap: Record<string, { averageRating: number; recommendation: string; round: string }> = {};
+            const historyMap: Record<string, CandidateRoundOutcome[]> = {};
+            const interviewsMap: Record<string, any[]> = {};
+
+            for (const o of (pipeRes.outcomes || [])) {
+              if (!o) continue;
+              const entry: CandidateRoundOutcome = {
+                id: String(o.id || `outcome-${Math.random()}`),
+                round: String(o.round || 'Interview Round'),
+                when: String(o.when || new Date().toISOString()),
+                outcome: String(o.outcome || 'Yes'),
+                finalRecommendation: o.finalRecommendation,
+                averageRating: typeof o.averageRating === 'number' ? o.averageRating : 4.0,
+                ratings: o.ratings,
+                comments: String(o.comments || ''),
+                interviewer: o.interviewer,
+              };
+              const keys = [
+                o.candidateId ? String(o.candidateId).toLowerCase() : null,
+                o.candidateName ? String(o.candidateName).toLowerCase() : null,
+              ].filter(Boolean) as string[];
+              for (const k of keys) {
+                if (!historyMap[k]) historyMap[k] = [];
+                if (!historyMap[k].some(it => it.id === entry.id)) historyMap[k].push(entry);
+                outMap[k] = {
+                  averageRating: entry.averageRating || 4.0,
+                  recommendation: entry.finalRecommendation || entry.outcome || 'Hire',
+                  round: entry.round,
+                };
+              }
+            }
+
+            for (const inv of (pipeRes.interviews || [])) {
+              if (!inv) continue;
+              const keys = [
+                inv.candidateId ? String(inv.candidateId).toLowerCase() : null,
+                inv.candidateName ? String(inv.candidateName).toLowerCase() : null,
+              ].filter(Boolean) as string[];
+              for (const k of keys) {
+                if (!interviewsMap[k]) interviewsMap[k] = [];
+                if (!interviewsMap[k].some((it: any) => it.id === inv.id)) interviewsMap[k].push(inv);
+              }
+            }
+
+            if (isMounted) {
+              setRequisitions(dbReqOptions);
+              setCandidates(pipeRes.candidates);
+              setFeedbackOutcomesMap(outMap);
+              setCandidateRoundHistory(historyMap);
+              setCandidateInterviewsMap(interviewsMap);
+              setIsLoading(false);
+            }
+            return;
+          }
+        } catch (err) {
+          console.warn('[Pipeline] /pipeline/candidates DB fetch notice, falling back:', err);
+        }
+      }
 
       // 1. Fetch Real Requisitions (Jobs)
       const jobMap = new Map<string, string>();
@@ -1141,6 +1219,20 @@ export default function PipelinePage() {
         extraInterviewInfo
       );
     }
+
+    // Persist permanently to PostgreSQL
+    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    if (activeToken) {
+      fetchApi('/pipeline/stage', {
+        method: 'POST',
+        body: JSON.stringify({
+          candidateId,
+          requisitionId: movedCandidate?.requisitionId,
+          stage: newStage,
+          interviewInfo: extraInterviewInfo,
+        }),
+      }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist stage to DB:', err));
+    }
   };
 
   // Open 30-point submission dossier modal for assigned recruiter data entry
@@ -1196,6 +1288,19 @@ export default function PipelinePage() {
       nextStage,
       assignedRecruiter
     );
+
+    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    if (activeToken) {
+      fetchApi('/pipeline/stage', {
+        method: 'POST',
+        body: JSON.stringify({
+          candidateId: dossierCandidate.id,
+          requisitionId: updatedCandidate.requisitionId,
+          stage: nextStage,
+          dossier: updatedCandidate,
+        }),
+      }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist dossier to DB:', err));
+    }
 
     setIsDossierOpen(false);
     setDossierCandidate(null);
@@ -1305,6 +1410,18 @@ export default function PipelinePage() {
         }
         return updated;
       });
+
+      const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      if (activeToken) {
+        fetchApi('/interviews', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...newInterview,
+            activityTitle: activityItem.title,
+            activityDetail: activityItem.detail,
+          }),
+        }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist scheduled interview to DB:', err));
+      }
     } catch (saveErr) {
       console.warn('[Pipeline] Could not save scheduled interview:', saveErr);
     }
@@ -1406,6 +1523,16 @@ export default function PipelinePage() {
         }
         return updated;
       });
+
+      const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      if (activeToken) {
+        const linkedInterviews = candidateInterviewsMap[cid] || candidateInterviewsMap[cname] || [];
+        const targetInterviewId = linkedInterviews[0]?.id || `interview-${feedbackCandidate.id}`;
+        fetchApi(`/interviews/${encodeURIComponent(targetInterviewId)}/feedback`, {
+          method: 'POST',
+          body: JSON.stringify(outcome),
+        }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist feedback outcome to DB:', err));
+      }
     } catch (saveErr) {
       console.warn('[Pipeline] Could not save feedback:', saveErr);
     }

@@ -95,16 +95,7 @@ export const ensureDefaultAdmin = async (): Promise<void> => {
       console.log(`[Auth] Demo Admin account (${demoAdminEmail}) verified as SUPER_ADMIN.`);
     }
 
-    const designatedAdmins = [adminEmail, 'shubham@tasknera.com', 'demo@gmail.com'];
-    await prisma.user.updateMany({
-      where: {
-        email: { notIn: designatedAdmins },
-        role: 'ADMIN'
-      },
-      data: {
-        role: 'MEMBER'
-      }
-    });
+    console.log(`[Auth] Admin initialization verified without overwriting existing organization admin roles.`);
 
     // 4. Permanently purge any user accounts matching Harsh or Aditya
     try {

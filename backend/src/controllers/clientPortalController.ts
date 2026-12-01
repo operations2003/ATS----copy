@@ -446,11 +446,12 @@ export const saveClientPortal = async (req: AuthRequest, res: Response): Promise
       createdBy: user?.userId || portalData.createdBy,
     };
 
-    const existingIdx = portalCache.findIndex(
-      (p) =>
-        p.id === newRecord.id ||
-        p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim()
-    );
+    const targetOrg = newRecord.organizationId || 'org-tasknera';
+    const existingIdx = portalCache.findIndex((p) => {
+      const pOrg = p.organizationId || 'org-tasknera';
+      const sameOrg = pOrg === targetOrg;
+      return p.id === newRecord.id || (sameOrg && p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim());
+    });
 
     if (existingIdx !== -1) {
       portalCache[existingIdx] = {

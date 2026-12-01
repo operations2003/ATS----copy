@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { computeComprehensiveMatchScore } from '@/utils/requirementUtils';
 import { atsStore } from '@/lib/atsStore';
 import {
@@ -346,7 +347,7 @@ export default function DashboardPage() {
     async function loadDashboardData() {
       try {
         setIsLoading(true);
-        const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+        const backendUrl = getResolvedBackendUrl();
         const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
         const headers: Record<string, string> = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
 

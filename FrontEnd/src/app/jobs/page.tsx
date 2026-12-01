@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { atsStore } from '@/lib/atsStore';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
 import {
@@ -241,7 +242,7 @@ export default function JobsPage() {
   const fetchJobs = async () => {
     try {
       setIsLoading(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
 
       const isBadJob = (j: any) => {
@@ -764,7 +765,7 @@ export default function JobsPage() {
   // Load genuine organization team members from backend and atsStore
   useEffect(() => {
     const fetchMembers = async () => {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
@@ -890,7 +891,7 @@ export default function JobsPage() {
     if (!window.confirm(`Are you sure you want to delete "${title}"?`)) return;
     try {
       setDeletingId(id);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
 
       // Update local storage
@@ -950,7 +951,7 @@ export default function JobsPage() {
 
     // 4. Backend PUT sync
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       await fetch(`${backendUrl}/jobs/${id}`, {
         method: 'PUT',

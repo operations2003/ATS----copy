@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthContext';
+import { fetchApi } from '@/lib/api';
 
 interface CandidateRecord {
   id: string;
@@ -196,16 +197,45 @@ function ReportCard({ title, description, actions, children, className = '' }: {
 }
 
 export default function ReportsPage() {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const [data, setData] = useState<ReportData>(EMPTY_REPORT_DATA);
   const [isLoaded, setIsLoaded] = useState(false);
   const [requisitionFilter, setRequisitionFilter] = useState('all');
   const [dateRange, setDateRange] = useState('30');
 
   useEffect(() => {
-    setData(readWorkspaceData());
-    setIsLoaded(true);
-  }, []);
+    let cancelled = false;
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+
+    const loadReports = async () => {
+      try {
+        if (activeToken) {
+          const res = await fetchApi<ReportData & { success?: boolean }>('/reports/summary', {}, activeToken);
+          if (!cancelled && res && Array.isArray(res.candidates)) {
+            setData({
+              candidates: res.candidates,
+              requisitions: Array.isArray(res.requisitions) ? res.requisitions : [],
+              interviewRecords: Array.isArray(res.interviewRecords) ? res.interviewRecords : [],
+              pipelineStages: res.pipelineStages || {},
+            });
+            setIsLoaded(true);
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('[Reports] Falling back to local workspace cache:', err);
+      }
+      if (!cancelled) {
+        setData(readWorkspaceData());
+        setIsLoaded(true);
+      }
+    };
+
+    loadReports();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, user?.id, user?.organizationId]);
 
   const filteredCandidates = useMemo(() => {
     const cutoff = dateRange === 'all' ? null : Date.now() - Number(dateRange) * 24 * 60 * 60 * 1000;

@@ -13,9 +13,21 @@ import {
   toggleUserActiveController,
   getRecruiterPerformanceTrackerController
 } from '../controllers/userController';
+import {
+  getOrgSettingsController,
+  saveOrgSettingsController,
+  getRecruiterTargetsController,
+  saveRecruiterTargetController,
+} from '../controllers/workspacePersistenceController';
 import { protect, optionalProtect, authorize } from '../middleware/authMiddleware';
 
 const router = Router();
+
+// Organization Settings & Recruiter Targets (PostgreSQL persisted)
+router.get('/settings', protect, getOrgSettingsController);
+router.put('/settings', protect, saveOrgSettingsController);
+router.get('/targets', protect, getRecruiterTargetsController);
+router.post('/targets', protect, saveRecruiterTargetController);
 
 // GET /api/users/quota - Get organization quota and user slots
 router.get('/quota', protect, getUserQuotaController);

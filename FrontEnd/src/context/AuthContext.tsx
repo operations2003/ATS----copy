@@ -61,6 +61,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
     const cachedRole = (localStorage.getItem('tasknera_role') as UserRole) || 'MEMBER';
     const cachedName = localStorage.getItem('tasknera_name') || '';
     const cachedUserId = localStorage.getItem('tasknera_user_id') || 'cached';
+    const cachedOrgId = localStorage.getItem('tasknera_organization_id') || undefined;
     let cachedAllowJdUpload = localStorage.getItem('tasknera_allow_jd_upload') !== 'false';
     if (cachedEmail && typeof window !== 'undefined') {
       try {
@@ -83,6 +84,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         email: cleanEmail,
         name: isSuper ? 'Super Admin' : (cachedName || cleanEmail.split('@')[0]),
         role: initialRole,
+        organizationId: cachedOrgId,
         allowJdUpload: isSuper ? true : cachedAllowJdUpload,
       });
     }
@@ -147,6 +149,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
           setUser(fullUser);
           atsStore.ensureMember(fullUser);
           localStorage.setItem('tasknera_role', userRole);
+          if (fullUser.id) localStorage.setItem('tasknera_user_id', fullUser.id);
+          if (data.user.organizationId) localStorage.setItem('tasknera_organization_id', data.user.organizationId);
           if (fullUser.name) localStorage.setItem('tasknera_name', fullUser.name);
           if (data.user.email) localStorage.setItem('tasknera_email', data.user.email);
         } else {
@@ -159,6 +163,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         localStorage.removeItem('tasknera_email');
         localStorage.removeItem('tasknera_name');
         localStorage.removeItem('tasknera_user_id');
+        localStorage.removeItem('tasknera_organization_id');
         localStorage.removeItem('tasknera_current_password');
         setUser(null);
         setToken(null);
@@ -248,6 +253,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
     } catch {}
 
     if (resolvedUserId) localStorage.setItem('tasknera_user_id', resolvedUserId);
+    if (data.user?.organizationId) localStorage.setItem('tasknera_organization_id', data.user.organizationId);
 
     setToken(data.token);
     let allowJd = isSuperAdmin ? true : (data.user?.allowJdUpload !== false);
@@ -316,6 +322,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
     } catch {}
 
     if (resolvedUserId) localStorage.setItem('tasknera_user_id', resolvedUserId);
+    if (data.user?.organizationId) localStorage.setItem('tasknera_organization_id', data.user.organizationId);
 
     setToken(data.token);
     localStorage.setItem('tasknera_allow_jd_upload', 'true');

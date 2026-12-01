@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { fetchApi } from '@/lib/api';
 
 const alertOptions = [
   { label: 'Evaluation Batch Complete', desc: 'Receive instant ping when multi-CV batch finishes scoring' },
@@ -16,7 +17,7 @@ const alertOptions = [
 const defaultAlerts = alertOptions.map(() => true);
 
 export default function SettingsPage() {
-  const { user, getUserPassword, updatePassword } = useAuth();
+  const { user, token, getUserPassword, updatePassword } = useAuth();
   const settingsKey = `tasknera_settings_${user?.organizationId || user?.email || 'default'}`;
   const [activeTab, setActiveTab] = useState<'scoring' | 'account' | 'notifications'>('scoring');
   const [showPassword, setShowPassword] = useState(false);
@@ -44,17 +45,52 @@ export default function SettingsPage() {
   const totalWeight = scoring.mandatoryWeight + scoring.skillsWeight + scoring.experienceWeight + scoring.responsibilitiesWeight + scoring.preferredWeight;
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(settingsKey);
-      if (!stored) return;
-      const parsed = JSON.parse(stored);
-      if (parsed.scoring) setScoring(current => ({ ...current, ...parsed.scoring }));
-      if (Array.isArray(parsed.alerts)) setAlerts(defaultAlerts.map((_, index) => parsed.alerts[index] !== false));
-    } catch { /* Use the defaults when stored settings are unreadable. */ }
-  }, [settingsKey]);
+    let cancelled = false;
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+
+    const loadSettings = async () => {
+      try {
+        if (activeToken) {
+          const data = await fetchApi<{ success?: boolean; settings?: { scoring?: any; alerts?: boolean[] } | null }>(
+            '/users/settings',
+            {},
+            activeToken
+          );
+          if (!cancelled && data?.settings) {
+            if (data.settings.scoring) setScoring(current => ({ ...current, ...data.settings!.scoring }));
+            if (Array.isArray(data.settings.alerts)) setAlerts(defaultAlerts.map((_, index) => data.settings!.alerts![index] !== false));
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('[Settings] Failed loading DB settings, checking local cache:', err);
+      }
+
+      if (cancelled) return;
+      try {
+        const stored = localStorage.getItem(settingsKey);
+        if (!stored) return;
+        const parsed = JSON.parse(stored);
+        if (parsed.scoring) setScoring(current => ({ ...current, ...parsed.scoring }));
+        if (Array.isArray(parsed.alerts)) setAlerts(defaultAlerts.map((_, index) => parsed.alerts[index] !== false));
+      } catch { /* Use the defaults when stored settings are unreadable. */ }
+    };
+
+    loadSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsKey, token]);
 
   const persistSettings = (nextScoring = scoring, nextAlerts = alerts) => {
     try { localStorage.setItem(settingsKey, JSON.stringify({ scoring: nextScoring, alerts: nextAlerts })); } catch { /* Keep the in-memory controls usable if storage is unavailable. */ }
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (activeToken) {
+      fetchApi('/users/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ scoring: nextScoring, alerts: nextAlerts }),
+      }, activeToken).catch(err => console.warn('[Settings] Failed to persist settings to DB:', err));
+    }
   };
 
   const toggleScoring = (key: 'strictMandatory' | 'autoRejectOnFailure' | 'semanticMatching') => {

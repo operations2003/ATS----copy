@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import HireIQDecisionIntelligence from '@/components/evaluation/HireIQDecisionIntelligence';
 import CandidateExecutiveSummary from '@/components/evaluation/CandidateExecutiveSummary';
 
@@ -580,7 +581,7 @@ export default function CandidatesPage() {
       setIsUploading(true);
       setUploadError(null);
 
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? '/api' : 'http://localhost:5000/api');
+      const backendUrl = getResolvedBackendUrl();
       const filesToProcess = [...uploadFiles];
       const totalFiles = filesToProcess.length;
       let completedCount = 0;
@@ -681,7 +682,7 @@ export default function CandidatesPage() {
   const fetchCandidates = useCallback(async () => {
     try {
       setIsLoading(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const headers = getHeaders();
 
       let res = await fetch(`${backendUrl}/candidates`, { headers }).catch(() => null);
@@ -825,7 +826,7 @@ export default function CandidatesPage() {
   const loadAvailableJobs = useCallback(async () => {
     try {
       setIsLoadingJobs(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const res = await fetch(`${backendUrl}/jobs/available-for-evaluation`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
@@ -866,7 +867,7 @@ export default function CandidatesPage() {
   const fetchCandidateHistory = useCallback(async (candidateId: string) => {
     try {
       setIsLoadingHistory(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const res = await fetch(`${backendUrl}/candidates/${candidateId}/evaluations`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
@@ -902,7 +903,7 @@ export default function CandidatesPage() {
     if (!candidateToDelete) return;
     try {
       setIsDeleting(true);
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const res = await fetch(`${backendUrl}/candidates/${candidateToDelete.id}`, {
         method: 'DELETE',
         headers: getHeaders(),
@@ -972,7 +973,7 @@ export default function CandidatesPage() {
       setTimeout(() => setEvaluationProcessingStage('matching'), 500);
       setTimeout(() => setEvaluationProcessingStage('scoring'), 1000);
 
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const res = await fetch(`${backendUrl}/candidates/${matchingCandidate.id}/match-with-job`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getHeaders() },

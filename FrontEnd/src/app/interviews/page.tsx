@@ -2,6 +2,8 @@
 
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
+import { fetchApi } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 
 type InterviewRound = 'Round 1 Phase' | 'Round 2 Phase' | string;
 type InterviewStatus = 'scheduled' | 'feedback_due' | 'completed';
@@ -142,6 +144,7 @@ function mapPipelineQueue(): QueueCandidate[] {
 }
 
 export default function InterviewsPage() {
+  const { token, user } = useAuth();
   const [queueCandidates, setQueueCandidates] = useState<QueueCandidate[]>(demoQueue);
   const [store, setStore] = useState<InterviewStore>(emptyStore);
   const [requisitionFilter, setRequisitionFilter] = useState('all');
@@ -179,21 +182,60 @@ export default function InterviewsPage() {
   const [feedbackComments, setFeedbackComments] = useState('');
 
   useEffect(() => {
-    setQueueCandidates(mapPipelineQueue());
-    try {
-      const parsed = JSON.parse(localStorage.getItem(INTERVIEW_STORAGE_KEY) || 'null');
-      if (parsed && typeof parsed === 'object') {
-        setStore({
-          interviews: Array.isArray(parsed.interviews) ? parsed.interviews : [],
-          outcomes: Array.isArray(parsed.outcomes) ? parsed.outcomes : [],
-          activity: Array.isArray(parsed.activity) ? parsed.activity : [],
-        });
+    let cancelled = false;
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+
+    const loadInterviews = async () => {
+      try {
+        if (activeToken) {
+          const data = await fetchApi<{
+            success?: boolean;
+            interviews?: InterviewEntry[];
+            outcomes?: InterviewOutcome[];
+            activity?: InterviewActivity[];
+            queueCandidates?: QueueCandidate[];
+          }>('/interviews', {}, activeToken);
+          if (!cancelled && data) {
+            if (Array.isArray(data.queueCandidates) && data.queueCandidates.length > 0) {
+              setQueueCandidates(data.queueCandidates);
+            } else {
+              setQueueCandidates(mapPipelineQueue());
+            }
+            setStore({
+              interviews: Array.isArray(data.interviews) ? data.interviews : [],
+              outcomes: Array.isArray(data.outcomes) ? data.outcomes : [],
+              activity: Array.isArray(data.activity) ? data.activity : [],
+            });
+            setIsHydrated(true);
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('[Interviews] Falling back to local snapshot:', err);
       }
-    } catch {
-      setStore(emptyStore);
-    }
-    setIsHydrated(true);
-  }, []);
+
+      if (cancelled) return;
+      setQueueCandidates(mapPipelineQueue());
+      try {
+        const parsed = JSON.parse(localStorage.getItem(INTERVIEW_STORAGE_KEY) || 'null');
+        if (parsed && typeof parsed === 'object') {
+          setStore({
+            interviews: Array.isArray(parsed.interviews) ? parsed.interviews : [],
+            outcomes: Array.isArray(parsed.outcomes) ? parsed.outcomes : [],
+            activity: Array.isArray(parsed.activity) ? parsed.activity : [],
+          });
+        }
+      } catch {
+        setStore(emptyStore);
+      }
+      setIsHydrated(true);
+    };
+
+    loadInterviews();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, user?.id]);
 
   useEffect(() => {
     if (!isHydrated) return;
@@ -296,15 +338,24 @@ export default function InterviewsPage() {
     };
 
     const detail = `${candidateName} • ${interview.round} • ${formatDateTime(interview.startAt)}`;
+    const actTitle = editingInterviewId ? 'Interview rescheduled' : 'Interview scheduled';
     setStore(current => ({
       ...current,
       interviews: editingInterviewId
         ? current.interviews.map(item => item.id === editingInterviewId ? interview : item)
         : [interview, ...current.interviews],
-      activity: [addActivity(editingInterviewId ? 'Interview rescheduled' : 'Interview scheduled', detail), ...current.activity].slice(0, 20),
+      activity: [addActivity(actTitle, detail), ...current.activity].slice(0, 20),
     }));
     setScheduleOpen(false);
     setEditingInterviewId(null);
+
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (activeToken) {
+      fetchApi('/interviews', {
+        method: 'POST',
+        body: JSON.stringify({ ...interview, activityTitle: actTitle, activityDetail: detail }),
+      }, activeToken).catch(err => console.warn('[Interviews] Failed to persist interview to DB:', err));
+    }
   };
 
   const markFeedbackDue = (interviewId: string) => {
@@ -317,6 +368,13 @@ export default function InterviewsPage() {
         activity: [addActivity('Interview completed', `${interview.candidateName} • ${interview.round} • Feedback requested`), ...current.activity].slice(0, 20),
       };
     });
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (activeToken) {
+      fetchApi(`/interviews/${encodeURIComponent(interviewId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'feedback_due' }),
+      }, activeToken).catch(err => console.warn('[Interviews] Failed to update status in DB:', err));
+    }
   };
 
   const saveFeedback = (event: FormEvent<HTMLFormElement>) => {
@@ -343,6 +401,13 @@ export default function InterviewsPage() {
       interviews: current.interviews.map(item => item.id === interview.id ? { ...item, status: 'completed' } : item),
       activity: [addActivity('Interview feedback recorded', `${interview.candidateName} • ${feedbackRecommendation} (★ ${avgScore})`), ...current.activity].slice(0, 20),
     }));
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (activeToken) {
+      fetchApi(`/interviews/${encodeURIComponent(interview.id)}/feedback`, {
+        method: 'POST',
+        body: JSON.stringify({ ...outcome, candidateId: interview.candidateId }),
+      }, activeToken).catch(err => console.warn('[Interviews] Failed to persist feedback to DB:', err));
+    }
     setFeedbackInterviewId(null);
     setFeedbackComments('');
     setFeedbackOutcome('Yes');
