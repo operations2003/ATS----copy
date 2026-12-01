@@ -1617,64 +1617,10 @@ export default function ClientsPage() {
               </div>
             </div>
 
-            {/* ── ACTIVE CLIENT WORKSPACE: JDs + CV SUBMISSIONS + ADMIN DECISIONS ── */}
-            {activeClient && (
+            {/* ── ACTIVE CLIENT: JDs & APPLICANT CVs ── */}
+            {activeClient && Array.isArray(activeClient.jds) && activeClient.jds.length > 0 && (
               <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-xs overflow-hidden">
-                {/* Workspace Header */}
-                <div className="px-6 py-5 border-b border-[#EAECF0] bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h2 className="text-lg font-extrabold text-[#101828]">
-                        {activeClient.clientName} — Job Descriptions
-                      </h2>
-                      {activeClient.targetRole && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] whitespace-nowrap">
-                          Role: {activeClient.targetRole}
-                        </span>
-                      )}
-                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-700 whitespace-nowrap">
-                        {(activeClient.jds || []).length} {(activeClient.jds || []).length === 1 ? 'JD' : 'JDs'}
-                      </span>
-                    </div>
-                    {activeClient.welcomeNote && (
-                      <p className="text-xs text-slate-600 mt-1">{activeClient.welcomeNote}</p>
-                    )}
-                  </div>
-
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => openUploadJdModal(activeClient)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <span>+ Upload New JD</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Step 2: Select JD */}
-                {!activeClient.jds || activeClient.jds.length === 0 ? (
-                  <div className="p-10 text-center">
-                    <h3 className="text-base font-bold text-[#101828] mb-1">
-                      No Job Descriptions Uploaded for {activeClient.clientName}
-                    </h3>
-                    <p className="text-xs text-[#667085] mb-4 max-w-md mx-auto">
-                      {isAdmin
-                        ? 'Upload a JD PDF or DOCX for this client so recruiters can start submitting matching CVs.'
-                        : 'Waiting for Admin to upload the Job Description for this client.'}
-                    </p>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => openUploadJdModal(activeClient)}
-                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer"
-                      >
-                        + Upload First JD
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="p-6 space-y-6">
+                <div className="p-6 space-y-6">
                     {/* JD Tabs */}
                     <div>
                       <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
@@ -1926,8 +1872,7 @@ export default function ClientsPage() {
                         </div>
                       </>
                     )}
-                  </div>
-                )}
+                </div>
               </div>
             )}
           </>
