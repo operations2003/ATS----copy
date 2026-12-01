@@ -365,6 +365,8 @@ export function extractCandidateName(lines: string[], cleanText: string, fileNam
     if (hasInvalidKeyword) continue;
 
     const words = candidateSegment.split(/\s+/).filter(Boolean);
+
+
     if (words.length >= 1 && words.length <= 4) {
       const allAlpha = words.every(w => /^[a-zA-Z'.-]+$/.test(w));
       if (allAlpha) {
@@ -391,7 +393,7 @@ export function extractCandidateName(lines: string[], cleanText: string, fileNam
  */
 function extractSections(text: string): Record<string, string> {
   const sections: Record<string, string> = {};
-  
+
   const sectionDefinitions: { canonical: string; patterns: RegExp[] }[] = [
     {
       canonical: 'SUMMARY',
@@ -555,7 +557,7 @@ export function calculateExperienceMonths(startDateStr: string | null | undefine
   const start = parseDateToYearMonth(startDateStr);
   const end = parseDateToYearMonth(endDateStr || 'Present');
   if (!start || !end) return 0;
-  
+
   const months = (end.year - start.year) * 12 + (end.month - start.month) + 1;
   return months > 0 ? months : 1;
 }
@@ -749,7 +751,7 @@ export function extractDateRange(text: string): { duration: string | null; start
     '|' + '(?:\\d{1,2}[\\/\\.-])?\\d{1,2}[\\/\\.-]\\d{2,4}' +
     '|' + '\\d{4}[\\/\\.-]\\d{1,2}(?:[\\/\\.-]\\d{1,2})?' +
     '|' + '(?:19\\d\\d|20\\d\\d)' +
-  ')';
+    ')';
 
   const separator = '(?:\\s*(?:[–—\\-~]|to|until|till|through)\\s*)';
   const endKeywords = '(?:Present|Current|Now|Ongoing|Till\\s*Date|Till\\s*Now|To\\s*Date|Date)';
@@ -1133,7 +1135,7 @@ function parseExperienceSection(expText: string, fullText: string): CandidateExp
 
       const durMonths = calculateExperienceMonths(dateInfo.startDate, dateInfo.endDate);
       const formattedDur = dateInfo.duration
-        ? `${dateInfo.duration}${durMonths > 0 ? ` • ${durMonths < 12 ? `${durMonths} mos` : `${parseFloat((durMonths/12).toFixed(1))} yrs`}` : ''}`
+        ? `${dateInfo.duration}${durMonths > 0 ? ` • ${durMonths < 12 ? `${durMonths} mos` : `${parseFloat((durMonths / 12).toFixed(1))} yrs`}` : ''}`
         : '';
 
       jobHeaders.push({
@@ -1179,7 +1181,7 @@ function parseExperienceSection(expText: string, fullText: string): CandidateExp
 
         const durMonths = matchedDate ? calculateExperienceMonths(matchedDate.startDate, matchedDate.endDate) : 0;
         const formattedDur = matchedDate
-          ? `${matchedDate.duration}${durMonths > 0 ? ` • ${durMonths < 12 ? `${durMonths} mos` : `${parseFloat((durMonths/12).toFixed(1))} yrs`}` : ''}`
+          ? `${matchedDate.duration}${durMonths > 0 ? ` • ${durMonths < 12 ? `${durMonths} mos` : `${parseFloat((durMonths / 12).toFixed(1))} yrs`}` : ''}`
           : '';
 
         jobHeaders.push({

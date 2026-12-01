@@ -53,7 +53,7 @@ function CreateJobContent() {
       } else if (uEmail && overrides[uEmail] !== undefined) {
         canUploadJd = overrides[uEmail] === true;
       }
-    } catch {}
+    } catch { }
   }
 
   // Form State
@@ -161,7 +161,7 @@ function CreateJobContent() {
           body: formData
         });
       }
-      
+
 
       let resData: any = {};
       try {
@@ -230,19 +230,19 @@ function CreateJobContent() {
       // Format requirements
       const formattedReqs: ExtractedRequirement[] = Array.isArray(extractedReqs)
         ? extractedReqs.map((r: any, idx: number) => {
-            const cleanText = cleanRequirementText(r.requirement);
-            const cleanEvidence = cleanRequirementText(r.sourceEvidence || r.requirement);
-            return {
-              id: `req-${Date.now()}-${idx}`,
-              requirement: cleanText,
-              category: r.category || 'Technical Skill',
-              mandatory: Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory),
-              type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-              weight: r.weight || (Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory) ? 1.5 : 1.0),
-              sourceEvidence: cleanEvidence,
-              sourceSection: r.sourceSection || ''
-            };
-          }).filter(r => r.requirement && r.requirement.length >= 2)
+          const cleanText = cleanRequirementText(r.requirement);
+          const cleanEvidence = cleanRequirementText(r.sourceEvidence || r.requirement);
+          return {
+            id: `req-${Date.now()}-${idx}`,
+            requirement: cleanText,
+            category: r.category || 'Technical Skill',
+            mandatory: Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory),
+            type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
+            weight: r.weight || (Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory) ? 1.5 : 1.0),
+            sourceEvidence: cleanEvidence,
+            sourceSection: r.sourceSection || ''
+          };
+        }).filter(r => r.requirement && r.requirement.length >= 2)
         : [];
 
       // Deduplicate formatted requirements
@@ -458,7 +458,7 @@ function CreateJobContent() {
           };
           const updated = [createdJob, ...existing.filter((x: any) => String(x.id) !== String(createdJob.id) && !isBad(x))];
           localStorage.setItem('tasknera_created_jobs', JSON.stringify(updated));
-        } catch (e) {}
+        } catch (e) { }
       }
 
       router.push('/jobs');
@@ -620,9 +620,8 @@ function CreateJobContent() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('file')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    activeTab === 'file' ? 'bg-brand-orange text-white shadow-sm' : 'text-slate-600 hover:text-[#1E293B]'
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${activeTab === 'file' ? 'bg-brand-orange text-white shadow-sm' : 'text-slate-600 hover:text-[#1E293B]'
+                    }`}
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
@@ -632,9 +631,8 @@ function CreateJobContent() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('text')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    activeTab === 'text' ? 'bg-brand-orange text-white shadow-sm' : 'text-slate-600 hover:text-[#1E293B]'
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${activeTab === 'text' ? 'bg-brand-orange text-white shadow-sm' : 'text-slate-600 hover:text-[#1E293B]'
+                    }`}
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -862,9 +860,8 @@ function CreateJobContent() {
                     if (fieldErrors.client) setFieldErrors(prev => ({ ...prev, client: undefined }));
                   }}
                   placeholder="e.g. BlueOrbit Technologies (or Not specified in JD)"
-                  className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${
-                    fieldErrors.client ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
-                  }`}
+                  className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${fieldErrors.client ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
+                    }`}
                 />
                 {fieldErrors.client && <p className="text-rose-500 text-xs mt-1 font-semibold">{fieldErrors.client}</p>}
               </div>
@@ -882,9 +879,8 @@ function CreateJobContent() {
                     if (fieldErrors.position) setFieldErrors(prev => ({ ...prev, position: undefined }));
                   }}
                   placeholder="e.g. Senior SAP CO Consultant"
-                  className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${
-                    fieldErrors.position ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
-                  }`}
+                  className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${fieldErrors.position ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
+                    }`}
                 />
                 {fieldErrors.position && <p className="text-rose-500 text-xs mt-1 font-semibold">{fieldErrors.position}</p>}
               </div>
@@ -1144,9 +1140,8 @@ function CreateJobContent() {
                   <button
                     type="button"
                     onClick={() => setNewReqMandatory(!newReqMandatory)}
-                    className={`px-3 py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                      newReqMandatory ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-brand-orange-pale text-brand-orange border-brand-orange-border'
-                    }`}
+                    className={`px-3 py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${newReqMandatory ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-brand-orange-pale text-brand-orange border-brand-orange-border'
+                      }`}
                   >
                     {newReqMandatory ? 'Mandatory' : 'Preferred'}
                   </button>
