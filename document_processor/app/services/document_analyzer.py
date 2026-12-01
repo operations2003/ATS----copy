@@ -37,35 +37,100 @@ def extract_phone(text: str) -> Optional[str]:
             return raw_phone
     return None
 
+INVALID_NAME_KEYWORDS = {
+    'resume', 'curriculum', 'vitae', 'email', 'phone', 'page', 'http', 'https',
+    'www', 'linkedin', 'github', 'portfolio', 'developer', 'engineer', 'architect',
+    'profile', 'summary', 'experience', 'skills', 'education', 'contact', 'address',
+    'declaration', 'career', 'objective', 'fictional', 'sample', 'testing', 'test',
+    'evaluation', 'template', 'confidential', 'applicant', 'draft', 'candidate',
+    'untitled', 'document', 'example', 'dummy', 'anon', 'anonymous', 'verified',
+    'employment', 'record', 'real', 'not', 'only', 'manager', 'consultant',
+    'analyst', 'designer', 'director', 'specialist', 'intern', 'trainee'
+}
+
+def is_invalid_candidate_name(name: Optional[str]) -> bool:
+    if not name:
+        return True
+    s = name.strip()
+    if len(s) < 2 or len(s) > 50:
+        return True
+    words = re.findall(r"[a-zA-Z]+", s.lower())
+    if not words:
+        return True
+    if any(w in INVALID_NAME_KEYWORDS for w in words):
+        return True
+    return False
+
+def extract_candidate_name_from_filename(filename: str) -> Optional[str]:
+    if not filename:
+        return None
+    s = filename.strip()
+    s = re.sub(r'\.(docx?|pdf|txt|rtf)(\.(docx?|pdf|txt|rtf))?$', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\.[^/.]+$', '', s)
+    s = re.sub(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'^[0-9a-f]{32,64}[_\-\s]*', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\s*\(\d+\)\s*', ' ', s)
+    s = re.sub(r'\b(?:main|resume|cv|profile|candidate)\b', ' ', s, flags=re.IGNORECASE)
+    s = re.sub(r'([a-z])([A-Z])', r'\1 \2', s)
+    s = re.sub(r'[_\-]+', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+
+    role_or_company_words = {
+        'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
+        'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
+        'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
+        'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
+        'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
+        'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
+    }
+
+    words = [w for w in s.split(' ') if len(w) >= 2 and w.isalpha()]
+    filtered = [w for w in words if w.lower() not in role_or_company_words]
+
+    if 2 <= len(filtered) <= 4:
+        chosen = filtered
+    elif len(words) >= 2:
+        chosen = words[-2:]
+    elif words:
+        chosen = words
+    else:
+        return None
+
+    formatted = " ".join(w[0].upper() + w[1:].lower() for w in chosen)
+    return formatted if formatted and not is_invalid_candidate_name(formatted) else None
+
 def extract_candidate_name(text: str, filename: str = "") -> str:
     lines = [l.strip() for l in text.split('\n') if l.strip()]
-    
-    # 1. Inspect top 8 lines for a clean 2-4 word capitalized name
-    for line in lines[:8]:
+
+    # 1. Inspect top 12 lines for a clean 2-4 word capitalized name
+    for line in lines[:12]:
         no_contacts = re.sub(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}', '', line)
         no_contacts = re.sub(r'(?:\+\d{1,3}[\s-]?)?(?:\(?\d{2,4}\)?[\s-]?)?\d{3,5}[\s-]?\d{3,5}', '', no_contacts)
         no_contacts = re.sub(r'https?://\S+|www\.\S+', '', no_contacts)
         no_contacts = re.sub(r'^(?:name|full\s*name|candidate\s*name)\s*[:\-–]\s*', '', no_contacts, flags=re.I).strip()
-        
+        # Strip trailing role designations (e.g. "AYUSH DEWANGAN Full-Stack Developer")
+        no_contacts = re.sub(
+            r'\s+(?:Senior|Junior|Lead|Principal|Associate|Staff)?\s*(?:Full\s*[-–—]?\s*Stack|Frontend|Backend|Software|Web|Mobile|Cloud|DevOps|UI/UX|Product|QA|SDET|HR|Data)?\s*(?:Developer|Engineer|Consultant|Architect|Manager|Specialist|Analyst|Designer|Director|Programmer|Tester|Administrator|Scientist|Coordinator|Trainee|Intern|Executive|Officer|Professional)[\s\S]*$',
+            '',
+            no_contacts,
+            flags=re.I
+        ).strip()
+
         segments = re.split(r'[|•·–—\-,]', no_contacts)
         for seg in segments:
-            seg_clean = re.sub(r'[^\w\s]', '', seg).strip()
+            seg_clean = re.sub(r'[^\w\s.\'-]', '', seg).strip()
             words = seg_clean.split()
             if 2 <= len(words) <= 4:
-                lower_seg = seg_clean.lower()
-                invalid_words = ['resume', 'curriculum', 'vitae', 'email', 'phone', 'page', 'http', 'developer', 'engineer', 'architect', 'profile', 'summary', 'experience', 'skills', 'education', 'contact', 'address', 'declaration', 'career']
-                if not any(k in lower_seg for k in invalid_words):
-                    if all(w[0].isupper() for w in words if w and w.isalpha()):
-                        return " ".join(words)
-    
-    # 2. Heuristic fallback: Extract from filename (e.g. CV_Rahul_Sharma.pdf -> Rahul Sharma)
-    if filename:
-        clean_fn = re.sub(r'\.(pdf|docx|doc|txt)$', '', filename, flags=re.IGNORECASE)
-        clean_fn = re.sub(r'^(?:CV|Resume|Profile)[_\-\s]*', '', clean_fn, flags=re.IGNORECASE)
-        clean_fn = re.sub(r'[_\-]+', ' ', clean_fn).strip()
-        words = [w.capitalize() for w in clean_fn.split() if w.isalpha() and len(w) > 1]
-        if 1 <= len(words) <= 4:
-            return " ".join(words)
+                if any(re.search(r'\d', w) for w in words):
+                    continue
+                if not is_invalid_candidate_name(seg_clean):
+                    if all(w[0].isupper() for w in words if w and w[0].isalpha()):
+                        return " ".join(w[0].upper() + w[1:].lower() if w.isupper() else w for w in words)
+
+    # 2. Smart heuristic fallback: Extract from filename
+    from_fn = extract_candidate_name_from_filename(filename)
+    if from_fn:
+        return from_fn
 
     return "Candidate"
 

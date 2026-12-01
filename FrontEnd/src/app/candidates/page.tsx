@@ -48,6 +48,61 @@ export interface CandidateItem {
   rawCandidate?: any;
 }
 
+const resolveCandidateDisplayName = (name?: string | null, fileName?: string | null): string => {
+  const raw = (name || '').trim();
+  const isInvalid = !raw ||
+    raw.length < 2 ||
+    /\b(fictional|sample|template|testing|test|draft|candidate|profile|applicant|untitled)\b/i.test(raw);
+
+  if (!isInvalid) {
+    return raw.replace(/\s+Full(?:\s*-\s*Stack)?$/i, '');
+  }
+
+  // Extract from filename
+  if (fileName) {
+    let s = fileName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '')
+      .replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '')
+      .replace(/\s*\(\d+\)\s*/g, ' ')
+      .replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ')
+      .replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '')
+      .replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[_\-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const roleOrCompanyWords = new Set([
+      'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
+      'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
+      'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
+      'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
+      'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
+      'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
+    ]);
+
+    const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
+    const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
+
+    let chosen: string[] = [];
+    if (filtered.length >= 2 && filtered.length <= 4) {
+      chosen = filtered;
+    } else if (words.length >= 2) {
+      chosen = words.slice(-2);
+    } else {
+      chosen = words.length > 0 ? words : [s];
+    }
+
+    const formatted = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    if (formatted && formatted !== 'Candidate Profile') {
+      return formatted;
+    }
+  }
+
+  return raw || 'Candidate Profile';
+};
+
 export interface AvailableJob {
   id: string;
   position: string;
@@ -717,7 +772,7 @@ export default function CandidatesPage() {
           return {
             id: c.id || Math.random().toString(),
             jobId: c.job_id || c.jobId || 'jd-1',
-            name: c.name || c.fileName || 'Candidate Profile',
+            name: resolveCandidateDisplayName(c.name, c.fileName || c.resume_file_url),
             role: c.current_title || c.currentTitle || c.role || 'Software Professional',
             email: c.email || 'N/A',
             phone: c.phone || 'N/A',

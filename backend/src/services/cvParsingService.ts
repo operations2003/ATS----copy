@@ -290,21 +290,43 @@ export function extractCandidateName(lines: string[], cleanText: string, fileNam
   }
 
   if (fileName) {
-    const rawBase = fileName
+    let s = fileName
       .replace(/\.[^/.]+$/, '')
-      .replace(/\(\d+\)/g, '')
-      .replace(/^(?:resume|cv|profile|candidate)[\s_-]*/i, '')
-      .replace(/[\s_-]*(?:resume|cv|profile|candidate)$/i, '')
+      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '')
+      .replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '')
+      .replace(/\s*\(\d+\)\s*/g, ' ')
+      .replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ')
+      .replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '')
+      .replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '')
       .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/[_-]+/g, ' ')
+      .replace(/[_\-]+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
 
-    const nameTokens = rawBase.split(/\s+/).filter(t => t.length >= 2 && /^[a-zA-Z]+$/.test(t));
-    if (nameTokens.length >= 2) {
-      const formatted = nameTokens
-        .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-        .join(' ');
-      return { name: formatted, evidence: `Derived from document (${rawBase})` };
+    const roleOrCompanyWords = new Set([
+      'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
+      'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
+      'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
+      'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
+      'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
+      'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
+    ]);
+
+    const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
+    const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
+
+    let chosen: string[] = [];
+    if (filtered.length >= 2 && filtered.length <= 4) {
+      chosen = filtered;
+    } else if (words.length >= 2) {
+      chosen = words.slice(-2);
+    } else {
+      chosen = words.length > 0 ? words : [s];
+    }
+
+    const formatted = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    if (formatted && formatted !== 'Candidate Profile') {
+      return { name: formatted, evidence: `Derived from document (${fileName})` };
     }
   }
 

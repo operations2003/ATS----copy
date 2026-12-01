@@ -573,6 +573,61 @@ const statusBadge = (status: string) => {
   }
 };
 
+const resolveCandidateDisplayName = (name?: string | null, fileName?: string | null): string => {
+  const raw = (name || '').trim();
+  const isInvalid = !raw ||
+    raw.length < 2 ||
+    /\b(fictional|sample|template|testing|test|draft|candidate|profile|applicant|untitled)\b/i.test(raw);
+
+  if (!isInvalid) {
+    return raw.replace(/\s+Full(?:\s*-\s*Stack)?$/i, '');
+  }
+
+  // Extract from filename
+  if (fileName) {
+    let s = fileName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '')
+      .replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '')
+      .replace(/\s*\(\d+\)\s*/g, ' ')
+      .replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ')
+      .replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '')
+      .replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[_\-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const roleOrCompanyWords = new Set([
+      'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
+      'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
+      'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
+      'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
+      'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
+      'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
+    ]);
+
+    const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
+    const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
+
+    let chosen: string[] = [];
+    if (filtered.length >= 2 && filtered.length <= 4) {
+      chosen = filtered;
+    } else if (words.length >= 2) {
+      chosen = words.slice(-2);
+    } else {
+      chosen = words.length > 0 ? words : [s];
+    }
+
+    const formatted = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    if (formatted && formatted !== 'Candidate Profile') {
+      return formatted;
+    }
+  }
+
+  return raw || 'Candidate Profile';
+};
+
 export default function JobCandidatesPage() {
   const params = useParams();
   const router = useRouter();
@@ -1214,7 +1269,10 @@ export default function JobCandidatesPage() {
         }
       }
 
-      const finalList = Array.from(candidateMap.values());
+      const finalList = Array.from(candidateMap.values()).map(c => {
+        const clean = resolveCandidateDisplayName(c.name, c.fileName || (c as any).resume_file_url);
+        return { ...c, name: clean };
+      });
       setCandidates(finalList);
 
       if (typeof window !== 'undefined') {
@@ -1769,7 +1827,11 @@ export default function JobCandidatesPage() {
           if (result.candidates && result.candidates.length > 0) {
             setCandidates(prevCandidates => {
               const map = new Map<string, CandidateRecord>();
-              for (const c of result.candidates) {
+              for (const rawC of result.candidates) {
+                const c = {
+                  ...rawC,
+                  name: resolveCandidateDisplayName(rawC.name, rawC.fileName || rawC.resume_file_url),
+                };
                 const key = (c.fileName || c.id || `${c.name}_${c.email}`).toLowerCase();
                 map.set(key, c);
               }
@@ -2467,38 +2529,43 @@ export default function JobCandidatesPage() {
                         </td>
                         {/* Candidate Name & Avatar (No # badge) */}
                         <td className="px-6 py-4">
-                          <div className="flex items-center gap-3.5">
-                            <div className="w-10 h-10 rounded-xl font-mono font-bold text-sm flex items-center justify-center flex-shrink-0 bg-slate-900 text-white shadow-2xs">
-                              {(c.name || 'Candidate').charAt(0).toUpperCase()}
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <button
-                                  onClick={() => {
-                                    setSelectedCandidate(c);
-                                    setActiveModalTab('decision');
-                                  }}
-                                  className="font-extrabold text-slate-900 group-hover:text-brand-orange transition-colors text-left cursor-pointer text-sm tracking-tight"
-                                >
-                                  {(c.name || c.fileName || 'Unnamed Candidate').replace(/\s+Full(?:\s*-\s*Stack)?$/i, '')}
-                                </button>
-                                {isNewlyAdded && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0 animate-pulse">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                    Newly Parsed
-                                  </span>
-                                )}
-                                {c.source === 'public_application' && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-purple-50 text-purple-700 border border-purple-200 shrink-0" title="Applied via public job link">
-                                    Public Applicant
-                                  </span>
-                                )}
+                          {(() => {
+                            const displayName = resolveCandidateDisplayName(c.name, c.fileName || (c as any).resume_file_url);
+                            return (
+                              <div className="flex items-center gap-3.5">
+                                <div className="w-10 h-10 rounded-xl font-mono font-bold text-sm flex items-center justify-center flex-shrink-0 bg-slate-900 text-white shadow-2xs">
+                                  {(displayName || 'C').charAt(0).toUpperCase()}
+                                </div>
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <button
+                                      onClick={() => {
+                                        setSelectedCandidate({ ...c, name: displayName });
+                                        setActiveModalTab('decision');
+                                      }}
+                                      className="font-extrabold text-slate-900 group-hover:text-brand-orange transition-colors text-left cursor-pointer text-sm tracking-tight"
+                                    >
+                                      {displayName}
+                                    </button>
+                                    {isNewlyAdded && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0 animate-pulse">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                        Newly Parsed
+                                      </span>
+                                    )}
+                                    {c.source === 'public_application' && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-purple-50 text-purple-700 border border-purple-200 shrink-0" title="Applied via public job link">
+                                        Public Applicant
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs text-slate-500 truncate max-w-[200px] font-medium mt-0.5">
+                                    {c.location || c.email || 'Verified Candidate'}
+                                  </div>
+                                </div>
                               </div>
-                              <div className="text-xs text-slate-500 truncate max-w-[200px] font-medium mt-0.5">
-                                {c.location || c.email || 'Verified Candidate'}
-                              </div>
-                            </div>
-                          </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Experience & Career History */}

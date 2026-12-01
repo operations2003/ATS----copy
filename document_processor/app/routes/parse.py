@@ -5,6 +5,7 @@ from app.utils.file_utils import detect_file_type
 from app.services.pdf_parser import parse_pdf_bytes
 from app.services.docx_parser import parse_docx_bytes
 from app.services.txt_parser import parse_txt_bytes
+from app.services.document_analyzer import is_invalid_candidate_name
 
 router = APIRouter()
 
@@ -51,7 +52,7 @@ def process_single_file_bytes(file_bytes: bytes, filename: str, content_type: st
         success = parsed.get("textQuality") != "FAILED" and len(norm_txt.strip()) > 0
         error_msg = None if success else "Unable to extract readable text from document. Text extraction was insufficient."
         extracted_name = parsed.get("candidateName")
-        if extracted_name and extracted_name.strip().lower() in ["candidate", "unknown", "profile", "applicant"]:
+        if is_invalid_candidate_name(extracted_name):
             extracted_name = None
 
         return DocumentParseResponse(
