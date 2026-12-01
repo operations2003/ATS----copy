@@ -5,42 +5,6 @@ import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 const LOCAL_DETAILS_KEY = 'tasknera_candidate_details_v1';
 
-const saveLocalCandidateDetail = (detail: CandidateSubmissionDetails) => {
-  if (typeof window === 'undefined') return;
-  try {
-    const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
-    const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
-    const safeList = Array.isArray(list) ? list : [];
-    const idx = safeList.findIndex(
-      (d) => d.id === detail.id || (d.candidateId === detail.candidateId && (!detail.jobId || d.jobId === detail.jobId))
-    );
-    if (idx >= 0) {
-      safeList[idx] = { ...safeList[idx], ...detail };
-    } else {
-      safeList.unshift(detail);
-    }
-    localStorage.setItem(LOCAL_DETAILS_KEY, JSON.stringify(safeList));
-  } catch { }
-};
-
-const requestDetailsEndpoint = async (path: string, init?: RequestInit): Promise<Response> => {
-  const primaryBase = getResolvedBackendUrl();
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const proxyPath = normalizedPath.replace(/^\/candidates\/submission-details/, '/candidate-details');
-  try {
-    const res = await fetch(`${primaryBase}${normalizedPath}`, init);
-    if (primaryBase !== '/api' && (res.status === 404 || res.status >= 502)) {
-      return fetch(`/api${proxyPath}`, init);
-    }
-    return res;
-  } catch (err) {
-    if (primaryBase !== '/api') {
-      return fetch(`/api${proxyPath}`, init);
-    }
-    throw err;
-  }
-};
-
 export interface CandidateSubmissionDetails {
   id: string;
   candidateId: string;
@@ -110,6 +74,44 @@ const INITIAL_FORM = {
   maritalStatus: '',
 };
 
+const saveLocalCandidateDetail = (detail: CandidateSubmissionDetails) => {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
+    const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
+    const safeList = Array.isArray(list) ? list : [];
+    const idx = safeList.findIndex(
+      (d) =>
+        d.id === detail.id ||
+        (d.candidateId === detail.candidateId && (!detail.jobId || d.jobId === detail.jobId))
+    );
+    if (idx >= 0) {
+      safeList[idx] = { ...safeList[idx], ...detail };
+    } else {
+      safeList.unshift(detail);
+    }
+    localStorage.setItem(LOCAL_DETAILS_KEY, JSON.stringify(safeList));
+  } catch {}
+};
+
+const requestDetailsEndpoint = async (path: string, init?: RequestInit): Promise<Response> => {
+  const primaryBase = getResolvedBackendUrl();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const proxyPath = normalizedPath.replace(/^\/candidates\/submission-details/, '/candidate-details');
+  try {
+    const res = await fetch(`${primaryBase}${normalizedPath}`, init);
+    if (primaryBase !== '/api' && (res.status === 404 || res.status >= 502)) {
+      return fetch(`/api${proxyPath}`, init);
+    }
+    return res;
+  } catch (err) {
+    if (primaryBase !== '/api') {
+      return fetch(`/api${proxyPath}`, init);
+    }
+    throw err;
+  }
+};
+
 export default function CandidateSubmitDetailsModal({
   isOpen,
   onClose,
@@ -139,170 +141,136 @@ export default function CandidateSubmitDetailsModal({
       languagesKnown: candidate.languages || '',
     });
 
-    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    const authToken =
+      token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     if (!authToken || !candidate.id) return;
 
     let cancelled = false;
     setIsLoadingExisting(true);
     const qs = job?.id ? `?jobId=${encodeURIComponent(job.id)}` : '';
-    fetch(`/api/candidate-details/${encodeURIComponent(candidate.id)}${qs}`, {
-      requestDetailsEndpoint(`/candidates/${encodeURIComponent(candidate.id)}/submission-details${qs}`, {
+
+    requestDetailsEndpoint(`/candidates/${encodeURIComponent(candidate.id)}/submission-details${qs}`, {
       headers: { Authorization: `Bearer ${authToken}` },
-    cache: 'no-store',
+      cache: 'no-store',
     })
       .then((res) => (res.ok ? res.json() : null))
-  .then((data) => {
-    if (cancelled || !data?.detail) return;
-    const d = data.detail as CandidateSubmissionDetails;
-    if (cancelled) return;
-    let d = data?.detail as CandidateSubmissionDetails | undefined;
-    if (!d && typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
-        const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(list)) {
-          d = list.find((item) => item.candidateId === candidate.id && (!job?.id || item.jobId === job.id)) ||
-            list.find((item) => item.candidateId === candidate.id);
+      .then((data) => {
+        if (cancelled) return;
+        let d = data?.detail as CandidateSubmissionDetails | undefined;
+        if (!d && typeof window !== 'undefined') {
+          try {
+            const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
+            const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(list)) {
+              d =
+                list.find(
+                  (item) => item.candidateId === candidate.id && (!job?.id || item.jobId === job.id)
+                ) || list.find((item) => item.candidateId === candidate.id);
+            }
+          } catch {}
         }
-      } catch { }
-    }
-    if (!d) return;
-    setForm({
-      name: d.name || candidate.name || '',
-      fatherName: d.fatherName || '',
-      contactNumber: d.contactNumber || candidate.phone || '',
-      altMobileNumber: d.altMobileNumber || '',
-      email: d.email || candidate.email || '',
-      dob: d.dob || '',
-      qualification: d.qualification || candidate.qualification || '',
-      currentLocation: d.currentLocation || candidate.location || '',
-      currentCtc: d.currentCtc || '',
-      experience: d.experience || candidate.experience || '',
-      process: d.process || job?.title || '',
-      languagesKnown: d.languagesKnown || candidate.languages || '',
-      aadhaarNumber: d.aadhaarNumber || '',
-      panNumber: d.panNumber || '',
-      maritalStatus: d.maritalStatus || '',
-    });
-  })
-  .catch(() => { })
-  .finally(() => {
-    if (!cancelled) setIsLoadingExisting(false);
-  });
+        if (!d) return;
+        setForm({
+          name: d.name || candidate.name || '',
+          fatherName: d.fatherName || '',
+          contactNumber: d.contactNumber || candidate.phone || '',
+          altMobileNumber: d.altMobileNumber || '',
+          email: d.email || candidate.email || '',
+          dob: d.dob || '',
+          qualification: d.qualification || candidate.qualification || '',
+          currentLocation: d.currentLocation || candidate.location || '',
+          currentCtc: d.currentCtc || '',
+          experience: d.experience || candidate.experience || '',
+          process: d.process || job?.title || '',
+          languagesKnown: d.languagesKnown || candidate.languages || '',
+          aadhaarNumber: d.aadhaarNumber || '',
+          panNumber: d.panNumber || '',
+          maritalStatus: d.maritalStatus || '',
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingExisting(false);
+      });
 
-return () => {
-  cancelled = true;
-};
-    }, [isOpen, candidate, job?.id, job?.title, token]);
-
-if (!isOpen || !candidate) return null;
-
-const updateField = (key: keyof typeof INITIAL_FORM, value: string) => {
-  setForm((prev) => ({ ...prev, [key]: value }));
-};
-
-const handleSubmit = async (e: React.FormEvent) => {
-  e.preventDefault();
-  setError(null);
-
-  if (!form.name.trim()) {
-    setError('Candidate Name is required.');
-    return;
-  }
-  if (!form.contactNumber.trim()) {
-    setError('Contact number is required.');
-    return;
-  }
-  if (!form.email.trim()) {
-    setError('Email ID is required.');
-    return;
-  }
-
-  const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-  setIsSaving(true);
-  try {
-    const payload = {
-      candidateId: candidate.id,
-      jobId: job?.id || '',
-      jobTitle: job?.title || form.process || '',
-      clientName: job?.client || '',
-      atsScore: typeof candidate.atsScore === 'number' ? candidate.atsScore : null,
-      ...form,
-      name: form.name.trim(),
-      panNumber: form.panNumber.trim().toUpperCase(),
+    return () => {
+      cancelled = true;
     };
+  }, [isOpen, candidate, job?.id, job?.title, token]);
 
-    const res = await fetch('/api/candidate-details', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
+  if (!isOpen || !candidate) return null;
+
+  const updateField = (key: keyof typeof INITIAL_FORM, value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
     if (!form.name.trim()) {
       setError('Candidate Name is required.');
       return;
     }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || 'Failed to save candidate details.');
-    }
+    const authToken =
+      token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    setIsSaving(true);
+    try {
+      const payload = {
+        candidateId: candidate.id,
+        jobId: job?.id || '',
+        jobTitle: job?.title || form.process || '',
+        clientName: job?.client || '',
+        atsScore: typeof candidate.atsScore === 'number' ? candidate.atsScore : null,
+        ...form,
+        name: form.name.trim(),
+        panNumber: form.panNumber.trim().toUpperCase(),
+      };
 
-    await onSubmitted(data.detail || payload);
-    onClose();
-  } catch (err: any) {
-    setError(err?.message || 'Could not submit candidate details.');
-  } finally {
-    setIsSaving(false);
-    let savedDetail: CandidateSubmissionDetails = {
-      id: job?.id ? `${candidate.id}:::${job.id}` : candidate.id,
-      ...payload,
-      submittedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
+      let savedDetail: CandidateSubmissionDetails = {
+        id: job?.id ? `${candidate.id}:::${job.id}` : candidate.id,
+        ...payload,
+        submittedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
 
-    const res = await requestDetailsEndpoint('/candidates/submission-details', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
+      const res = await requestDetailsEndpoint('/candidates/submission-details', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || 'Failed to save candidate details.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to save candidate details.');
+      }
+
+      if (data?.detail) {
+        savedDetail = data.detail;
+      }
+      saveLocalCandidateDetail(savedDetail);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('tasknera_portal_sync', {
+            detail: { candidateId: candidate.id, decision: 'SUBMIT' },
+          })
+        );
+      }
+
+      await onSubmitted(savedDetail);
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Could not submit candidate details.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
   return (
-      if (data?.detail) {
-    savedDetail = data.detail;
-  }
-  saveLocalCandidateDetail(savedDetail);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { candidateId: candidate.id, decision: 'SUBMIT' } }));
-  }
-
-  await onSubmitted(savedDetail);
-  onClose();
-} catch (err: any) {
-  setError(err?.message || 'Could not submit candidate details.');
-} finally {
-  setIsSaving(false);
-}
-  };
-
-return (
-  <div
-    className="fixed inset-0 z-[260] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
-    onClick={(e) => {
-      if (e.target === e.currentTarget && !isSaving) onClose();
-    }}
-  >
     <div
       className="fixed inset-0 z-[260] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
       onClick={(e) => {
@@ -383,12 +351,9 @@ return (
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Contact Number <span className="text-rose-500">*</span>
                 Contact Number
               </label>
               <input
-                type="tel"
-                required
                 type="text"
                 value={form.contactNumber}
                 onChange={(e) => updateField('contactNumber', e.target.value)}
@@ -402,7 +367,6 @@ return (
                 Alt. Mobile Number
               </label>
               <input
-                type="tel"
                 type="text"
                 value={form.altMobileNumber}
                 onChange={(e) => updateField('altMobileNumber', e.target.value)}
@@ -413,12 +377,9 @@ return (
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Email ID <span className="text-rose-500">*</span>
                 Email ID
               </label>
               <input
-                type="email"
-                required
                 type="text"
                 value={form.email}
                 onChange={(e) => updateField('email', e.target.value)}
@@ -584,5 +545,5 @@ return (
         </form>
       </div>
     </div>
-    );
+  );
 }
