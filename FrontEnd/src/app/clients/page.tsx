@@ -313,6 +313,69 @@ export default function ClientsPage() {
     }
   }, []);
 
+  const readLocalJdCandidates = useCallback((jdId: string): SubmittedCandidate[] => {
+    if (typeof window === 'undefined' || !jdId) return [];
+    try {
+      const raw = localStorage.getItem(`tasknera_jd_candidates_v1_${jdId}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const writeLocalJdCandidates = useCallback((jdId: string, list: SubmittedCandidate[]) => {
+    if (typeof window === 'undefined' || !jdId) return;
+    try {
+      localStorage.setItem(`tasknera_jd_candidates_v1_${jdId}`, JSON.stringify(list));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const computeSubmissionStats = useCallback((list: SubmittedCandidate[]): SubmissionStats => {
+    const stats: SubmissionStats = { ...EMPTY_STATS };
+    stats.total = list.length;
+    for (const c of list) {
+      if (c.workflowStatus === 'SENT_FOR_INTERVIEW') stats.sentForInterview += 1;
+      else if (c.workflowStatus === 'NOT_SENT') stats.notSent += 1;
+      else if (c.workflowStatus === 'SELECTED') stats.selected += 1;
+      else if (c.workflowStatus === 'REJECTED') stats.rejected += 1;
+      else stats.pendingReview += 1;
+    }
+    return stats;
+  }, []);
+
+  const syncClientJdStatsLocal = useCallback(
+    (clientId: string, jdId: string, stats: SubmissionStats) => {
+      setClients((prev) => {
+        const next = prev.map((client) => {
+          if (client.id !== clientId) return client;
+          const updatedJds = (client.jds || []).map((jd) =>
+            jd.id === jdId || jd.jobId === jdId ? { ...jd, submissionStats: stats } : jd
+          );
+          const summaryStats: SubmissionStats = { ...EMPTY_STATS };
+          for (const jd of updatedJds) {
+            const st = jd.submissionStats;
+            if (st) {
+              summaryStats.total += st.total;
+              summaryStats.pendingReview += st.pendingReview;
+              summaryStats.sentForInterview += st.sentForInterview;
+              summaryStats.notSent += st.notSent;
+              summaryStats.selected += st.selected;
+              summaryStats.rejected += st.rejected;
+            }
+          }
+          return { ...client, jds: updatedJds, summaryStats };
+        });
+        writeLocalPortals(next);
+        return next;
+      });
+    },
+    [writeLocalPortals]
+  );
+
   const getAuthHeaders = useCallback((): Record<string, string> => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
     return token ? { Authorization: `Bearer ${token}` } : {};
@@ -425,8 +488,25 @@ export default function ClientsPage() {
         );
         if (res.ok) {
           const data = await res.json();
-          setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
-          setJdStats(data.stats || EMPTY_STATS);
+          const serverList: SubmittedCandidate[] = Array.isArray(data.candidates) ? data.candidates : [];
+          if (data.fallback) {
+            const localList = readLocalJdCandidates(jdId);
+            const byId = new Map<string, SubmittedCandidate>();
+            for (const c of serverList) byId.set(c.id, c);
+            for (const c of localList) {
+              if (!byId.has(c.id)) byId.set(c.id, c);
+            }
+            const merged = Array.from(byId.values());
+            writeLocalJdCandidates(jdId, merged);
+            setCandidates(merged);
+            setJdStats(computeSubmissionStats(merged));
+          } else {
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem(`tasknera_jd_candidates_v1_${jdId}`);
+            }
+            setCandidates(serverList);
+            setJdStats(data.stats || EMPTY_STATS);
+          }
         }
       } catch (err) {
         console.error('Failed to load JD candidates:', err);
@@ -434,7 +514,7 @@ export default function ClientsPage() {
         setIsLoadingCandidates(false);
       }
     },
-    [getAuthHeaders, requestClientApi]
+    [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, requestClientApi, writeLocalJdCandidates]
   );
 
   useEffect(() => {
@@ -889,10 +969,7 @@ export default function ClientsPage() {
   // ── RECRUITER (OR ADMIN): UPLOAD MATCHING CVs TO SELECTED JD ────────────────
   const handleCvUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || !activeClient || !activeJd) return;
-    if (!activeJd.jobId) {
-      showToast('This JD is missing its database job link. Please re-upload the JD as Admin.', 'error');
-      return;
-    }
+    const targetJobId = activeJd.jobId || activeJd.id;
 
     const validFiles = Array.from(fileList).filter((f) => {
       const lower = f.name.toLowerCase();
@@ -910,7 +987,11 @@ export default function ClientsPage() {
     try {
       let successCount = 0;
       let duplicateCount = 0;
+      let usedFallback = false;
+      const newFallbackCandidates: SubmittedCandidate[] = [];
       const errors: string[] = [];
+
+      const uploaderName = (user as any)?.name || currentEmail.split('@')[0] || 'Recruiter';
 
       for (let i = 0; i < validFiles.length; i++) {
         const file = validFiles[i];
@@ -918,28 +999,58 @@ export default function ClientsPage() {
         const formData = new FormData();
         formData.append('files', file);
 
-        const res = await requestClientApi(`/jobs/${encodeURIComponent(activeJd.jobId)}/candidates/upload`, {
+        const res = await requestClientApi(`/jobs/${encodeURIComponent(targetJobId)}/candidates/upload`, {
           method: 'POST',
-          headers: getAuthHeaders(),
+          headers: {
+            ...getAuthHeaders(),
+            'x-user-name': uploaderName,
+            'x-user-email': currentEmail || '',
+            'x-user-role': currentRole || 'RECRUITER',
+          },
           body: formData,
         });
         const result = await res.json().catch(() => ({}));
         if (!res.ok) {
-          errors.push(`${file.name}: ${result.error || 'Upload failed'}`);
+          errors.push(`${file.name}: ${result.error || `Upload failed (HTTP ${res.status})`}`);
           continue;
         }
+        if (result.fallback) usedFallback = true;
+
         const cand = Array.isArray(result.candidates) ? result.candidates[0] : result.candidate;
         if (cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE' || result.status === 'duplicate') {
           duplicateCount += 1;
         } else {
           successCount += 1;
+          if (result.fallback && cand) {
+            newFallbackCandidates.push({
+              ...cand,
+              uploadedBy: {
+                id: currentUserId || 'local-user',
+                name: uploaderName,
+                email: currentEmail || '',
+                role: currentRole || 'RECRUITER',
+              },
+            });
+          }
         }
       }
 
-      await Promise.all([
-        fetchJdCandidates(activeClient.id, activeJd.id),
-        fetchClients(),
-      ]);
+      if (usedFallback) {
+        const existingLocal = readLocalJdCandidates(activeJd.id);
+        const existingNames = new Set(existingLocal.map((c) => c.fileName.toLowerCase().trim()));
+        const uniqueIncoming = newFallbackCandidates.filter((c) => !existingNames.has(c.fileName.toLowerCase().trim()));
+        const merged = [...uniqueIncoming, ...existingLocal];
+        writeLocalJdCandidates(activeJd.id, merged);
+        setCandidates(merged);
+        const updatedStats = computeSubmissionStats(merged);
+        setJdStats(updatedStats);
+        syncClientJdStatsLocal(activeClient.id, activeJd.id, updatedStats);
+      } else {
+        await Promise.all([
+          fetchJdCandidates(activeClient.id, activeJd.id),
+          fetchClients(),
+        ]);
+      }
 
       if (errors.length > 0) {
         showToast(errors[0], 'error');
@@ -1008,11 +1119,50 @@ export default function ClientsPage() {
         throw new Error(err.error || `Failed to save decision (HTTP ${res.status})`);
       }
 
+      const decData = await res.json().catch(() => ({}));
       setDecisionModalOpen(false);
-      await Promise.all([
-        fetchJdCandidates(activeClient.id, activeJd.id),
-        fetchClients(),
-      ]);
+      if (decData?.fallback) {
+        const actorName = (user as any)?.name || currentEmail.split('@')[0] || 'Admin';
+        const historyItem: HiringHistoryEntry = {
+          id: `hist-${Date.now()}`,
+          status: decisionStatus,
+          previousStatus: decisionCandidate.workflowStatus,
+          interviewRound: payload.interviewRound || null,
+          interviewDate: payload.interviewDate || null,
+          interviewerName: payload.interviewerName || null,
+          feedback: payload.feedback || null,
+          rejectionReason: payload.rejectionReason || null,
+          updatedBy: actorName,
+          updatedByRole: currentRole || 'ADMIN',
+          createdAt: new Date().toISOString(),
+        };
+        const updatedList = candidates.map((c) =>
+          c.id === decisionCandidate.id
+            ? {
+                ...c,
+                workflowStatus: decisionStatus,
+                interviewRound: payload.interviewRound ?? c.interviewRound,
+                interviewDate: payload.interviewDate ?? c.interviewDate,
+                interviewerName: payload.interviewerName ?? c.interviewerName,
+                feedback: payload.feedback ?? c.feedback,
+                rejectionReason: payload.rejectionReason ?? c.rejectionReason,
+                decisionUpdatedBy: actorName,
+                decisionUpdatedAt: new Date().toISOString(),
+                hiringHistory: [historyItem, ...(c.hiringHistory || [])],
+              }
+            : c
+        );
+        writeLocalJdCandidates(activeJd.id, updatedList);
+        setCandidates(updatedList);
+        const updatedStats = computeSubmissionStats(updatedList);
+        setJdStats(updatedStats);
+        syncClientJdStatsLocal(activeClient.id, activeJd.id, updatedStats);
+      } else {
+        await Promise.all([
+          fetchJdCandidates(activeClient.id, activeJd.id),
+          fetchClients(),
+        ]);
+      }
       const label = WORKFLOW_STATUS_META[decisionStatus].label;
       showToast(`${decisionCandidate.name} marked as "${label}"`);
     } catch (err: any) {

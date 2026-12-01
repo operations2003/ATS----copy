@@ -131,8 +131,10 @@ export const addJdsToPortalMemory = (tokenOrName: string, incomingJds: any[]): C
     if (existingIdx !== -1) {
       portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...newJd };
     } else {
+      const jdId = newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
       portal.jds.unshift({
-        id: newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+        id: jdId,
+        jobId: newJd.jobId || jdId,
         title: newJd.title,
         description: newJd.description || '',
         location: newJd.location || 'Remote / Hybrid',
@@ -207,15 +209,90 @@ export const getJdCandidatesMemory = (jdId: string): any[] => {
   return map[jdId] || [];
 };
 
+export const computeJdStatsMemory = (list: any[]) => {
+  const stats = {
+    total: list.length,
+    pendingReview: 0,
+    sentForInterview: 0,
+    notSent: 0,
+    selected: 0,
+    rejected: 0,
+  };
+  for (const item of list) {
+    switch (item.workflowStatus) {
+      case 'SENT_FOR_INTERVIEW':
+        stats.sentForInterview += 1;
+        break;
+      case 'NOT_SENT':
+        stats.notSent += 1;
+        break;
+      case 'SELECTED':
+        stats.selected += 1;
+        break;
+      case 'REJECTED':
+        stats.rejected += 1;
+        break;
+      default:
+        stats.pendingReview += 1;
+        break;
+    }
+  }
+  return stats;
+};
+
+export const addJdCandidatesMemory = (jdId: string, incoming: any[]): any[] => {
+  const map = getCandidatesMemoryMap();
+  if (!map[jdId]) map[jdId] = [];
+  const existing = map[jdId];
+  const results: any[] = [];
+
+  for (const raw of incoming) {
+    const fileKey = String(raw.fileName || '').toLowerCase().trim();
+    const dup = fileKey && existing.some((c) => String(c.fileName || '').toLowerCase().trim() === fileKey);
+    if (dup) {
+      results.push({ ...raw, isDuplicate: true, parsingStatus: 'DUPLICATE' });
+      continue;
+    }
+    const created = {
+      workflowStatus: 'PENDING_REVIEW',
+      hiringHistory: [],
+      ...raw,
+      jobId: raw.jobId || jdId,
+    };
+    existing.unshift(created);
+    results.push(created);
+  }
+  return results;
+};
+
 export const updateJdCandidateDecisionMemory = (
   jdId: string,
   candidateId: string,
   decisionPayload: Record<string, any>
-): any | null => {
+): any => {
   const map = getCandidatesMemoryMap();
   const list = map[jdId] || [];
+  const historyEntry = {
+    id: `hist-${Date.now()}`,
+    status: decisionPayload.status,
+    interviewRound: decisionPayload.interviewRound || null,
+    interviewDate: decisionPayload.interviewDate || null,
+    interviewerName: decisionPayload.interviewerName || null,
+    feedback: decisionPayload.feedback || null,
+    rejectionReason: decisionPayload.rejectionReason || null,
+    updatedBy: 'Admin',
+    updatedByRole: 'ADMIN',
+    createdAt: new Date().toISOString(),
+  };
+
   const cand = list.find(c => c.id === candidateId);
-  if (!cand) return null;
+  if (!cand) {
+    return {
+      candidateId,
+      workflowStatus: decisionPayload.status,
+      ...historyEntry,
+    };
+  }
   cand.workflowStatus = decisionPayload.status;
   cand.interviewRound = decisionPayload.interviewRound || cand.interviewRound;
   cand.interviewDate = decisionPayload.interviewDate || cand.interviewDate;
@@ -224,18 +301,7 @@ export const updateJdCandidateDecisionMemory = (
   cand.rejectionReason = decisionPayload.rejectionReason || cand.rejectionReason;
   cand.decisionUpdatedAt = new Date().toISOString();
   cand.hiringHistory = [
-    {
-      id: `hist-${Date.now()}`,
-      status: decisionPayload.status,
-      interviewRound: decisionPayload.interviewRound || null,
-      interviewDate: decisionPayload.interviewDate || null,
-      interviewerName: decisionPayload.interviewerName || null,
-      feedback: decisionPayload.feedback || null,
-      rejectionReason: decisionPayload.rejectionReason || null,
-      updatedBy: 'Admin',
-      updatedByRole: 'ADMIN',
-      createdAt: new Date().toISOString(),
-    },
+    historyEntry,
     ...(Array.isArray(cand.hiringHistory) ? cand.hiringHistory : []),
   ];
   return cand;

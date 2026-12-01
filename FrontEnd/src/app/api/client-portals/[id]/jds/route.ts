@@ -28,10 +28,14 @@ export async function POST(
         if (res.status === 400 || res.status === 401 || res.status === 403 || data?.error) {
           return NextResponse.json(data || { error: `Backend returned HTTP ${res.status}` }, { status: res.status });
         }
-        const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => ({
-          ...j,
-          id: j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        }));
+        const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => {
+          const jdId = j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          return {
+            ...j,
+            id: jdId,
+            jobId: j?.jobId || jdId,
+          };
+        });
         const updatedPortal = addJdsToPortalMemory(id, incomingJds);
         return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal, fallback: true });
       }
@@ -39,10 +43,14 @@ export async function POST(
       addJdsToPortalMemory(id, incoming);
       return NextResponse.json(data, { status: res.status });
     } catch {
-      const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => ({
-        ...j,
-        id: j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      }));
+      const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => {
+        const jdId = j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        return {
+          ...j,
+          id: jdId,
+          jobId: j?.jobId || jdId,
+        };
+      });
       const updatedPortal = addJdsToPortalMemory(id, incomingJds);
       return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal, fallback: true });
     }

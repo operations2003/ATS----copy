@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBackendBaseUrl } from '@/lib/backendUrl';
-import { getJdCandidatesMemory } from '@/lib/clientPortalStore';
+import { computeJdStatsMemory, getJdCandidatesMemory } from '@/lib/clientPortalStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +32,7 @@ export async function GET(
       success: true,
       jobId: jdId,
       candidates: list,
-      stats: { total: list.length, pendingReview: list.length, sentForInterview: 0, notSent: 0, selected: 0, rejected: 0 },
+      stats: computeJdStatsMemory(list),
       fallback: true,
     });
   } catch (err: any) {
