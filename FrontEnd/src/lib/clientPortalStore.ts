@@ -56,6 +56,11 @@ export const getClientPortalsMemory = (): ClientPortalItem[] => {
   return globalThis.__clientPortalStore;
 };
 
+export const replaceClientPortalsMemory = (portals: ClientPortalItem[]): ClientPortalItem[] => {
+  globalThis.__clientPortalStore = Array.isArray(portals) ? [...portals] : [];
+  return globalThis.__clientPortalStore;
+};
+
 export const saveOrUpdatePortalMemory = (portal: Partial<ClientPortalItem> & { clientName: string }): ClientPortalItem => {
   const store = getClientPortalsMemory();
   const rawToken = (portal.token || portal.id || portal.clientName || '').toLowerCase().trim();

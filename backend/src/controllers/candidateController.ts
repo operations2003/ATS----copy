@@ -179,6 +179,54 @@ try {
 
 export { isInvalidCandidateName, cleanFileNameForDisplay };
 
+const isSameOrgOrInternalTasknera = (orgA?: string | null, orgB?: string | null): boolean => {
+  const a = orgA || 'org-tasknera';
+  const b = orgB || 'org-tasknera';
+  if (a === b) return true;
+  const internalSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
+  return internalSet.has(a) && internalSet.has(b);
+};
+
+const ensureInitialHiringActivity = async (
+  jobId: string,
+  candidateId: string,
+  organizationId: string,
+  user?: AuthRequest['user']
+): Promise<void> => {
+  const isUuid = (v?: string | null) => Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+  if (!isUuid(jobId) || !isUuid(candidateId)) return;
+  try {
+    const existing = await prisma.candidateHiringActivity.findFirst({
+      where: { jobId, candidateId },
+      select: { id: true }
+    });
+    if (existing) return;
+
+    const roleStr = String(user?.role || '').toUpperCase();
+    const isAdmin = ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'].includes(roleStr);
+    let actorName = user?.email || 'Recruiter';
+    if (user?.userId && isUuid(user.userId)) {
+      const dbU = await prisma.user.findUnique({ where: { id: user.userId }, select: { name: true, email: true } }).catch(() => null);
+      if (dbU?.name || dbU?.email) actorName = dbU.name || dbU.email;
+    }
+
+    await prisma.candidateHiringActivity.create({
+      data: {
+        organizationId: organizationId || 'org-tasknera',
+        jobId,
+        candidateId,
+        status: 'PENDING_REVIEW',
+        previousStatus: null,
+        feedback: 'CV uploaded for JD matching — awaiting Admin review.',
+        updatedBy: actorName,
+        updatedByRole: isAdmin ? 'ADMIN' : 'RECRUITER',
+      }
+    });
+  } catch (err) {
+    console.warn('[ensureInitialHiringActivity Notice]:', err);
+  }
+};
+
 /**
  * Helper to convert Prisma Candidate DB entity to CandidateRecord,
  * automatically extracting skills, experience, and education from raw_text
@@ -651,7 +699,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
 
     if (checkJob) {
       const jobOrg = checkJob.organizationId || 'org-tasknera';
-      if (!isSuperAdmin && jobOrg !== userOrgId) {
+      if (!isSuperAdmin && !isSameOrgOrInternalTasknera(jobOrg, userOrgId)) {
         res.status(403).json({ error: 'Forbidden: Access denied to other organization job candidates.' });
         return;
       }
@@ -1493,7 +1541,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       }
       if (!isSuperAdmin) {
         const jobOrg = jobRecord.organizationId || 'org-tasknera';
-        if (jobOrg !== userOrgId) {
+        if (!isSameOrgOrInternalTasknera(jobOrg, userOrgId)) {
           res.status(403).json({ error: 'Forbidden: Cannot upload candidates to another company job requisition.' });
           return;
         }
@@ -1792,6 +1840,8 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
               where: { id: existingCandId },
               data: { job_id: jobId }
             }).catch(() => null);
+
+            await ensureInitialHiringActivity(jobId, existingCandId, userOrgId, req.user);
           }
         } catch (linkErr) {
           console.warn('[CV Upload] Link existing candidate to job note:', linkErr);
@@ -2248,6 +2298,8 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                   status: 'active',
                 }
               }).catch(() => null);
+
+              await ensureInitialHiringActivity(validJob.id, dbCandidateId, userOrgId, req.user);
             }
           } else if (defaultUserId) {
             const createdDbCand = await prisma.candidate.create({

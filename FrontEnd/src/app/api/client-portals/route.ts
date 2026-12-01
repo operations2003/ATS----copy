@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBackendBaseUrl } from '@/lib/backendUrl';
-import { getClientPortalsMemory, saveOrUpdatePortalMemory } from '@/lib/clientPortalStore';
+import { getClientPortalsMemory, replaceClientPortalsMemory, saveOrUpdatePortalMemory } from '@/lib/clientPortalStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,9 +18,8 @@ export async function GET(req: NextRequest) {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.clientPortals)) {
-          // Sync backend portals into memory
-          data.clientPortals.forEach((p: any) => saveOrUpdatePortalMemory(p));
-          return NextResponse.json({ success: true, clientPortals: getClientPortalsMemory() });
+          const synced = replaceClientPortalsMemory(data.clientPortals);
+          return NextResponse.json({ success: true, clientPortals: synced });
         }
       }
     } catch (backendErr) {
@@ -39,12 +38,8 @@ export async function POST(req: NextRequest) {
     const authHeader = req.headers.get('authorization');
     const body = await req.json();
 
-    // 1. Immediately record in memory store
-    const saved = saveOrUpdatePortalMemory(body);
-
-    // 2. Relay to backend
     try {
-      await fetch(`${backendUrl}/client-portals`, {
+      const res = await fetch(`${backendUrl}/client-portals`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -52,11 +47,17 @@ export async function POST(req: NextRequest) {
         },
         body: JSON.stringify(body)
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return NextResponse.json(data, { status: res.status });
+      }
+      const saved = saveOrUpdatePortalMemory(data.clientPortal || body);
+      return NextResponse.json({ success: true, clientPortal: saved }, { status: res.status });
     } catch (backendErr) {
-      console.warn('[Next.js /api/client-portals POST] Backend sync skipped:', backendErr);
+      console.warn('[Next.js /api/client-portals POST] Backend unreachable, saving in memory:', backendErr);
+      const saved = saveOrUpdatePortalMemory(body);
+      return NextResponse.json({ success: true, clientPortal: saved });
     }
-
-    return NextResponse.json({ success: true, clientPortal: saved });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
   }

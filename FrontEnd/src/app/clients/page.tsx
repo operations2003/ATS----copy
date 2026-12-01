@@ -1,20 +1,48 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
-import { atsStore, JobItem } from '@/lib/atsStore';
-import {
-  getJobAssignment,
-  setJobAssignment,
-  isExcludedRecruiterName
-} from '@/lib/jobAssignments';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
-interface SharedClientLink {
+type WorkflowStatus =
+  | 'PENDING_REVIEW'
+  | 'SENT_FOR_INTERVIEW'
+  | 'NOT_SENT'
+  | 'SELECTED'
+  | 'REJECTED';
+
+interface SubmissionStats {
+  total: number;
+  pendingReview: number;
+  sentForInterview: number;
+  notSent: number;
+  selected: number;
+  rejected: number;
+}
+
+interface ClientJd {
+  id: string;
+  jobId?: string;
+  title: string;
+  description?: string;
+  location?: string;
+  workMode?: string;
+  mode?: string;
+  salary?: string;
+  status?: string;
+  createdAt?: string;
+  mandatoryRequirementsCount?: number;
+  totalRequirementsCount?: number;
+  requirements?: any[];
+  uploadedBy?: string;
+  uploadedByName?: string;
+  fileName?: string;
+  submissionStats?: SubmissionStats;
+}
+
+interface ClientAccount {
   id: string;
   clientName: string;
   contactName?: string;
@@ -23,61 +51,58 @@ interface SharedClientLink {
   welcomeNote?: string;
   token: string;
   shareUrl: string;
-  expiresAt: string;
   createdAt: string;
-  views: number;
-  assignedMember?: string;
-  assignedMemberRole?: string;
-  assignedAt?: string;
-  jds?: any[];
+  jds: ClientJd[];
+  summaryStats?: SubmissionStats;
 }
 
-export interface TeamMemberOption {
+interface HiringHistoryEntry {
   id: string;
-  name: string;
-  email?: string;
-  role: string;
-  team?: string;
+  status: WorkflowStatus;
+  previousStatus?: WorkflowStatus | null;
+  interviewRound?: string | null;
+  interviewDate?: string | null;
+  interviewerName?: string | null;
+  feedback?: string | null;
+  rejectionReason?: string | null;
+  updatedBy?: string | null;
+  updatedByRole?: string | null;
+  createdAt: string;
 }
 
-const formatMemberRole = (role?: string, customRole?: string, team?: string): string => {
-  if (customRole && customRole !== 'General' && customRole !== 'MEMBER') return customRole;
-  const r = String(role || '').toUpperCase().trim();
-  if (r === 'CLIENT_ADMIN' || r === 'ADMIN') return 'Account Administrator';
-  if (r === 'SUPER_ADMIN') return 'Executive Leadership';
-  if (r === 'RECRUITER' || r === 'RECRUITER_MEMBER') return 'Technical Recruiter';
-  if (r === 'TEAM_LEAD') return 'Team Lead';
-  if (r === 'MEMBER') return 'Talent Partner';
-  if (team && team !== 'General') return team;
-  return 'Recruitment Partner';
-};
-
-const isDummyMember = (name?: string, email?: string): boolean => {
-  const n = String(name || '').toLowerCase().trim();
-  const e = String(email || '').toLowerCase().trim();
-  const dummyList = [
-    'sarah jenkins',
-    'alex rivera',
-    'david kim',
-    'elena rostova',
-    'marcus vance',
-    'priya sharma',
-    'sarah mitchell',
-    'david park',
-    'alex chen',
-    'john doe',
-    'elena r',
-    'marcus v',
-    'michael chen',
-    'james wilson'
-  ];
-  if (dummyList.includes(n)) return true;
-  if (e === 'admin@gmail.com' || e === 'operations@tasknera.com') return true;
-  if (n.includes('harsh') || e.includes('harsh') || n.includes('aditya') || e.includes('aditya')) return true;
-  return false;
-};
-
-const CLIENT_SHARES_STORAGE_KEY = 'tasknera_client_portal_shares_v1';
+interface SubmittedCandidate {
+  id: string;
+  jobId: string;
+  name: string;
+  email: string;
+  phone: string;
+  location: string;
+  totalExperience: string;
+  currentTitle: string;
+  currentCompany: string;
+  summary: string;
+  fileName: string;
+  skills: string[];
+  atsScore: number;
+  matchLevel: string;
+  evaluationId?: string | null;
+  uploadedBy: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+  };
+  uploadedAt: string;
+  workflowStatus: WorkflowStatus;
+  interviewRound?: string | null;
+  interviewDate?: string | null;
+  interviewerName?: string | null;
+  feedback?: string | null;
+  rejectionReason?: string | null;
+  decisionUpdatedBy?: string | null;
+  decisionUpdatedAt?: string | null;
+  hiringHistory: HiringHistoryEntry[];
+}
 
 const getClientAvatarGradient = (name: string): string => {
   const n = (name || '').toLowerCase().trim();
@@ -87,2755 +112,1909 @@ const getClientAvatarGradient = (name: string): string => {
   if (n.startsWith('h')) return 'bg-gradient-to-br from-amber-500 to-orange-600';
   if (n.startsWith('m') || n.startsWith('s')) return 'bg-gradient-to-br from-rose-500 to-pink-600';
   if (n.startsWith('t') || n.startsWith('d')) return 'bg-gradient-to-br from-cyan-600 to-blue-700';
-  return 'bg-gradient-to-br from-slate-700 to-slate-900';
+  return 'bg-gradient-to-br from-slate-800 to-slate-900';
+};
+
+const WORKFLOW_STATUS_META: Record<
+  WorkflowStatus,
+  { label: string; bg: string; dot: string; description: string }
+> = {
+  PENDING_REVIEW: {
+    label: 'Pending Review',
+    bg: 'bg-amber-50 text-amber-800 border-amber-200',
+    dot: 'bg-amber-500',
+    description: 'Submitted by recruiter, awaiting Admin interview decision',
+  },
+  SENT_FOR_INTERVIEW: {
+    label: 'Sent for Interview',
+    bg: 'bg-blue-50 text-blue-800 border-blue-200',
+    dot: 'bg-blue-500',
+    description: 'Approved by Admin for client/technical interview',
+  },
+  NOT_SENT: {
+    label: 'Not Sent',
+    bg: 'bg-slate-100 text-slate-700 border-slate-300',
+    dot: 'bg-slate-500',
+    description: 'Admin chose not to move forward to interview',
+  },
+  SELECTED: {
+    label: 'Selected',
+    bg: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    dot: 'bg-emerald-500',
+    description: 'Interviewed and selected by Admin',
+  },
+  REJECTED: {
+    label: 'Rejected',
+    bg: 'bg-rose-50 text-rose-800 border-rose-200',
+    dot: 'bg-rose-500',
+    description: 'Rejected after interview evaluation',
+  },
+};
+
+const EMPTY_STATS: SubmissionStats = {
+  total: 0,
+  pendingReview: 0,
+  sentForInterview: 0,
+  notSent: 0,
+  selected: 0,
+  rejected: 0,
 };
 
 export default function ClientsPage() {
-  const router = useRouter();
-  const { user, isLoading: authLoading } = useAuth();
+  const { user } = useAuth();
   const [cachedRole, setCachedRole] = useState<string | null>(null);
   const [cachedEmail, setCachedEmail] = useState<string | null>(null);
-  const [isClientLoaded, setIsClientLoaded] = useState(false);
+  const [cachedUserId, setCachedUserId] = useState<string | null>(null);
 
-  // Share Link Modal State
-  const [shareModalOpen, setShareModalOpen] = useState(false);
-  const [clientCompanyName, setClientCompanyName] = useState('');
-  const [contactPersonName, setContactPersonName] = useState('');
-  const [clientEmail, setClientEmail] = useState('');
-  const [clientPhone, setClientPhone] = useState('');
-  const [welcomeNote, setWelcomeNote] = useState('');
-  const [expirationDays, setExpirationDays] = useState(14);
-  const [defaultAssignMember, setDefaultAssignMember] = useState('');
-  const [jobs, setJobs] = useState<JobItem[]>([]);
-  const [sharedLinks, setSharedLinks] = useState<SharedClientLink[]>([]);
-  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [clients, setClients] = useState<ClientAccount[]>([]);
+  const [isLoadingClients, setIsLoadingClients] = useState(true);
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [selectedJdId, setSelectedJdId] = useState<string | null>(null);
 
-  // Assign JD to Team Member Modal State
-  const [teamMembers, setTeamMembers] = useState<TeamMemberOption[]>([]);
-  const [assignModalOpen, setAssignModalOpen] = useState(false);
-  const [activeAssignLink, setActiveAssignLink] = useState<SharedClientLink | null>(null);
-  const [selectedAssignMember, setSelectedAssignMember] = useState<string>('');
-  const [selectedAssignRole, setSelectedAssignRole] = useState<string>('');
-  const [isCustomMember, setIsCustomMember] = useState(false);
-  const [customMemberName, setCustomMemberName] = useState('');
-  const [customMemberRole, setCustomMemberRole] = useState('Technical Recruiter');
-  const [selectedJobScope, setSelectedJobScope] = useState<'ALL' | string>('ALL');
-  const [assignmentNote, setAssignmentNote] = useState('');
+  // Candidates for active JD
+  const [candidates, setCandidates] = useState<SubmittedCandidate[]>([]);
+  const [jdStats, setJdStats] = useState<SubmissionStats>(EMPTY_STATS);
+  const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | WorkflowStatus>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showFullJdText, setShowFullJdText] = useState(false);
 
-  // View Uploaded JDs Modal State
-  const [viewJdModalOpen, setViewJdModalOpen] = useState(false);
-  const [activeViewJdLink, setActiveViewJdLink] = useState<SharedClientLink | null>(null);
-  const [selectedJdDetailIndex, setSelectedJdDetailIndex] = useState(0);
+  // Toast notifications
+  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+  const showToast = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 4000);
+  }, []);
 
-  // Delete Client Confirmation Modal State
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [linkToDelete, setLinkToDelete] = useState<SharedClientLink | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  // Create / Edit Client Modal (Admin Only)
+  const [clientModalOpen, setClientModalOpen] = useState(false);
+  const [editingClient, setEditingClient] = useState<ClientAccount | null>(null);
+  const [formClientName, setFormClientName] = useState('');
+  const [formContactName, setFormContactName] = useState('');
+  const [formClientEmail, setFormClientEmail] = useState('');
+  const [formClientPhone, setFormClientPhone] = useState('');
+  const [formWelcomeNote, setFormWelcomeNote] = useState('');
+  const [isSavingClient, setIsSavingClient] = useState(false);
 
-  // Edit Client Portal Modal State
-  const [editModalOpen, setEditModalOpen] = useState(false);
-  const [editingLink, setEditingLink] = useState<SharedClientLink | null>(null);
-  const [editClientName, setEditClientName] = useState('');
-  const [editContactName, setEditContactName] = useState('');
-  const [editClientEmail, setEditClientEmail] = useState('');
-  const [editClientPhone, setEditClientPhone] = useState('');
-  const [editWelcomeNote, setEditWelcomeNote] = useState('');
-  const [editAssignedMember, setEditAssignedMember] = useState('');
-  const [editExpirationOption, setEditExpirationOption] = useState<string>('keep');
-  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  // Delete Client Modal (Admin Only)
+  const [deleteClientTarget, setDeleteClientTarget] = useState<ClientAccount | null>(null);
+  const [isDeletingClient, setIsDeletingClient] = useState(false);
 
-  // Quick Upload JD Modal State
-  const [quickJdModalOpen, setQuickJdModalOpen] = useState(false);
-  const [quickJdClient, setQuickJdClient] = useState<SharedClientLink | null>(null);
-  const [quickJdTitle, setQuickJdTitle] = useState('');
-  const [quickJdLocation, setQuickJdLocation] = useState('Remote / Hybrid');
-  const [quickJdMode, setQuickJdMode] = useState<'Remote' | 'Hybrid' | 'Onsite'>('Hybrid');
-  const [quickJdSalary, setQuickJdSalary] = useState('Competitive Market Rate');
-  const [quickJdDescription, setQuickJdDescription] = useState('');
-  const [quickJdRecruiter, setQuickJdRecruiter] = useState('');
-  const [isSubmittingQuickJd, setIsSubmittingQuickJd] = useState(false);
-  const [quickJdFile, setQuickJdFile] = useState<File | null>(null);
+  // Upload JD Modal (Admin Only)
+  const [jdModalOpen, setJdModalOpen] = useState(false);
+  const [jdTargetClient, setJdTargetClient] = useState<ClientAccount | null>(null);
+  const [jdFile, setJdFile] = useState<File | null>(null);
+  const [jdTitle, setJdTitle] = useState('');
+  const [jdLocation, setJdLocation] = useState('Remote / Hybrid');
+  const [jdMode, setJdMode] = useState<'Remote' | 'Hybrid' | 'Onsite'>('Hybrid');
+  const [jdSalary, setJdSalary] = useState('Competitive Market Rate');
+  const [jdDescription, setJdDescription] = useState('');
+  const [jdParsedReqs, setJdParsedReqs] = useState<any[]>([]);
+  const [isParsingJd, setIsParsingJd] = useState(false);
+  const [isSavingJd, setIsSavingJd] = useState(false);
+
+  // Delete JD Confirm Modal (Admin Only)
+  const [deleteJdTarget, setDeleteJdTarget] = useState<{ client: ClientAccount; jd: ClientJd } | null>(null);
+  const [isDeletingJd, setIsDeletingJd] = useState(false);
+
+  // Recruiter CV Upload State
+  const cvInputRef = useRef<HTMLInputElement>(null);
+  const [isUploadingCvs, setIsUploadingCvs] = useState(false);
+  const [uploadProgressMsg, setUploadProgressMsg] = useState<string | null>(null);
+
+  // Admin Decision Modal State
+  const [decisionModalOpen, setDecisionModalOpen] = useState(false);
+  const [decisionCandidate, setDecisionCandidate] = useState<SubmittedCandidate | null>(null);
+  const [decisionStatus, setDecisionStatus] = useState<WorkflowStatus>('SENT_FOR_INTERVIEW');
+  const [decisionRound, setDecisionRound] = useState('Round 1 Interview');
+  const [decisionDate, setDecisionDate] = useState('');
+  const [decisionInterviewer, setDecisionInterviewer] = useState('');
+  const [decisionNote, setDecisionNote] = useState('');
+  const [isSavingDecision, setIsSavingDecision] = useState(false);
+
+  // Candidate Profile & Timeline Modal
+  const [profileModalCandidate, setProfileModalCandidate] = useState<SubmittedCandidate | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setCachedRole(localStorage.getItem('tasknera_role'));
       setCachedEmail(localStorage.getItem('tasknera_email'));
-      setIsClientLoaded(true);
+      setCachedUserId(localStorage.getItem('tasknera_user_id'));
+
+      // One-time cleanup of stale legacy client/JD browser cache
+      const RESET_KEY = 'tasknera_clients_v3_reset_done';
+      if (!localStorage.getItem(RESET_KEY)) {
+        try {
+          const keysToRemove: string[] = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k) continue;
+            if (
+              k === 'tasknera_client_portal_shares_v1' ||
+              k === 'tasknera_client_shares' ||
+              k.startsWith('tasknera_client_jds_') ||
+              k.startsWith('tasknera_portal_activities_') ||
+              k === 'tasknera_created_jobs' ||
+              k === 'tasknera_all_jobs' ||
+              k === 'tasknera_candidates_pool' ||
+              k.startsWith('tasknera_candidates_')
+            ) {
+              keysToRemove.push(k);
+            }
+          }
+          keysToRemove.forEach((k) => localStorage.removeItem(k));
+          localStorage.setItem(RESET_KEY, 'true');
+        } catch {}
+      }
     }
   }, []);
 
-  const currentRole = user?.role || cachedRole || '';
-  const currentEmail = (user?.email || cachedEmail || '').toLowerCase().trim();
-  const isSuperAdmin = currentRole === 'SUPER_ADMIN' || currentEmail === 'operations@tasknera.com' || currentEmail === 'admin@gmail.com';
-  const isClientAdmin = currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
-  const isAdmin = isSuperAdmin || isClientAdmin;
-
-  useEffect(() => {
-    // All logged-in users can access the Clients section
-  }, [isClientLoaded, authLoading, isAdmin, router]);
-
-  useEffect(() => {
-    // Load client share links from backend API and localStorage with union merge
-    const loadClientPortals = async () => {
-      // 1. Initial hydration from local storage (supporting both modern and legacy keys)
-      let localPortals: SharedClientLink[] = [];
-      try {
-        const stored = localStorage.getItem(CLIENT_SHARES_STORAGE_KEY) || localStorage.getItem('tasknera_client_shares');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            localPortals = parsed;
-            setSharedLinks(parsed);
-          }
-        }
-      } catch { }
-
-      // 2. Fetch authoritative client portals from backend API
-      try {
-        const backendUrl = getResolvedBackendUrl();
-        const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-        const res = await fetch(`${backendUrl}/client-portals`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const serverPortals: SharedClientLink[] = Array.isArray(data.clientPortals) ? data.clientPortals : [];
-
-          // Merge local and server portals without losing any client or assigned recruiter
-          const mergedMap = new Map<string, SharedClientLink>();
-          const getLinkKey = (p: SharedClientLink) =>
-            (p.token || p.id || p.clientName || '').toLowerCase().trim();
-
-          // Seed server portals first
-          serverPortals.forEach(p => {
-            const k = getLinkKey(p);
-            if (k) mergedMap.set(k, p);
-          });
-
-          // Overlay/sync local portals
-          localPortals.forEach(lp => {
-            const k = getLinkKey(lp);
-            if (!k) return;
-            if (!mergedMap.has(k)) {
-              mergedMap.set(k, lp);
-              // Push to backend so it's globally available across all browsers/sessions
-              if (token) {
-                fetch(`${backendUrl}/client-portals`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                  body: JSON.stringify(lp)
-                }).catch(() => { });
-              }
-            } else {
-              // Combine JDs without dropping any uploaded by client or recruiter
-              const existing = mergedMap.get(k)!;
-              const combinedJdsMap = new Map<string, any>();
-              (Array.isArray(existing.jds) ? existing.jds : []).forEach((j: any) => {
-                const titleKey = (j.title || j.name || j.id || '').toLowerCase().trim();
-                if (titleKey) combinedJdsMap.set(titleKey, j);
-              });
-              (Array.isArray(lp.jds) ? lp.jds : []).forEach((j: any) => {
-                const titleKey = (j.title || j.name || j.id || '').toLowerCase().trim();
-                if (titleKey && !combinedJdsMap.has(titleKey)) {
-                  combinedJdsMap.set(titleKey, j);
-                }
-              });
-
-              const updated = {
-                ...existing,
-                assignedMember: existing.assignedMember || lp.assignedMember,
-                assignedMemberRole: existing.assignedMemberRole || lp.assignedMemberRole,
-                assignedAt: existing.assignedAt || lp.assignedAt,
-                jds: Array.from(combinedJdsMap.values())
-              };
-              mergedMap.set(k, updated);
-            }
-          });
-
-          // Also check localStorage tasknera_client_jds_${client} to ensure client-uploaded JDs are merged in
-          if (typeof window !== 'undefined') {
-            mergedMap.forEach((portal) => {
-              try {
-                const cleanName = (portal.clientName || '').replace(/\s+/g, '_');
-                if (!cleanName) return;
-                const rawJds = localStorage.getItem(`tasknera_client_jds_${cleanName}`);
-                if (rawJds) {
-                  const parsed = JSON.parse(rawJds);
-                  if (Array.isArray(parsed) && parsed.length > 0) {
-                    const existingNormTitles = new Set(
-                      (portal.jds || []).map((j: any) =>
-                        String(j.title || j.name || '')
-                          .toLowerCase()
-                          .replace(/\b(jd|job|description|spec|specs|final|v\d+)\b/gi, '')
-                          .replace(/[^a-z0-9]/g, '')
-                          .trim()
-                      ).filter(Boolean)
-                    );
-                    parsed.forEach((pj: any) => {
-                      const norm = String(pj.title || pj.name || '')
-                        .toLowerCase()
-                        .replace(/\b(jd|job|description|spec|specs|final|v\d+)\b/gi, '')
-                        .replace(/[^a-z0-9]/g, '')
-                        .trim();
-                      if (norm && !existingNormTitles.has(norm)) {
-                        portal.jds = portal.jds || [];
-                        portal.jds.push(pj);
-                        existingNormTitles.add(norm);
-                      }
-                    });
-                  }
-                }
-              } catch { }
-            });
-          }
-
-          const finalLinks = Array.from(mergedMap.values());
-          if (finalLinks.length > 0) {
-            setSharedLinks(finalLinks);
-            try {
-              localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(finalLinks));
-              localStorage.setItem('tasknera_client_shares', JSON.stringify(finalLinks));
-            } catch { }
-          }
-        }
-      } catch (err) {
-        console.warn('Failed to load client portals from API:', err);
-      }
-    };
-
-    loadClientPortals();
-
-    // Refresh all jobs from atsStore, localStorage, and backend API
-    const refreshJobs = async () => {
-      const combined = new Map<string, JobItem>();
-
-      // 1. atsStore jobs
-      try {
-        atsStore.getJobs().forEach(j => {
-          if (j.id) combined.set(String(j.id), j);
-        });
-      } catch { }
-
-      // 2. tasknera_created_jobs
-      try {
-        const rawCreated = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
-        if (Array.isArray(rawCreated)) {
-          rawCreated.forEach((cj: any) => {
-            if (cj.id && !combined.has(String(cj.id))) {
-              const assignment = getJobAssignment(cj);
-              combined.set(String(cj.id), {
-                id: String(cj.id),
-                title: cj.position || cj.title || 'Requisition Role',
-                client: cj.client || cj.company || 'Client',
-                location: cj.location || 'Remote / Hybrid',
-                mode: cj.work_mode || cj.mode || 'Hybrid',
-                salary: cj.salary || 'Competitive',
-                candidates: cj.candidates || 0,
-                topScore: cj.topScore || 0,
-                status: cj.status || 'Active',
-                assignedRecruiter: assignment?.assignedRecruiter || cj.assignedRecruiter,
-                workedBy: cj.workedBy || [],
-                pod: 'Client Portal Inflow',
-                mandatoryRequirementsCount: 3,
-                totalRequirementsCount: 6,
-                description: cj.description,
-                createdAtDaysAgo: 0
-              } as JobItem);
-            }
-          });
-        }
-      } catch { }
-
-      // 3. Backend jobs
-      try {
-        const backendUrl = getResolvedBackendUrl();
-        const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-        const res = await fetch(`${backendUrl}/jobs`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const list = Array.isArray(data.jobs) ? data.jobs : (Array.isArray(data.data) ? data.data : []);
-          list.forEach((bj: any) => {
-            const assignment = getJobAssignment(bj);
-            const resolvedAssigned = assignment?.assignedRecruiter || bj.assignedRecruiter;
-            combined.set(String(bj.id), {
-              id: String(bj.id),
-              title: bj.position || bj.title || 'Requisition Role',
-              client: bj.client || bj.company || 'Client',
-              location: bj.location || 'Remote / Hybrid',
-              mode: bj.work_mode || bj.workMode || 'Hybrid',
-              salary: bj.salary || 'Competitive',
-              candidates: bj.candidatesCount || bj.candidates || 0,
-              topScore: bj.topScore || 0,
-              status: bj.status || 'Active',
-              assignedRecruiter: resolvedAssigned,
-              workedBy: bj.workedBy || [],
-              pod: 'Enterprise Pipeline',
-              mandatoryRequirementsCount: 3,
-              totalRequirementsCount: 6,
-              description: bj.jd_text || bj.description,
-              createdAtDaysAgo: 0
-            } as JobItem);
-          });
-        }
-      } catch { }
-
-      setJobs(Array.from(combined.values()));
-    };
-
-    refreshJobs();
-
-    // Load genuine organization team members from backend database and atsStore
-    const memberMap = new Map<string, TeamMemberOption>();
-
-    // 1. Load real recruiters from atsStore (strictly non-dummy)
-    const atsRecruiters = atsStore.getRecruiters();
-    atsRecruiters.forEach(r => {
-      if (!isDummyMember(r.name, r.email) && r.name?.trim()) {
-        memberMap.set(r.name.toLowerCase().trim(), {
-          id: r.id,
-          name: r.name.trim(),
-          email: r.email,
-          role: formatMemberRole(r.role, r.customRole || r.displayRole, r.team),
-          team: r.team && r.team !== 'General' ? r.team : undefined
-        });
-      }
-    });
-
-    // 2. Fetch live users belonging to the current organization from backend
-    const fetchRealOrganizationUsers = async () => {
-      try {
-        const backendUrl = getResolvedBackendUrl();
-        const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-        const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-
-        // Fetch /users (organization users: client admin, recruiters, members)
-        try {
-          const usersRes = await fetch(`${backendUrl}/users`, { headers });
-          if (usersRes.ok) {
-            const data = await usersRes.json();
-            if (Array.isArray(data.users)) {
-              data.users.forEach((u: any) => {
-                if (isDummyMember(u.name, u.email)) return;
-                const name = String(u.name || '').trim();
-                if (name) {
-                  memberMap.set(name.toLowerCase(), {
-                    id: u.id,
-                    name: name,
-                    email: u.email,
-                    role: formatMemberRole(u.role, u.customRole, u.team),
-                    team: u.team && u.team !== 'General' ? u.team : undefined
-                  });
-                }
-              });
-            }
-          }
-        } catch (_) { }
-
-        // Fetch /users/ta-members (TA recruiters & members)
-        try {
-          const taRes = await fetch(`${backendUrl}/users/ta-members`, { headers });
-          if (taRes.ok) {
-            const data = await taRes.json();
-            if (Array.isArray(data.members)) {
-              data.members.forEach((m: any) => {
-                if (isDummyMember(m.name, m.email)) return;
-                const name = String(m.name || '').trim();
-                if (name && !memberMap.has(name.toLowerCase())) {
-                  memberMap.set(name.toLowerCase(), {
-                    id: m.id,
-                    name: name,
-                    email: m.email,
-                    role: formatMemberRole(m.role, m.customRole || m.displayRole, m.team),
-                    team: m.team && m.team !== 'General' ? m.team : undefined
-                  });
-                }
-              });
-            }
-          }
-        } catch (_) { }
-
-        // 3. Ensure current authenticated user is included
-        const currentName = user?.name || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_name') : null);
-        const currentEmail = user?.email || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_email') : null);
-        if (currentName && !isDummyMember(currentName, currentEmail || undefined)) {
-          const cleanName = currentName.trim();
-          if (!memberMap.has(cleanName.toLowerCase())) {
-            memberMap.set(cleanName.toLowerCase(), {
-              id: user?.id || 'current-user',
-              name: cleanName,
-              email: currentEmail || undefined,
-              role: formatMemberRole(user?.role || cachedRole || 'CLIENT_ADMIN'),
-              team: undefined
-            });
-          }
-        }
-
-        setTeamMembers(Array.from(memberMap.values()));
-      } catch (err) {
-        console.warn('Failed to load organization members:', err);
-        setTeamMembers(Array.from(memberMap.values()));
-      }
-    };
-
-    fetchRealOrganizationUsers();
-
-    // Event listener for updates from jobs page or other tabs
-    const handleUpdate = () => {
-      refreshJobs();
-      try {
-        const stored = localStorage.getItem(CLIENT_SHARES_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) setSharedLinks(parsed);
-        }
-      } catch { }
-    };
-
-    window.addEventListener('tasknera_jobs_updated', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
-    const unsub = atsStore.subscribe(handleUpdate);
-
-    // BroadcastChannel for cross-tab immediate updates when client uploads JD in another tab
-    let bc: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        bc = new BroadcastChannel('tasknera_portal_channel');
-        bc.onmessage = (msg) => {
-          if (msg.data?.type === 'JD_UPLOADED') {
-            loadClientPortals();
-            refreshJobs();
-          }
-        };
-      } catch { }
-    }
-
-    // Live bidirectional sync: poll backend every 5 seconds for new client JDs
-    const liveSyncInterval = setInterval(() => {
-      loadClientPortals();
-      refreshJobs();
-    }, 5000);
-
-    return () => {
-      clearInterval(liveSyncInterval);
-      window.removeEventListener('tasknera_jobs_updated', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
-      unsub();
-      if (bc) {
-        bc.close();
-      }
-    };
-  }, [user, cachedRole]);
-
-  interface ClientJdItem {
-    id: string;
-    title: string;
-    assignedRecruiter?: string;
-    description?: string;
-    location?: string;
-    mode?: string;
-    salary?: string;
-    createdAt?: string;
-    status?: string;
-    mandatoryRequirementsCount?: number;
-  }
-
-  // Helper to retrieve detailed uploaded JDs for a client (two-way synced with client portal)
-  const getClientUploadedJds = (clientName: string): ClientJdItem[] => {
-    const cleanClient = (clientName || '').toLowerCase().trim();
-    if (!cleanClient) return [];
-    const resultList: ClientJdItem[] = [];
-    const seenTitles = new Set<string>();
-    const seenIds = new Set<string>();
-
-    const normalizeJobKey = (title?: string, id?: string): string => {
-      const cleanT = String(title || '')
-        .toLowerCase()
-        .replace(/\b(jd|job|description|spec|specs|final|v\d+)\b/gi, '')
-        .replace(/[^a-z0-9]/g, '')
-        .trim();
-      if (cleanT.length > 2) return cleanT;
-      return String(id || '').toLowerCase().trim();
-    };
-
-    const addJd = (item: any, fallbackId: string, fallbackRecruiter?: string) => {
-      if (!item) return;
-      const title = item.title || item.name || item.position || 'Job Requisition';
-      const cleanT = String(title || '').toLowerCase().trim();
-      if (!cleanT || cleanT === 'client requisition' || cleanT === 'requisition role') return;
-      const id = String(item.id || fallbackId);
-      const normKey = normalizeJobKey(title, id);
-      if (!normKey) return;
-      if (seenTitles.has(normKey) || (item.id && seenIds.has(String(item.id)))) return;
-      seenTitles.add(normKey);
-      if (item.id) seenIds.add(String(item.id));
-
-      const portalRecruiter = portal?.assignedMember?.trim();
-      const directRecruiter = (portalRecruiter && !isExcludedRecruiterName(portalRecruiter))
-        ? portalRecruiter
-        : (!isExcludedRecruiterName(item.assignedRecruiter) ? item.assignedRecruiter : undefined);
-
-      resultList.push({
-        id,
-        title,
-        assignedRecruiter: directRecruiter,
-        description: item.description,
-        location: item.location || 'Remote / Hybrid',
-        mode: item.workMode || item.mode || 'Hybrid',
-        salary: item.salary || 'Competitive Market Rate',
-        createdAt: item.createdAt || item.created_at || 'Recently',
-        status: item.status || 'Active Screening',
-        mandatoryRequirementsCount: item.mandatoryRequirementsCount || 3
-      });
-    };
-
-    // 1. Authoritative portal JDs from sharedLinks
-    const portal = sharedLinks.find(
-      l => l.clientName && l.clientName.toLowerCase().trim() === cleanClient
-    );
-    if (portal && Array.isArray(portal.jds)) {
-      portal.jds.forEach((item: any, idx: number) => {
-        addJd(item, `jd-backend-${idx}`, portal.assignedMember);
-      });
-    }
-
-    // 2. Local storage tasknera_client_jds_${cleanName}
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(`tasknera_client_jds_${cleanClient.replace(/\s+/g, '_')}`);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((item: any, idx: number) => {
-              addJd(item, `jd-local-${idx}`, portal?.assignedMember);
-            });
-          }
-        }
-      } catch { }
-
-    }
-
-    return resultList;
-  };
-
-  // Counts JDs uploaded by this client (from backend authoritative portal, local storage, or jobs pool)
-  const getClientUploadedJdsCount = (clientName: string) => {
-    return getClientUploadedJds(clientName).length;
-  };
-
-  // Derives unique client names from shared links and existing ATS jobs
-  const availableClientNames = useMemo(() => {
-    const set = new Set<string>();
-    sharedLinks.forEach(l => {
-      if (l.clientName?.trim()) set.add(l.clientName.trim());
-    });
-    jobs.forEach(j => {
-      if (j.client?.trim()) set.add(j.client.trim());
-    });
-    return Array.from(set);
-  }, [sharedLinks, jobs]);
-
-  // Aggregate client account cards from existing jobs AND shared client portals
-  const clientAccounts = useMemo(() => {
-    const map = new Map<string, { name: string; jobsCount: number; jobTitles: string[] }>();
-    sharedLinks.forEach(l => {
-      const client = l.clientName?.trim();
-      if (client && !map.has(client)) {
-        map.set(client, { name: client, jobsCount: 0, jobTitles: [] });
-      }
-      if (client) {
-        const entry = map.get(client)!;
-        const uploadedJds = getClientUploadedJds(client);
-        entry.jobsCount = Math.max(entry.jobsCount, uploadedJds.length);
-        uploadedJds.forEach(uj => {
-          if (uj.title && !entry.jobTitles.includes(uj.title)) {
-            entry.jobTitles.push(uj.title);
-          }
-        });
-      }
-    });
-    jobs.forEach(j => {
-      const client = j.client?.trim() || 'General Client';
-      if (!map.has(client)) {
-        map.set(client, { name: client, jobsCount: 0, jobTitles: [] });
-      }
-      const entry = map.get(client)!;
-      entry.jobsCount += 1;
-      if (j.title && !entry.jobTitles.includes(j.title)) {
-        entry.jobTitles.push(j.title);
-      }
-    });
-    return Array.from(map.values());
-  }, [jobs, sharedLinks]);
-
-  const totalConnectedRequisitions = useMemo(() => {
-    const seen = new Set<string>();
-    jobs.forEach(j => seen.add(String(j.id || j.title)));
-    sharedLinks.forEach(l => {
-      const u = getClientUploadedJds(l.clientName);
-      u.forEach(j => seen.add(String(j.id || j.title)));
-    });
-    return Math.max(jobs.length, seen.size);
-  }, [jobs, sharedLinks]);
-
-  const handleOpenJdViewer = (link: SharedClientLink) => {
-    setActiveViewJdLink(link);
-    setSelectedJdDetailIndex(0);
-    setViewJdModalOpen(true);
-  };
-
-  // Helper to determine who is assigned to this client:
-  const getAssignedMemberForClient = (link: SharedClientLink): { name: string; role?: string } | null => {
-    if (!link) return null;
-    const directAssigned = (link.assignedMember || '').trim();
-    if (directAssigned && !isExcludedRecruiterName(directAssigned)) {
-      return { name: directAssigned, role: link.assignedMemberRole || 'Technical Recruiter' };
-    }
-    return null;
-  };
-
-  const handleOpenAssignModal = (link: SharedClientLink) => {
-    setActiveAssignLink(link);
-    const current = getAssignedMemberForClient(link);
-    if (current?.name) {
-      const matchInList = teamMembers.find(m => m.name.toLowerCase() === current.name.toLowerCase());
-      if (matchInList) {
-        setIsCustomMember(false);
-        setSelectedAssignMember(matchInList.name);
-        setSelectedAssignRole(matchInList.role);
-      } else {
-        setIsCustomMember(true);
-        setCustomMemberName(current.name);
-        setCustomMemberRole(current.role || 'Technical Recruiter');
-      }
-    } else {
-      setIsCustomMember(false);
-      setSelectedAssignMember(teamMembers[0]?.name || '');
-      setSelectedAssignRole(teamMembers[0]?.role || 'Talent Partner');
-    }
-    setSelectedJobScope('ALL');
-    setAssignmentNote('');
-    setAssignModalOpen(true);
-  };
-
-  const handleConfirmAssignment = () => {
-    if (!activeAssignLink) return;
-
-    const targetMember = isCustomMember ? customMemberName.trim() : selectedAssignMember.trim();
-    if (!targetMember) {
-      showToast('Please select or enter a team member');
-      return;
-    }
-
-    const targetRole = isCustomMember ? (customMemberRole.trim() || 'Technical Recruiter') : (selectedAssignRole.trim() || 'Talent Acquisition Lead');
-    const clientName = activeAssignLink.clientName;
-    const adminName = user?.name || cachedEmail?.split('@')[0] || 'Administrator';
-
-    const clientJds = getClientUploadedJds(clientName);
-
-    // 0. Set authoritative registry assignment in tasknera_job_assignments_v1
-    setJobAssignment({
-      client: clientName,
-      title: selectedJobScope !== 'ALL' ? clientJds.find(j => j.id === selectedJobScope)?.title : undefined,
-      assignedRecruiter: targetMember,
-      role: targetRole,
-      assignedBy: adminName
-    });
-
-    clientJds.forEach(item => {
-      if (selectedJobScope === 'ALL' || item.id === selectedJobScope) {
-        setJobAssignment({
-          jobId: item.id,
-          client: clientName,
-          title: item.title,
-          assignedRecruiter: targetMember,
-          role: targetRole,
-          assignedBy: adminName
-        });
-      }
-    });
-
-    // 1. Update shared links in state & localStorage
-    const updatedLinks = sharedLinks.map(l => {
-      if (l.id === activeAssignLink.id || l.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
-        return {
-          ...l,
-          assignedMember: targetMember,
-          assignedMemberRole: targetRole,
-          assignedAt: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-        };
-      }
-      return l;
-    });
-    setSharedLinks(updatedLinks);
-    try {
-      localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updatedLinks));
-      localStorage.setItem('tasknera_client_shares', JSON.stringify(updatedLinks));
-    } catch { }
-
-    // Sync assignment to backend API so all users across the organization see it
-    (async () => {
-      try {
-        const backendUrl = getResolvedBackendUrl();
-        const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-        await fetch(`${backendUrl}/client-portals/assign`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({
-            clientName,
-            assignedMember: targetMember,
-            assignedMemberRole: targetRole,
-            assignedAt: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-          })
-        });
-      } catch (e) {
-        console.warn('Failed to sync assignment to backend API:', e);
-      }
-    })();
-
-    // 2. Reassign matching jobs in atsStore & ensure all client JDs exist in atsStore
-    const existingAtsJobs = atsStore.getJobs();
-
-    // Sync each client JD into atsStore
-    clientJds.forEach(item => {
-      if (!item || !item.title) return;
-      const itemTitleNorm = String(item.title).toLowerCase().trim();
-      const clientNameNorm = String(clientName || '').toLowerCase().trim();
-      if (selectedJobScope === 'ALL' || item.id === selectedJobScope) {
-        const found = existingAtsJobs.find(
-          j => (item.id && String(j.id) === String(item.id)) ||
-            (clientNameNorm && String(j.client || '').toLowerCase().trim() === clientNameNorm &&
-              String(j.title || '').toLowerCase().trim() === itemTitleNorm)
-        );
-        if (found) {
-          atsStore.reassignJob(found.id, targetMember, adminName, targetRole);
-        } else {
-          try {
-            atsStore.addJob({
-              title: item.title,
-              client: clientName,
-              location: item.location || 'Remote / Hybrid',
-              mode: (item.mode === 'Onsite' ? 'Onsite' : item.mode === 'Remote' ? 'Remote' : 'Hybrid'),
-              salary: item.salary || 'Competitive',
-              candidates: 0,
-              topScore: 0,
-              status: 'Active',
-              assignedRecruiter: targetMember,
-              workedBy: [{
-                id: `rec-${targetMember.toLowerCase().replace(/\s+/g, '-')}`,
-                name: targetMember,
-                role: targetRole,
-                action: 'Assigned Lead',
-                isCreator: false
-              }],
-              pod: 'Client Portal Inflow',
-              mandatoryRequirementsCount: item.mandatoryRequirementsCount || 3,
-              totalRequirementsCount: 6,
-              description: item.description || `Requisition intake for ${clientName}`
-            }, adminName, 'ADMIN');
-          } catch { }
-        }
-      }
-    });
-
-    // 3. Update tasknera_client_jds_${clientName} in localStorage
-    if (typeof window !== 'undefined') {
-      try {
-        const storageKey = `tasknera_client_jds_${clientName.replace(/\s+/g, '_')}`;
-        const raw = localStorage.getItem(storageKey);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            const updatedClientJds = parsed.map((item: any) => {
-              if (selectedJobScope === 'ALL' || item.id === selectedJobScope) {
-                return { ...item, assignedRecruiter: targetMember, assignedMemberRole: targetRole };
-              }
-              return item;
-            });
-            localStorage.setItem(storageKey, JSON.stringify(updatedClientJds));
-          }
-        }
-      } catch { }
-    }
-
-    // 3b. Sync assigned job(s) directly into tasknera_created_jobs & tasknera_all_jobs so it appears in the member's Jobs & Requisitions list
-    if (typeof window !== 'undefined') {
-      try {
-        const rawCreatedJobs = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
-        const existingCreated = Array.isArray(rawCreatedJobs)
-          ? rawCreatedJobs.filter((cj: any) => {
-            const p = String(cj.position || cj.title || '').toLowerCase().trim();
-            return p && p !== 'client requisition' && p !== 'requisition role';
-          })
-          : [];
-        const updatedWorker = {
-          id: `rec-${targetMember.toLowerCase().replace(/\s+/g, '-')}`,
-          name: targetMember,
-          role: targetRole,
-          action: 'Assigned Lead',
-          isCreator: false
-        };
-
-        // Only sync actual client JDs. Never insert generic 'Client Requisition' placeholders
-        const targetJds = clientJds.filter(j => {
-          const t = String(j.title || '').toLowerCase().trim();
-          return t && t !== 'client requisition' && t !== 'requisition role';
-        });
-
-        targetJds.forEach(item => {
-          if (!item || !item.title) return;
-          const itemTitleNorm = String(item.title).toLowerCase().trim();
-          const clientNameNorm = String(clientName || '').toLowerCase().trim();
-          if (selectedJobScope === 'ALL' || item.id === selectedJobScope) {
-            const existingIdx = existingCreated.findIndex((cj: any) =>
-              (item.id && String(cj.id) === String(item.id)) ||
-              (clientNameNorm && String(cj.client || '').toLowerCase().trim() === clientNameNorm &&
-                String(cj.position || cj.title || '').toLowerCase().trim() === itemTitleNorm)
-            );
-
-            if (existingIdx >= 0) {
-              const currentWorkers = Array.isArray(existingCreated[existingIdx].workedBy)
-                ? existingCreated[existingIdx].workedBy
-                : [];
-              existingCreated[existingIdx] = {
-                ...existingCreated[existingIdx],
-                assignedRecruiter: targetMember,
-                assignedTo: targetMember,
-                workedBy: [
-                  updatedWorker,
-                  ...currentWorkers.filter((w: any) => w.name?.toLowerCase() !== targetMember.toLowerCase())
-                ]
-              };
-            } else {
-              const newJobEntry = {
-                id: item.id || `job-client-${Date.now()}`,
-                client: clientName,
-                company: clientName,
-                position: item.title,
-                title: item.title,
-                location: item.location || 'Remote / Hybrid',
-                work_mode: item.mode || 'Hybrid',
-                workMode: item.mode || 'Hybrid',
-                mode: item.mode || 'Hybrid',
-                salary: item.salary || 'Competitive Market Rate',
-                status: 'Active',
-                created_at: new Date().toISOString(),
-                createdAt: new Date().toISOString(),
-                created_by: user?.id || 'admin',
-                createdBy: user?.id || 'admin',
-                assignedRecruiter: targetMember,
-                assignedTo: targetMember,
-                workedBy: [updatedWorker],
-                candidatesCount: 0,
-                candidates: 0,
-                topScore: 0,
-                description: item.description || `Client uploaded Job Description for ${item.title}`,
-                organizationId: user?.organizationId || 'org-tasknera'
-              };
-              existingCreated.unshift(newJobEntry);
-            }
-          }
-        });
-        localStorage.setItem('tasknera_created_jobs', JSON.stringify(existingCreated));
-
-        // Also update tasknera_all_jobs
-        const existingAll = JSON.parse(localStorage.getItem('tasknera_all_jobs') || '[]');
-        targetJds.forEach(item => {
-          if (!item || !item.title) return;
-          const itemTitleNorm = String(item.title).toLowerCase().trim();
-          const clientNameNorm = String(clientName || '').toLowerCase().trim();
-          if (selectedJobScope === 'ALL' || item.id === selectedJobScope) {
-            const allIdx = existingAll.findIndex((aj: any) =>
-              (item.id && String(aj.id) === String(item.id)) ||
-              (clientNameNorm && String(aj.client || '').toLowerCase().trim() === clientNameNorm &&
-                String(aj.position || aj.title || '').toLowerCase().trim() === itemTitleNorm)
-            );
-            if (allIdx >= 0) {
-              existingAll[allIdx] = {
-                ...existingAll[allIdx],
-                assignedRecruiter: targetMember,
-                workedBy: [updatedWorker, ...(Array.isArray(existingAll[allIdx].workedBy) ? existingAll[allIdx].workedBy.filter((w: any) => w.name?.toLowerCase() !== targetMember.toLowerCase()) : [])]
-              };
-            } else {
-              const matchedCreated = existingCreated.find((c: any) => String(c.id) === String(item.id) || c.position === item.title);
-              if (matchedCreated) existingAll.unshift(matchedCreated);
-            }
-          }
-        });
-        localStorage.setItem('tasknera_all_jobs', JSON.stringify(existingAll));
-      } catch (e) {
-        console.warn('Error syncing tasknera_created_jobs:', e);
-      }
-    }
-
-    // 4. Log transparency activity in tasknera_portal_activities_${clientName}
-    if (typeof window !== 'undefined') {
-      try {
-        const actStorageKey = `tasknera_portal_activities_${clientName.replace(/\s+/g, '_')}`;
-        const rawActs = localStorage.getItem(actStorageKey);
-        const parsedActs = rawActs ? JSON.parse(rawActs) : [];
-        const newAct = {
-          id: `act-assign-${Date.now()}`,
-          title: `Requisition Assigned to ${targetMember}`,
-          detail: `Client Job Description(s) assigned to ${targetMember} (${targetRole}) for deterministic sourcing and candidate screening.${assignmentNote.trim() ? ` Note: "${assignmentNote.trim()}"` : ''}`,
-          actor: adminName,
-          actorRole: 'ADMIN',
-          timestamp: 'Just now',
-          badge: 'Assigned'
-        };
-        localStorage.setItem(actStorageKey, JSON.stringify([newAct, ...(Array.isArray(parsedActs) ? parsedActs : [])]));
-      } catch { }
-    }
-
-    // 5. Ensure member is registered in atsStore
-    atsStore.ensureMember({
-      name: targetMember,
-      email: `${targetMember.toLowerCase().replace(/\s+/g, '.')}@hireiq.internal`,
-      role: 'RECRUITER_MEMBER',
-      customRole: targetRole
-    } as any);
-
-    // 6. Refresh jobs and show toast
-    setJobs(atsStore.getJobs());
-    setAssignModalOpen(false);
-    showToast(`✓ Assigned JDs for ${clientName} to ${targetMember}`);
-  };
-
-  const handleOpenShareModal = (clientName?: string) => {
-    if (clientName) {
-      setClientCompanyName(clientName);
-    } else if (availableClientNames.length > 0 && !clientCompanyName) {
-      setClientCompanyName(availableClientNames[0]);
-    }
-    setContactPersonName('');
-    setClientEmail('');
-    setClientPhone('');
-    setWelcomeNote('');
-    setDefaultAssignMember('');
-    setGeneratedLink(null);
-    setCopiedLink(false);
-    setShareModalOpen(true);
-  };
-
-  const handleGenerateShareLink = () => {
-    const targetCompany = clientCompanyName.trim();
-    if (!targetCompany) {
-      showToast('Please enter the client company name');
-      return;
-    }
-
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const token = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-
-    // Construct direct URL with client name and contact parameters
-    const queryParams = new URLSearchParams();
-    queryParams.set('client', targetCompany);
-    if (contactPersonName.trim()) {
-      queryParams.set('contact', contactPersonName.trim());
-    }
-    const fullUrl = `${origin}/share/${token}?${queryParams.toString()}`;
-
-    let expiryLabel = 'Never';
-    if (expirationDays > 0) {
-      const expiryDate = new Date();
-      expiryDate.setDate(expiryDate.getDate() + expirationDays);
-      expiryLabel = expiryDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    }
-
-    const matchedMember = defaultAssignMember.trim() ? teamMembers.find(m => m.name === defaultAssignMember.trim()) : null;
-
-    const newShare: SharedClientLink = {
-      id: `share-${Date.now()}`,
-      clientName: targetCompany,
-      contactName: contactPersonName.trim() || undefined,
-      clientEmail: clientEmail.trim() || undefined,
-      clientPhone: clientPhone.trim() || undefined,
-      welcomeNote: welcomeNote.trim() || undefined,
-      token,
-      shareUrl: fullUrl,
-      expiresAt: expiryLabel,
-      createdAt: 'Just now',
-      views: 0,
-      assignedMember: defaultAssignMember.trim() || undefined,
-      assignedMemberRole: matchedMember?.role || undefined,
-      assignedAt: defaultAssignMember.trim() ? new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : undefined,
-    };
-
-    const updated = [newShare, ...sharedLinks];
-    setSharedLinks(updated);
-    setShareModalOpen(false);
-    showToast(`✓ Client "${targetCompany}" added successfully!`);
-
-    try {
-      localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updated));
-      localStorage.setItem('tasknera_client_shares', JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
-
-    // Persist new client portal to backend API
-    (async () => {
-      try {
-        const backendUrl = getResolvedBackendUrl();
-        const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-        await fetch(`${backendUrl}/client-portals`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify(newShare)
-        });
-      } catch (err) {
-        console.warn('Failed to save client portal to backend:', err);
-      }
-    })();
-
-    // If pre-assigned, cascade to any existing client jobs
-    if (defaultAssignMember.trim()) {
-      const adminName = user?.name || cachedEmail?.split('@')[0] || 'Administrator';
-      const matchingJobs = atsStore.getJobs().filter(
-        j => j.client?.toLowerCase().trim() === targetCompany.toLowerCase().trim()
-      );
-      matchingJobs.forEach(job => {
-        atsStore.reassignJob(job.id, defaultAssignMember.trim(), adminName);
-      });
-      setJobs(atsStore.getJobs());
-    }
-  };
-
-  const handleOpenQuickJdModal = (link: SharedClientLink) => {
-    setQuickJdClient(link);
-    setQuickJdTitle('');
-    setQuickJdLocation('Remote / Hybrid');
-    setQuickJdMode('Hybrid');
-    setQuickJdSalary('Competitive Market Rate');
-    setQuickJdDescription('');
-    setQuickJdRecruiter(link.assignedMember || '');
-    setQuickJdFile(null);
-    setQuickJdModalOpen(true);
-  };
-
-  const handleSubmitQuickJd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickJdClient || !quickJdTitle.trim()) {
-      showToast('Select a PDF file first');
-      return;
-    }
-
-    setIsSubmittingQuickJd(true);
-    const clientName = quickJdClient.clientName;
-    const effectiveRecruiter = quickJdClient.assignedMember || 'Technical Recruiter';
-    const newJobId = `jd-portal-${Date.now()}`;
-
-    let parsedTitle = quickJdTitle.trim();
-    let parsedLocation = 'Remote / Hybrid';
-    let parsedMode: 'Remote' | 'Hybrid' | 'Onsite' = 'Hybrid';
-    let parsedSalary = 'Competitive Market Rate';
-    let parsedDesc = `Client uploaded Job Description PDF: ${quickJdTitle.trim()}.pdf`;
-    let mandatoryCount = 3;
-    let totalCount = 6;
-    let extractedReqs: any[] = [];
-
-    const backendUrl = getResolvedBackendUrl();
+  const currentRole = String(user?.role || cachedRole || '').toUpperCase().trim();
+  const currentEmail = String(user?.email || cachedEmail || '').toLowerCase().trim();
+  const currentUserId = user?.id || cachedUserId || '';
+  const isSuperAdmin =
+    currentRole === 'SUPER_ADMIN' ||
+    currentEmail === 'operations@tasknera.com' ||
+    currentEmail === 'admin@gmail.com' ||
+    currentEmail === 'demo@gmail.com';
+  const isAdmin = isSuperAdmin || currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
+
+  const getAuthHeaders = useCallback((): Record<string, string> => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, []);
 
-    // Automatically parse the uploaded JD PDF if available
-    if (quickJdFile) {
+  const fetchClients = useCallback(async () => {
+    setIsLoadingClients(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const res = await fetch(`${backendUrl}/client-portals`, {
+        headers: getAuthHeaders(),
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const list: ClientAccount[] = Array.isArray(data.clientPortals) ? data.clientPortals : [];
+        setClients(list);
+
+        if (list.length > 0) {
+          setSelectedClientId((prev) => {
+            if (prev && list.some((c) => c.id === prev)) return prev;
+            return list[0].id;
+          });
+        } else {
+          setSelectedClientId(null);
+          setSelectedJdId(null);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load clients:', err);
+    } finally {
+      setIsLoadingClients(false);
+    }
+  }, [getAuthHeaders]);
+
+  useEffect(() => {
+    fetchClients();
+  }, [fetchClients]);
+
+  const activeClient = useMemo(
+    () => clients.find((c) => c.id === selectedClientId) || null,
+    [clients, selectedClientId]
+  );
+
+  // Sync active JD when activeClient changes
+  useEffect(() => {
+    if (!activeClient || !activeClient.jds || activeClient.jds.length === 0) {
+      setSelectedJdId(null);
+      setCandidates([]);
+      setJdStats(EMPTY_STATS);
+      return;
+    }
+    const exists = activeClient.jds.some((j) => j.id === selectedJdId || j.jobId === selectedJdId);
+    if (!exists) {
+      setSelectedJdId(activeClient.jds[0].id);
+    }
+  }, [activeClient, selectedJdId]);
+
+  const activeJd = useMemo(() => {
+    if (!activeClient?.jds?.length) return null;
+    return (
+      activeClient.jds.find((j) => j.id === selectedJdId || j.jobId === selectedJdId) ||
+      activeClient.jds[0]
+    );
+  }, [activeClient, selectedJdId]);
+
+  const fetchJdCandidates = useCallback(
+    async (clientId: string, jdId: string) => {
+      setIsLoadingCandidates(true);
       try {
-        const formData = new FormData();
-        formData.append('file', quickJdFile);
-        const parseRes = await fetch(`${backendUrl}/jobs/parse`, {
-          method: 'POST',
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: formData
-        });
-        if (parseRes.ok) {
-          const parsedData = await parseRes.json();
-          if (parsedData.position && parsedData.position.trim()) {
-            parsedTitle = parsedData.position.trim();
+        const backendUrl = getResolvedBackendUrl();
+        const res = await fetch(
+          `${backendUrl}/client-portals/${encodeURIComponent(clientId)}/jds/${encodeURIComponent(jdId)}/candidates`,
+          {
+            headers: getAuthHeaders(),
+            cache: 'no-store',
           }
-          if (parsedData.location && parsedData.location.trim()) {
-            parsedLocation = parsedData.location.trim();
-          }
-          if (parsedData.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsedData.workMode)) {
-            parsedMode = parsedData.workMode;
-          }
-          if (parsedData.salary && parsedData.salary.trim()) {
-            parsedSalary = parsedData.salary.trim();
-          }
-          if (parsedData.extractedText && parsedData.extractedText.trim()) {
-            parsedDesc = parsedData.extractedText.trim();
-          }
-          if (Array.isArray(parsedData.requirements) && parsedData.requirements.length > 0) {
-            extractedReqs = parsedData.requirements;
-            totalCount = parsedData.requirements.length;
-            mandatoryCount = parsedData.requirements.filter((r: any) => r.mandatory).length || 3;
-          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+          setJdStats(data.stats || EMPTY_STATS);
         }
       } catch (err) {
-        console.warn('JD PDF parse notice, fallback to file name:', err);
+        console.error('Failed to load JD candidates:', err);
+      } finally {
+        setIsLoadingCandidates(false);
+      }
+    },
+    [getAuthHeaders]
+  );
+
+  useEffect(() => {
+    if (activeClient && activeJd) {
+      fetchJdCandidates(activeClient.id, activeJd.id);
+    }
+  }, [activeClient?.id, activeJd?.id, fetchJdCandidates]);
+
+  // Global summary metrics across all clients
+  const overallTotals = useMemo(() => {
+    const totals = { clients: clients.length, jds: 0, ...EMPTY_STATS };
+    for (const c of clients) {
+      totals.jds += (c.jds || []).length;
+      const st = c.summaryStats;
+      if (st) {
+        totals.total += st.total;
+        totals.pendingReview += st.pendingReview;
+        totals.sentForInterview += st.sentForInterview;
+        totals.notSent += st.notSent;
+        totals.selected += st.selected;
+        totals.rejected += st.rejected;
       }
     }
+    return totals;
+  }, [clients]);
 
-    const newJdItem = {
-      id: newJobId,
-      title: parsedTitle,
-      client: clientName,
-      location: parsedLocation,
-      workMode: parsedMode,
-      mode: parsedMode,
-      salary: parsedSalary,
-      status: 'Active Screening',
-      assignedRecruiter: effectiveRecruiter,
-      createdAt: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-      description: parsedDesc,
-      mandatoryRequirementsCount: mandatoryCount,
-      totalRequirementsCount: totalCount,
-      requirements: extractedReqs,
-      uploadedBy: 'RECRUITER',
-      fileName: quickJdTitle.trim() + '.pdf'
-    };
-
-    // 1. Add to atsStore
-    try {
-      atsStore.addJob(
-        {
-          title: newJdItem.title,
-          client: clientName,
-          location: newJdItem.location,
-          mode: newJdItem.mode,
-          salary: newJdItem.salary,
-          candidates: 0,
-          topScore: 0,
-          status: 'Active',
-          assignedRecruiter: effectiveRecruiter,
-          pod: 'Client Requisitions',
-          mandatoryRequirementsCount: mandatoryCount,
-          totalRequirementsCount: totalCount,
-          description: newJdItem.description
-        },
-        user?.name || currentEmail || 'Agency Team',
-        'AGENCY'
-      );
-    } catch { }
-
-    // 2. Add to localStorage tasknera_client_jds_${clientName}
-    try {
-      const cleanKey = `tasknera_client_jds_${clientName.replace(/\s+/g, '_')}`;
-      const existing = JSON.parse(localStorage.getItem(cleanKey) || '[]');
-      const updatedList = [newJdItem, ...(Array.isArray(existing) ? existing : [])];
-      localStorage.setItem(cleanKey, JSON.stringify(updatedList));
-      localStorage.setItem(`tasknera_client_jds_${clientName}`, JSON.stringify(updatedList));
-    } catch { }
-
-    // 3. Add to tasknera_created_jobs
-    try {
-      const createdList = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
-      const createdEntry = {
-        id: newJobId,
-        client: clientName,
-        company: clientName,
-        position: newJdItem.title,
-        title: newJdItem.title,
-        location: newJdItem.location,
-        work_mode: newJdItem.mode,
-        mode: newJdItem.mode,
-        salary: newJdItem.salary,
-        status: 'Active',
-        createdAt: new Date().toISOString(),
-        assignedRecruiter: effectiveRecruiter,
-        candidatesCount: 0,
-        candidates: 0,
-        topScore: 0,
-        description: newJdItem.description,
-        requirements: extractedReqs
-      };
-      localStorage.setItem('tasknera_created_jobs', JSON.stringify([createdEntry, ...(Array.isArray(createdList) ? createdList : [])]));
-    } catch { }
-
-    // 4. Save to backend database if token is available
-    try {
-      if (token) {
-        await fetch(`${backendUrl}/jobs`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            client: clientName,
-            position: parsedTitle,
-            location: parsedLocation,
-            work_mode: parsedMode,
-            salary: parsedSalary,
-            jd_text: parsedDesc,
-            status: 'Active',
-            requirements: extractedReqs
-          })
-        });
+  // Filtered candidates in active JD table
+  const filteredCandidates = useMemo(() => {
+    return candidates.filter((c) => {
+      if (statusFilter !== 'ALL' && c.workflowStatus !== statusFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const hay = [
+          c.name,
+          c.email,
+          c.currentTitle,
+          c.currentCompany,
+          c.uploadedBy?.name,
+          ...(c.skills || []),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    } catch (err) {
-      console.warn('Failed to save job in database:', err);
-    }
-
-    // 5. Send to backend client-portals API so it syncs with client requisition store
-    try {
-      await fetch(`${backendUrl}/client-portals/${quickJdClient.id}/jds`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ jd: newJdItem })
-      });
-    } catch (err) {
-      console.warn('Failed to upload JD to backend:', err);
-    }
-
-    // 6. Update sharedLinks locally and persist to storage
-    const updatedWithJd = sharedLinks.map(l => {
-      if (l.id === quickJdClient.id || l.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
-        const currentJds = Array.isArray(l.jds) ? l.jds : [];
-        return {
-          ...l,
-          jds: [newJdItem, ...currentJds]
-        };
-      }
-      return l;
+      return true;
     });
-    setSharedLinks(updatedWithJd);
-    try {
-      localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updatedWithJd));
-      localStorage.setItem('tasknera_client_shares', JSON.stringify(updatedWithJd));
-    } catch { }
+  }, [candidates, statusFilter, searchQuery]);
 
-    setIsSubmittingQuickJd(false);
-    setQuickJdModalOpen(false);
-    setQuickJdFile(null);
-    showToast(`✓ JD "${quickJdTitle}" uploaded for ${clientName}!`);
+  // ── ADMIN: CREATE / EDIT CLIENT ────────────────────────────────────────────
+  const openAddClientModal = () => {
+    if (!isAdmin) return;
+    setEditingClient(null);
+    setFormClientName('');
+    setFormContactName('');
+    setFormClientEmail('');
+    setFormClientPhone('');
+    setFormWelcomeNote('');
+    setClientModalOpen(true);
   };
 
-  const handleOpenEditModal = (link: SharedClientLink) => {
-    setEditingLink(link);
-    setEditClientName(link.clientName || '');
-    setEditContactName(link.contactName || '');
-    setEditClientEmail(link.clientEmail || '');
-    setEditClientPhone(link.clientPhone || '');
-    setEditWelcomeNote(link.welcomeNote || '');
-    setEditAssignedMember(link.assignedMember || '');
-    setEditExpirationOption('keep');
-    setEditModalOpen(true);
+  const openEditClientModal = (client: ClientAccount) => {
+    if (!isAdmin) return;
+    setEditingClient(client);
+    setFormClientName(client.clientName || '');
+    setFormContactName(client.contactName || '');
+    setFormClientEmail(client.clientEmail || '');
+    setFormClientPhone(client.clientPhone || '');
+    setFormWelcomeNote(client.welcomeNote || '');
+    setClientModalOpen(true);
   };
 
-  const handleSaveEdit = async () => {
-    if (!editingLink) return;
-    if (!editClientName.trim()) {
-      showToast('Client company name cannot be empty');
+  const handleSaveClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) {
+      showToast('Only Administrators can manage clients.', 'error');
+      return;
+    }
+    const cleanName = formClientName.trim();
+    if (!cleanName) {
+      showToast('Client company name is required.', 'error');
       return;
     }
 
-    setIsSavingEdit(true);
-    const oldClientName = editingLink.clientName;
-    const newClientName = editClientName.trim();
-
-    // Determine new expiration if modified
-    let newExpiresAt = editingLink.expiresAt;
-    if (editExpirationOption !== 'keep') {
-      if (editExpirationOption === 'never') {
-        newExpiresAt = 'Never';
+    setIsSavingClient(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      if (editingClient) {
+        const res = await fetch(`${backendUrl}/client-portals/${encodeURIComponent(editingClient.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify({
+            clientName: cleanName,
+            contactName: formContactName.trim() || undefined,
+            clientEmail: formClientEmail.trim() || undefined,
+            clientPhone: formClientPhone.trim() || undefined,
+            welcomeNote: formWelcomeNote.trim() || undefined,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || 'Failed to update client');
+        }
+        showToast(`Updated client "${cleanName}"`);
       } else {
-        const days = parseInt(editExpirationOption, 10);
-        if (!isNaN(days) && days > 0) {
-          const expDate = new Date();
-          expDate.setDate(expDate.getDate() + days);
-          newExpiresAt = expDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        const token = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        const newPayload = {
+          id: `share-${Date.now()}`,
+          clientName: cleanName,
+          contactName: formContactName.trim() || undefined,
+          clientEmail: formClientEmail.trim() || undefined,
+          clientPhone: formClientPhone.trim() || undefined,
+          welcomeNote: formWelcomeNote.trim() || undefined,
+          token,
+          shareUrl: `${origin}/share/${token}?client=${encodeURIComponent(cleanName)}`,
+          expiresAt: 'Never',
+          createdAt: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+          views: 0,
+          jds: [],
+        };
+        const res = await fetch(`${backendUrl}/client-portals`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify(newPayload),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || 'Failed to create client');
         }
-      }
-    }
-
-    // Determine assigned role
-    let newAssignedRole = editingLink.assignedMemberRole;
-    if (editAssignedMember) {
-      const found = teamMembers.find(m => m.name.toLowerCase().trim() === editAssignedMember.toLowerCase().trim());
-      if (found) {
-        newAssignedRole = found.role;
-      } else if (!newAssignedRole) {
-        newAssignedRole = 'Technical Recruiter';
-      }
-    }
-
-    // Update share URL query param if name changed
-    let updatedShareUrl = editingLink.shareUrl;
-    try {
-      const u = new URL(editingLink.shareUrl);
-      u.searchParams.set('client', newClientName);
-      updatedShareUrl = u.toString();
-    } catch {
-      updatedShareUrl = editingLink.shareUrl.replace(/client=[^&]*/, `client=${encodeURIComponent(newClientName)}`);
-    }
-
-    const updatedLink: SharedClientLink = {
-      ...editingLink,
-      clientName: newClientName,
-      contactName: editContactName.trim() || undefined,
-      clientEmail: editClientEmail.trim() || undefined,
-      clientPhone: editClientPhone.trim() || undefined,
-      welcomeNote: editWelcomeNote.trim() || undefined,
-      assignedMember: editAssignedMember.trim() || undefined,
-      assignedMemberRole: editAssignedMember.trim() ? newAssignedRole : undefined,
-      assignedAt: editAssignedMember.trim() ? (editingLink.assignedAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })) : undefined,
-      expiresAt: newExpiresAt,
-      shareUrl: updatedShareUrl
-    };
-
-    const updatedLinksList = sharedLinks.map(l => (l.id === editingLink.id ? updatedLink : l));
-    setSharedLinks(updatedLinksList);
-
-    // Save to local storage
-    try {
-      localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updatedLinksList));
-      localStorage.setItem('tasknera_client_shares', JSON.stringify(updatedLinksList));
-    } catch { }
-
-    // If client name changed, migrate client JDs cache
-    if (oldClientName.toLowerCase().trim() !== newClientName.toLowerCase().trim()) {
-      try {
-        const oldCleanKey = `tasknera_client_jds_${oldClientName.replace(/\s+/g, '_')}`;
-        const oldKey = `tasknera_client_jds_${oldClientName}`;
-        const newCleanKey = `tasknera_client_jds_${newClientName.replace(/\s+/g, '_')}`;
-        const newKey = `tasknera_client_jds_${newClientName}`;
-
-        const existingJds = localStorage.getItem(oldCleanKey) || localStorage.getItem(oldKey);
-        if (existingJds) {
-          localStorage.setItem(newCleanKey, existingJds);
-          localStorage.setItem(newKey, existingJds);
+        const saved = await res.json();
+        if (saved.clientPortal?.id) {
+          setSelectedClientId(saved.clientPortal.id);
         }
-      } catch { }
+        showToast(`Client "${cleanName}" created. Upload a JD to begin!`);
+      }
+      setClientModalOpen(false);
+      await fetchClients();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to save client', 'error');
+    } finally {
+      setIsSavingClient(false);
     }
-
-    // Call backend API PUT /api/client-portals/:id
-    try {
-      const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      await fetch(`${backendUrl}/client-portals/${editingLink.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify(updatedLink)
-      });
-    } catch (err) {
-      console.warn('Failed to update client portal on backend:', err);
-    }
-
-    setIsSavingEdit(false);
-    setEditModalOpen(false);
-    setEditingLink(null);
-    showToast(`✓ Updated client details for ${newClientName}`);
   };
 
-  const handleOpenDeleteConfirm = (link: SharedClientLink) => {
-    setLinkToDelete(link);
-    setDeleteConfirmOpen(true);
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!linkToDelete) return;
-    setIsDeleting(true);
-    const id = linkToDelete.id;
-    const name = linkToDelete.clientName;
-
-    const updated = sharedLinks.filter(l => l.id !== id);
-    setSharedLinks(updated);
-    try {
-      localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updated));
-      localStorage.setItem('tasknera_client_shares', JSON.stringify(updated));
-    } catch { }
-
-    // Clean up client JDs cache for this client
-    try {
-      const cleanKey = `tasknera_client_jds_${name.replace(/\s+/g, '_')}`;
-      localStorage.removeItem(cleanKey);
-      localStorage.removeItem(`tasknera_client_jds_${name}`);
-    } catch { }
-
-    // Call backend API to delete
+  const handleConfirmDeleteClient = async () => {
+    if (!isAdmin || !deleteClientTarget) return;
+    setIsDeletingClient(true);
     try {
       const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      await fetch(`${backendUrl}/client-portals/${id}`, {
+      const res = await fetch(`${backendUrl}/client-portals/${encodeURIComponent(deleteClientTarget.id)}`, {
         method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+        headers: getAuthHeaders(),
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete client');
+      }
+      showToast(`Deleted client "${deleteClientTarget.clientName}" and associated JDs`);
+      setDeleteClientTarget(null);
+      await fetchClients();
+    } catch (err: any) {
+      showToast(err.message || 'Delete failed', 'error');
+    } finally {
+      setIsDeletingClient(false);
+    }
+  };
+
+  // ── ADMIN: UPLOAD JD FOR CLIENT ────────────────────────────────────────────
+  const openUploadJdModal = (client: ClientAccount) => {
+    if (!isAdmin) return;
+    setJdTargetClient(client);
+    setJdFile(null);
+    setJdTitle('');
+    setJdLocation('Remote / Hybrid');
+    setJdMode('Hybrid');
+    setJdSalary('Competitive Market Rate');
+    setJdDescription('');
+    setJdParsedReqs([]);
+    setJdModalOpen(true);
+  };
+
+  const handleJdFileSelected = async (file: File | null) => {
+    setJdFile(file);
+    if (!file) return;
+    const baseTitle = file.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
+    setJdTitle(baseTitle);
+    setIsParsingJd(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`${backendUrl}/jobs/parse`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: formData,
+      });
+      if (res.ok) {
+        const parsed = await res.json();
+        if (parsed.position?.trim()) setJdTitle(parsed.position.trim());
+        if (parsed.location?.trim()) setJdLocation(parsed.location.trim());
+        if (parsed.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsed.workMode)) {
+          setJdMode(parsed.workMode);
+        }
+        if (parsed.salary?.trim()) setJdSalary(parsed.salary.trim());
+        if (parsed.extractedText?.trim()) setJdDescription(parsed.extractedText.trim());
+        if (Array.isArray(parsed.requirements)) setJdParsedReqs(parsed.requirements);
+      }
     } catch (err) {
-      console.warn('Failed to delete client portal from backend:', err);
-    }
-
-    setIsDeleting(false);
-    setDeleteConfirmOpen(false);
-    setLinkToDelete(null);
-    showToast(`✓ Deleted client account for ${name}`);
-  };
-
-  const handleDeleteShare = (id: string, name: string) => {
-    const found = sharedLinks.find(l => l.id === id);
-    if (found) {
-      handleOpenDeleteConfirm(found);
-    } else {
-      const updated = sharedLinks.filter(l => l.id !== id);
-      setSharedLinks(updated);
-      try {
-        localStorage.setItem(CLIENT_SHARES_STORAGE_KEY, JSON.stringify(updated));
-      } catch { }
-      showToast(`Deleted client ${name}`);
+      console.warn('JD parse preview notice:', err);
+    } finally {
+      setIsParsingJd(false);
     }
   };
 
-  const handleCopyLink = (url: string, linkId?: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(url);
-      setCopiedLink(true);
-      if (linkId) setCopiedLinkId(linkId);
-      showToast('✓ Link copied to clipboard!');
-      setTimeout(() => {
-        setCopiedLink(false);
-        setCopiedLinkId(null);
-      }, 2500);
+  const handleSaveJd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !jdTargetClient) return;
+    if (!jdTitle.trim()) {
+      showToast('Please select a JD PDF or enter a role title.', 'error');
+      return;
+    }
+
+    setIsSavingJd(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const jdPayload = {
+        title: jdTitle.trim(),
+        location: jdLocation.trim() || 'Remote / Hybrid',
+        workMode: jdMode,
+        mode: jdMode,
+        salary: jdSalary.trim() || 'Competitive Market Rate',
+        description: jdDescription.trim() || `Client Job Description for ${jdTitle.trim()}`,
+        requirements: jdParsedReqs,
+        mandatoryRequirementsCount: jdParsedReqs.filter((r: any) => r.mandatory || r.is_mandatory).length || 3,
+        totalRequirementsCount: jdParsedReqs.length || 6,
+        fileName: jdFile?.name || `${jdTitle.trim()}.pdf`,
+        status: 'Open for CV Submissions',
+      };
+
+      const res = await fetch(
+        `${backendUrl}/client-portals/${encodeURIComponent(jdTargetClient.id)}/jds`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify({ jd: jdPayload }),
+        }
+      );
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to upload JD');
+      }
+
+      const data = await res.json();
+      setJdModalOpen(false);
+      setSelectedClientId(jdTargetClient.id);
+      if (Array.isArray(data.jds) && data.jds.length > 0) {
+        setSelectedJdId(data.jds[0].id);
+      }
+      await fetchClients();
+      showToast(`JD "${jdTitle.trim()}" uploaded for ${jdTargetClient.clientName}. Recruiters can now upload matching CVs!`);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to upload JD', 'error');
+    } finally {
+      setIsSavingJd(false);
     }
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3500);
+  const handleConfirmDeleteJd = async () => {
+    if (!isAdmin || !deleteJdTarget) return;
+    setIsDeletingJd(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const res = await fetch(
+        `${backendUrl}/client-portals/${encodeURIComponent(deleteJdTarget.client.id)}/jds/${encodeURIComponent(deleteJdTarget.jd.id)}`,
+        {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete JD');
+      }
+      showToast(`Removed JD "${deleteJdTarget.jd.title}"`);
+      setDeleteJdTarget(null);
+      await fetchClients();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete JD', 'error');
+    } finally {
+      setIsDeletingJd(false);
+    }
   };
 
-  // All authenticated users can access the Clients section
-  if (false) {
-    return (
-      <div className="min-h-screen bg-[#F7F8FC] flex flex-col justify-between">
-        <Header />
-        <main className="flex-1 flex items-center justify-center p-6 pt-28 pb-16">
-          <div className="max-w-md w-full bg-white rounded-2xl shadow-xl border border-[#EAECF0] p-8 text-center">
-            <div className="w-16 h-16 bg-red-50 text-red-600 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-red-100">
-              <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m0 0v2m0-2h2m-2 0H10m11-3.5a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <h2 className="text-xl font-bold text-[#101828] mb-2">Administrator Access Required</h2>
-            <p className="text-sm text-[#667085] mb-6">
-              The Clients &amp; Requisitions section is restricted to administrators. Only administrative accounts can manage client accounts and requisitions.
-            </p>
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center justify-center w-full px-4 py-2.5 bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold rounded-xl transition-colors shadow-sm cursor-pointer"
-            >
-              Return to Dashboard
-            </Link>
-          </div>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
+  // ── RECRUITER (OR ADMIN): UPLOAD MATCHING CVs TO SELECTED JD ────────────────
+  const handleCvUploadFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !activeClient || !activeJd) return;
+    if (!activeJd.jobId) {
+      showToast('This JD is missing its database job link. Please re-upload the JD as Admin.', 'error');
+      return;
+    }
+
+    const validFiles = Array.from(fileList).filter((f) => {
+      const lower = f.name.toLowerCase();
+      return lower.endsWith('.pdf') || lower.endsWith('.docx') || lower.endsWith('.doc') || lower.endsWith('.txt');
+    });
+
+    if (validFiles.length === 0) {
+      showToast('Please select valid CV files (.pdf, .docx, or .txt).', 'error');
+      return;
+    }
+
+    setIsUploadingCvs(true);
+    setUploadProgressMsg(`Uploading & scoring ${validFiles.length} CV(s) against "${activeJd.title}"...`);
+
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      let successCount = 0;
+      let duplicateCount = 0;
+      const errors: string[] = [];
+
+      for (let i = 0; i < validFiles.length; i++) {
+        const file = validFiles[i];
+        setUploadProgressMsg(`Processing CV ${i + 1} of ${validFiles.length}: ${file.name}...`);
+        const formData = new FormData();
+        formData.append('files', file);
+
+        const res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(activeJd.jobId)}/candidates/upload`, {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: formData,
+        });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errors.push(`${file.name}: ${result.error || 'Upload failed'}`);
+          continue;
+        }
+        const cand = Array.isArray(result.candidates) ? result.candidates[0] : result.candidate;
+        if (cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE' || result.status === 'duplicate') {
+          duplicateCount += 1;
+        } else {
+          successCount += 1;
+        }
+      }
+
+      await Promise.all([
+        fetchJdCandidates(activeClient.id, activeJd.id),
+        fetchClients(),
+      ]);
+
+      if (errors.length > 0) {
+        showToast(errors[0], 'error');
+      } else if (successCount > 0 && duplicateCount > 0) {
+        showToast(`${successCount} CV(s) submitted for Admin review (${duplicateCount} duplicate skipped).`);
+      } else if (duplicateCount > 0) {
+        showToast(`Duplicate CV skipped — already submitted to this JD.`, 'error');
+      } else {
+        showToast(`${successCount} matching CV(s) uploaded and scored! Pending Admin interview decision.`);
+      }
+    } catch (err: any) {
+      showToast(err.message || 'CV upload failed', 'error');
+    } finally {
+      setIsUploadingCvs(false);
+      setUploadProgressMsg(null);
+      if (cvInputRef.current) cvInputRef.current.value = '';
+    }
+  };
+
+  // ── ADMIN: SEND FOR INTERVIEW / NOT SENT / SELECTED / REJECTED ─────────────
+  const openDecisionModal = (candidate: SubmittedCandidate, targetStatus: WorkflowStatus) => {
+    if (!isAdmin) return;
+    setDecisionCandidate(candidate);
+    setDecisionStatus(targetStatus);
+    setDecisionRound(candidate.interviewRound || 'Round 1 Interview');
+    setDecisionDate(candidate.interviewDate ? candidate.interviewDate.slice(0, 16) : '');
+    setDecisionInterviewer(candidate.interviewerName || '');
+    setDecisionNote('');
+    setDecisionModalOpen(true);
+  };
+
+  const handleConfirmDecision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !activeClient || !activeJd || !decisionCandidate) return;
+
+    setIsSavingDecision(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const payload: Record<string, any> = {
+        candidateId: decisionCandidate.id,
+        status: decisionStatus,
+      };
+      if (decisionStatus === 'SENT_FOR_INTERVIEW') {
+        payload.interviewRound = decisionRound.trim() || 'Round 1 Interview';
+        if (decisionDate) payload.interviewDate = decisionDate;
+        if (decisionInterviewer.trim()) payload.interviewerName = decisionInterviewer.trim();
+        if (decisionNote.trim()) payload.feedback = decisionNote.trim();
+      } else if (decisionStatus === 'REJECTED' || decisionStatus === 'NOT_SENT') {
+        if (decisionNote.trim()) {
+          payload.rejectionReason = decisionNote.trim();
+          payload.feedback = decisionNote.trim();
+        }
+      } else if (decisionNote.trim()) {
+        payload.feedback = decisionNote.trim();
+      }
+
+      const res = await fetch(
+        `${backendUrl}/client-portals/${encodeURIComponent(activeClient.id)}/jds/${encodeURIComponent(activeJd.id)}/decision`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify(payload),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to save decision');
+      }
+
+      setDecisionModalOpen(false);
+      await Promise.all([
+        fetchJdCandidates(activeClient.id, activeJd.id),
+        fetchClients(),
+      ]);
+      const label = WORKFLOW_STATUS_META[decisionStatus].label;
+      showToast(`${decisionCandidate.name} marked as "${label}"`);
+    } catch (err: any) {
+      showToast(err.message || 'Decision update failed', 'error');
+    } finally {
+      setIsSavingDecision(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FC] text-[#182230] flex flex-col selection:bg-[#EFF4FF] selection:text-[#3563E9]">
+    <div className="min-h-screen bg-[#F7F8FC] text-[#182230] flex flex-col">
       <Header />
-      <main className="max-w-screen-xl mx-auto px-6 pt-24 pb-16 flex-1 w-full">
 
-        {/* Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+      <main className="max-w-screen-xl mx-auto px-4 sm:px-6 pt-24 pb-16 flex-1 w-full">
+        {/* ── PAGE HEADER ── */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 bg-[#EFF4FF] border border-[#D1E0FF] rounded-full text-xs font-bold text-[#3563E9] mb-2">
-              <span className="w-2 h-2 rounded-full bg-[#3563E9]" />
-              Clients &amp; Requisitions
+            <div className="flex items-center gap-2 mb-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                  isAdmin
+                    ? 'bg-[#EFF4FF] border-[#D1E0FF] text-[#3563E9]'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${isAdmin ? 'bg-[#3563E9]' : 'bg-emerald-500'}`} />
+                {isAdmin ? 'Admin Control Center' : 'Recruiter Sourcing Hub'}
+              </span>
+              <span className="text-xs font-semibold text-slate-500">
+                Client → JD → CV Match → Interview → Outcome
+              </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101828] tracking-tight">Clients &amp; Requisitions</h1>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101828] tracking-tight">
+              Clients &amp; Recruitment Pipeline
+            </h1>
             <p className="text-sm text-[#667085] mt-1">
-              Manage client organizations, assign recruiting leads, and upload Job Description (JD) PDFs.
+              {isAdmin
+                ? 'Create clients, upload JDs, review recruiter-submitted CVs, send top candidates for interview, and record Selected / Rejected outcomes.'
+                : 'Browse active clients and their Job Descriptions, upload CVs that match the JD, and track Admin interview and selection decisions.'}
             </p>
           </div>
-          {sharedLinks.length > 0 && (
-            <div className="flex items-center gap-3 shrink-0">
+
+          {isAdmin && (
+            <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={() => handleOpenShareModal()}
-                className="flex items-center gap-2 px-5 py-3 bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold rounded-xl transition-all shadow-sm hover:shadow-md hover:-translate-y-0.5 cursor-pointer"
+                onClick={openAddClientModal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer whitespace-nowrap"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                 </svg>
-                <span>+ Add Client</span>
+                <span>Add Client</span>
               </button>
             </div>
           )}
         </div>
 
-        {/* Active Clients Section */}
-        <div className="mb-10">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="text-lg font-bold text-[#101828]">Clients</h2>
-              <p className="text-xs text-[#667085]">All active client accounts and their assigned requisitions</p>
-            </div>
-          </div>
-
-          {sharedLinks.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {sharedLinks.map(link => {
-                const uploadedCount = getClientUploadedJdsCount(link.clientName);
-                const assignedInfo = getAssignedMemberForClient(link);
-
-                return (
-                  <div
-                    key={link.id}
-                    className="group bg-white border border-[#EAECF0] hover:border-[#3563E9]/40 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between relative overflow-hidden"
-                  >
-                    <div>
-                      {/* Top Header: Client Identity & Quick Actions */}
-                      <div className="flex items-start justify-between gap-3 mb-4">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-white text-base shadow-xs shrink-0 ${getClientAvatarGradient(link.clientName)}`}>
-                            {(link.clientName || 'C').charAt(0).toUpperCase()}
-                          </div>
-                          <div className="min-w-0">
-                            <h3 className="text-base font-extrabold text-[#101828] truncate leading-tight">
-                              {link.clientName}
-                            </h3>
-                            <p className="text-xs text-[#667085] truncate mt-0.5">
-                              {link.contactName ? (
-                                <span>Contact: <strong className="font-semibold text-slate-700">{link.contactName}</strong></span>
-                              ) : (
-                                <span className="text-slate-400">Client Account</span>
-                              )}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-2xs">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            Active
-                          </span>
-
-                          {link.clientEmail && (
-                            <a
-                              href={`mailto:${link.clientEmail}?subject=${encodeURIComponent(`Job Requisitions Update: ${link.clientName}`)}&body=${encodeURIComponent(`Hello ${link.contactName || link.clientName},\n\nWe are actively working on your open requisitions in our ATS.\n\nBest regards,\nRecruitment Team`)}`}
-                              className="p-1.5 rounded-xl text-slate-400 hover:text-[#3563E9] hover:bg-slate-100 transition-colors"
-                              title={`Send email to ${link.clientEmail}`}
-                            >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                              </svg>
-                            </a>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(link)}
-                            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                            title={`Edit ${link.clientName} details`}
-                          >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                            </svg>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenDeleteConfirm(link)}
-                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title={`Delete ${link.clientName} client account`}
-                          >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                            </svg>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* 2-Tile Showcase: JDs & Assigned Recruiter */}
-                      <div className="grid grid-cols-2 gap-3 mb-4">
-                        {/* Tile 1: JDs Uploaded */}
-                        <div
-                          onClick={() => {
-                            if (uploadedCount === 0) {
-                              handleOpenQuickJdModal(link);
-                            } else {
-                              handleOpenJdViewer(link);
-                            }
-                          }}
-                          className="bg-[#F8F9FC] hover:bg-[#EFF4FF] border border-[#EAECF0] hover:border-[#D1E0FF] rounded-2xl p-3.5 transition-all cursor-pointer group/tile flex flex-col justify-between"
-                          title={uploadedCount > 0 ? "Click to view requisitions & upload JDs" : "Click to upload a JD PDF"}
-                        >
-                          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[#667085] group-hover/tile:text-[#3563E9]">
-                            <span>Requisitions</span>
-                            <span className="text-[10px] text-[#3563E9] font-bold group-hover/tile:underline">
-                              {uploadedCount > 0 ? 'View →' : '+ Upload'}
-                            </span>
-                          </div>
-                          <div className="my-1.5 flex items-baseline gap-1.5">
-                            <span className="text-xl font-black text-[#101828]">
-                              {uploadedCount}
-                            </span>
-                            <span className="text-xs font-semibold text-[#667085]">
-                              {uploadedCount === 1 ? 'Job Position' : 'Job Positions'}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-bold text-[#3563E9] flex items-center gap-1">
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                            </svg>
-                            <span>{uploadedCount > 0 ? 'Review JDs' : 'Upload First JD'}</span>
-                          </div>
-                        </div>
-
-                        {/* Tile 2: Assigned Recruiter */}
-                        <div
-                          onClick={() => handleOpenAssignModal(link)}
-                          className="bg-[#F8F9FC] hover:bg-slate-100 border border-[#EAECF0] rounded-2xl p-3.5 transition-all cursor-pointer group/rec flex flex-col justify-between"
-                          title="Click to change recruiter assignment"
-                        >
-                          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[#667085]">
-                            <span>Assigned To</span>
-                            <svg className="w-3.5 h-3.5 text-slate-400 group-hover/rec:text-[#3563E9] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                            </svg>
-                          </div>
-                          {assignedInfo ? (
-                            <div>
-                              <div className="my-1.5 flex items-center gap-1.5">
-                                <div className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold flex items-center justify-center shrink-0 border border-emerald-200">
-                                  {assignedInfo.name.charAt(0)}
-                                </div>
-                                <span className="text-xs font-bold text-[#101828] truncate max-w-[95px]">
-                                  {assignedInfo.name}
-                                </span>
-                              </div>
-                              <div className="text-[10px] text-emerald-700 font-semibold truncate flex items-center gap-1">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                                <span>{assignedInfo.role || 'Technical Recruiter'}</span>
-                              </div>
-                            </div>
-                          ) : (
-                            <div>
-                              <div className="my-1.5 text-xs font-bold text-amber-700 flex items-center gap-1.5">
-                                <span className="w-2 h-2 rounded-full bg-amber-400" />
-                                <span>Unassigned</span>
-                              </div>
-                              <div className="text-[11px] font-bold text-[#3563E9] hover:underline flex items-center gap-1">
-                                <span>+ Assign Lead</span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Clean Share URL Bar with 1-Click Copy */}
-                    </div>
-
-                    {/* Action Footer: Status + Clear Primary Actions */}
-                    <div className="pt-3 border-t border-[#EAECF0] flex items-center justify-between gap-3">
-                      <div className="text-[11px] text-[#667085] flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span className="font-semibold text-slate-600">Active Account</span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenJdViewer(link)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-all shadow-2xs cursor-pointer"
-                          title="View uploaded JDs"
-                        >
-                          <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                          </svg>
-                          <span>JDs ({uploadedCount})</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenQuickJdModal(link)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
-                          title="Upload a JD for this client"
-                        >
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                          </svg>
-                          <span>Upload JD</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            /* Clean Empty State */
-            <div className="bg-white border border-[#EAECF0] rounded-2xl p-10 sm:p-12 text-center shadow-xs">
-              <div className="w-14 h-14 rounded-2xl bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] flex items-center justify-center mx-auto mb-4 shadow-xs">
-                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                </svg>
+        {/* ── PIPELINE KPI STRIP ── */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-7">
+          {[
+            { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
+            { label: 'Open JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
+            { label: 'Pending Review', value: overallTotals.pendingReview, tone: 'text-amber-700', pill: 'bg-amber-50 text-amber-700' },
+            { label: 'Sent for Interview', value: overallTotals.sentForInterview, tone: 'text-blue-700', pill: 'bg-blue-50 text-blue-700' },
+            { label: 'Selected', value: overallTotals.selected, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
+            { label: 'Rejected / Not Sent', value: overallTotals.rejected + overallTotals.notSent, tone: 'text-rose-700', pill: 'bg-rose-50 text-rose-700' },
+          ].map((kpi) => (
+            <div
+              key={kpi.label}
+              className="bg-white border border-[#EAECF0] rounded-2xl p-4 shadow-2xs flex flex-col justify-between"
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                {kpi.label}
+              </span>
+              <div className="mt-2 flex items-baseline justify-between">
+                <span className={`text-2xl font-black ${kpi.tone}`}>{kpi.value}</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${kpi.pill}`}>
+                  Live
+                </span>
               </div>
-              <h3 className="text-lg font-bold text-[#101828] mb-1.5">No Clients Added Yet</h3>
-              <p className="text-xs text-[#667085] max-w-md mx-auto mb-5">
-                Add clients to organize job requisitions, assign dedicated recruiters, and upload JD PDFs.
-              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* ── CLIENTS LIST / SELECTOR ── */}
+        {isLoadingClients ? (
+          <div className="bg-white border border-[#EAECF0] rounded-2xl p-12 text-center shadow-2xs mb-8">
+            <div className="inline-block w-7 h-7 border-2 border-[#3563E9] border-t-transparent rounded-full animate-spin mb-3" />
+            <p className="text-xs font-semibold text-slate-500">Loading clients &amp; active requisitions...</p>
+          </div>
+        ) : clients.length === 0 ? (
+          <div className="bg-white border border-[#EAECF0] rounded-3xl p-12 text-center shadow-xs mb-8">
+            <div className="w-14 h-14 rounded-2xl bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] flex items-center justify-center mx-auto mb-4">
+              <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+              </svg>
+            </div>
+            <h2 className="text-lg font-extrabold text-[#101828] mb-1.5">
+              {isAdmin ? 'No Clients Created Yet' : 'No Active Clients Available Yet'}
+            </h2>
+            <p className="text-xs text-[#667085] max-w-md mx-auto mb-5">
+              {isAdmin
+                ? 'Start by creating your first Client account and uploading a JD PDF so recruiters can submit matching CVs.'
+                : 'An Admin will create client accounts and upload Job Descriptions here. Once added, you can upload matching CVs directly.'}
+            </p>
+            {isAdmin && (
               <button
                 type="button"
-                onClick={() => handleOpenShareModal()}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer"
+                onClick={openAddClientModal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold rounded-xl shadow-sm cursor-pointer"
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                </svg>
                 + Add First Client
               </button>
-            </div>
-          )}
-        </div>
-
-
-
-        {/* Create Client JD Upload Link Modal */}
-        {shareModalOpen && (
-          <div
-            className="fixed inset-0 z-[300] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4"
-            onMouseDown={e => {
-              if (e.target === e.currentTarget) setShareModalOpen(false);
-            }}
-          >
-            <div className="my-auto w-full max-w-xl rounded-2xl bg-white p-6 sm:p-7 shadow-2xl border border-[#EAECF0]">
-              <div className="flex items-start justify-between border-b border-[#EAECF0] pb-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EFF4FF] text-[#3563E9] shadow-xs">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h2 className="text-xl font-bold text-[#101828]">Add New Client</h2>
-                    <p className="text-xs text-[#667085]">
-                      Enter client details to create an account and manage requisitions
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShareModalOpen(false)}
-                  className="rounded-lg p-1.5 text-xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                >
-                  ×
-                </button>
-              </div>
-
-              <div className="mt-5 space-y-4">
-                  {/* Row 1: Company Name & Contact Name */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                        Client Company Name <span className="text-[#3563E9]">*</span>
-                      </label>
-                      <input
-                        list="available-clients-datalist"
-                        type="text"
-                        value={clientCompanyName}
-                        onChange={e => setClientCompanyName(e.target.value)}
-                        placeholder="e.g. Acme Corporation, Stripe, etc."
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      />
-                      {availableClientNames.length > 0 && (
-                        <datalist id="available-clients-datalist">
-                          {availableClientNames.map(name => (
-                            <option key={name} value={name} />
-                          ))}
-                        </datalist>
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                        Client Contact / Hiring Manager
-                      </label>
-                      <input
-                        type="text"
-                        value={contactPersonName}
-                        onChange={e => setContactPersonName(e.target.value)}
-                        placeholder="e.g. John Doe (Talent Lead)"
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Row 2: Email & Phone */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                        Client Email Address <span className="text-[#667085] font-normal">(Optional - for direct email)</span>
-                      </label>
-                      <input
-                        type="email"
-                        value={clientEmail}
-                        onChange={e => setClientEmail(e.target.value)}
-                        placeholder="e.g. hiring.lead@client.com"
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                        Client Phone / WhatsApp <span className="text-[#667085] font-normal">(Optional)</span>
-                      </label>
-                      <input
-                        type="tel"
-                        value={clientPhone}
-                        onChange={e => setClientPhone(e.target.value)}
-                        placeholder="e.g. +1 (555) 019-2834"
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Row 3: Internal Guidelines & Account Notes */}
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Internal Account Notes / Hiring Preferences <span className="text-[#667085] font-normal">(Optional)</span>
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={welcomeNote}
-                      onChange={e => setWelcomeNote(e.target.value)}
-                      placeholder="e.g. Focus on candidates with 5+ years experience and hybrid availability. Priority requisition domains: Full-Stack and Backend."
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20 resize-none"
-                    />
-                  </div>
-
-                  {/* Row 4: Assign to Organization Team Member */}
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Assign Requisition Owner <span className="text-[#667085] font-normal">(Optional - Pre-assign incoming JDs)</span>
-                    </label>
-                    <select
-                      value={defaultAssignMember}
-                      onChange={e => setDefaultAssignMember(e.target.value)}
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                    >
-                      <option value="">-- Assign Later from Client Card --</option>
-                      {teamMembers.map(m => (
-                        <option key={m.id} value={m.name}>
-                          {m.name} • {m.role} {m.team ? `(${m.team})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="mt-6 flex items-center justify-end gap-3 border-t border-[#EAECF0] pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setShareModalOpen(false)}
-                      className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-[#182230] hover:bg-slate-200 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleGenerateShareLink}
-                      disabled={!clientCompanyName.trim()}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#3563E9] px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                      </svg>
-                      Add Client
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-        )}
-
-        {/* Assign JD to Organization Member Modal */}
-        {assignModalOpen && activeAssignLink && (
-          <div
-            className="fixed inset-0 z-[300] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4"
-            onMouseDown={e => {
-              if (e.target === e.currentTarget) setAssignModalOpen(false);
-            }}
-          >
-            <div className="my-auto w-full max-w-xl rounded-2xl bg-white p-6 sm:p-7 shadow-2xl border border-[#EAECF0]">
-              {/* Modal Header */}
-              <div className="flex items-start justify-between border-b border-[#EAECF0] pb-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EFF4FF] text-[#3563E9] shadow-xs">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h2 className="text-xl font-bold text-[#101828]">Assign Client JDs to Team Member</h2>
-                    <p className="text-xs text-[#667085]">
-                      Assign Job Descriptions from <span className="font-bold text-[#101828]">{activeAssignLink.clientName}</span> to a recruiter or delivery lead in your organization.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAssignModalOpen(false)}
-                  className="rounded-lg p-1.5 text-xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                >
-                  ×
-                </button>
-              </div>
-
-              {/* Modal Body */}
-              <div className="mt-5 space-y-4">
-                {/* Client & Requisition Context Box */}
-                <div className="rounded-xl border border-[#EAECF0] bg-slate-50/70 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#667085]">Client Account:</span>
-                    <span className="font-bold text-[#101828]">{activeAssignLink.clientName}</span>
-                  </div>
-                  {activeAssignLink.contactName && (
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#667085]">Hiring Contact:</span>
-                      <span className="font-semibold text-[#101828]">{activeAssignLink.contactName}</span>
-                    </div>
-                  )}
-                  {(() => {
-                    const clientJds = getClientUploadedJds(activeAssignLink.clientName);
-                    const currentAssigned = getAssignedMemberForClient(activeAssignLink);
-                    return (
-                      <>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#667085]">Current Status:</span>
-                          {currentAssigned ? (
-                            <span className="font-bold text-[#101828] inline-flex items-center gap-1.5">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                              Assigned to {currentAssigned.name}
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 text-[10px]">
-                              Currently Unassigned
-                            </span>
-                          )}
-                        </div>
-                        <div className="pt-2 border-t border-[#EAECF0]/80">
-                          <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085] mb-1">
-                            Uploaded Job Descriptions ({clientJds.length}):
-                          </div>
-                          {clientJds.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {clientJds.map(j => (
-                                <span
-                                  key={j.id}
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold bg-white border border-[#EAECF0] px-2.5 py-1 rounded-lg text-[#101828]"
-                                >
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#3563E9]" />
-                                  {j.title}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="text-[11px] text-[#667085] italic">
-                              No JDs uploaded yet. Upload a JD PDF for this client to assign requisitions.
-                            </p>
-                          )}
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-
-                {/* Team Member Selection */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-[#101828]">
-                      Assign To Organization Member <span className="text-[#3563E9]">*</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomMember(!isCustomMember)}
-                      className="text-[11px] font-bold text-[#3563E9] hover:underline cursor-pointer"
-                    >
-                      {isCustomMember ? '← Choose from Organization List' : '+ Enter Custom Member Name'}
-                    </button>
-                  </div>
-
-                  {!isCustomMember ? (
-                    <div className="space-y-2">
-                      <select
-                        value={selectedAssignMember}
-                        onChange={e => {
-                          const val = e.target.value;
-                          setSelectedAssignMember(val);
-                          const found = teamMembers.find(m => m.name === val);
-                          if (found) setSelectedAssignRole(found.role);
-                        }}
-                        className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                      >
-                        <option value="" disabled>-- Select Organization Member --</option>
-                        {teamMembers.length > 0 ? (
-                          teamMembers.map(member => (
-                            <option key={member.id} value={member.name}>
-                              {member.name} — {member.role} {member.team ? `(${member.team})` : ''}
-                            </option>
-                          ))
-                        ) : (
-                          <option value="" disabled>No team members found in organization</option>
-                        )}
-                      </select>
-
-                      {/* Member Details Preview */}
-                      {selectedAssignMember && (() => {
-                        const member = teamMembers.find(m => m.name === selectedAssignMember);
-                        return member ? (
-                          <div className="flex items-center gap-3 p-3 rounded-xl bg-[#EFF4FF]/60 border border-[#D1E0FF] text-xs">
-                            <div className="w-9 h-9 rounded-full bg-[#3563E9] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
-                              {member.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="font-bold text-[#101828] truncate">{member.name}</div>
-                              <div className="text-[11px] text-[#667085] truncate">
-                                {member.role} {member.team ? `• ${member.team}` : ''} {member.email ? `• ${member.email}` : ''}
-                              </div>
-                            </div>
-                            <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white text-[#3563E9] border border-[#D1E0FF]">
-                              Designated Owner
-                            </span>
-                          </div>
-                        ) : null;
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl border border-[#D1E0FF] bg-[#EFF4FF]/40">
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#101828] mb-1">
-                          Member Full Name <span className="text-[#3563E9]">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={customMemberName}
-                          onChange={e => setCustomMemberName(e.target.value)}
-                          placeholder="e.g. Ashutosh, John, etc."
-                          className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#101828] mb-1">
-                          Role / Title in Organization
-                        </label>
-                        <input
-                          type="text"
-                          value={customMemberRole}
-                          onChange={e => setCustomMemberRole(e.target.value)}
-                          placeholder="e.g. Technical Recruiter"
-                          className="w-full rounded-xl border border-[#EAECF0] bg-white px-3 py-2 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9]"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Scope Selection */}
-                {(() => {
-                  const clientJds = getClientUploadedJds(activeAssignLink.clientName);
-                  if (clientJds.length > 1) {
-                    return (
-                      <div>
-                        <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                          Requisition Assignment Scope
-                        </label>
-                        <div className="grid grid-cols-1 gap-2">
-                          <label className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${selectedJobScope === 'ALL'
-                            ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
-                            : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
-                            }`}>
-                            <input
-                              type="radio"
-                              name="jobScope"
-                              checked={selectedJobScope === 'ALL'}
-                              onChange={() => setSelectedJobScope('ALL')}
-                              className="text-[#3563E9]"
-                            />
-                            <span>All Requisitions from {activeAssignLink.clientName} ({clientJds.length} total)</span>
-                          </label>
-
-                          {clientJds.map(job => (
-                            <label
-                              key={job.id}
-                              className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${selectedJobScope === job.id
-                                ? 'bg-[#EFF4FF] border-[#3563E9] text-[#101828]'
-                                : 'bg-white border-[#EAECF0] text-[#667085] hover:bg-slate-50'
-                                }`}
-                            >
-                              <input
-                                type="radio"
-                                name="jobScope"
-                                checked={selectedJobScope === job.id}
-                                onChange={() => setSelectedJobScope(job.id)}
-                                className="text-[#3563E9]"
-                              />
-                              <span className="truncate">Only "{job.title}"</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  }
-                  return null;
-                })()}
-
-                {/* Sourcing Instructions Note */}
-                <div>
-                  <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                    Internal Sourcing Guidelines &amp; Notes <span className="text-[#667085] font-normal">(Optional)</span>
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={assignmentNote}
-                    onChange={e => setAssignmentNote(e.target.value)}
-                    placeholder="e.g. Focus on candidates with 5+ years experience and hybrid availability. Shortlist target: 5 verified profiles."
-                    className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20 resize-none"
-                  />
-                </div>
-
-                {/* Permissions & Responsibilities info */}
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-900 flex items-start gap-2">
-                  <svg className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  <span>
-                    The assigned member will be registered as the requisition owner in HireIQ, manage candidate evaluations, and be visible in audit logs.
-                  </span>
-                </div>
-              </div>
-
-              {/* Modal Footer */}
-              <div className="mt-6 flex items-center justify-end gap-3 border-t border-[#EAECF0] pt-4">
-                <button
-                  type="button"
-                  onClick={() => setAssignModalOpen(false)}
-                  className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-[#182230] hover:bg-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmAssignment}
-                  disabled={isCustomMember ? !customMemberName.trim() : !selectedAssignMember.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#3563E9] px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  </svg>
-                  Confirm Assignment
-                </button>
-              </div>
-            </div>
+            )}
           </div>
-        )}
+        ) : (
+          <>
+            {/* Client Cards Selector */}
+            <div className="mb-7">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-600">
+                  1. Select Client Account ({clients.length})
+                </h2>
+              </div>
 
-        {/* Modal: View Uploaded JDs for Client */}
-        {viewJdModalOpen && activeViewJdLink && (() => {
-          const clientJds = getClientUploadedJds(activeViewJdLink.clientName);
-          const safeIndex = selectedJdDetailIndex >= clientJds.length ? 0 : selectedJdDetailIndex;
-          const currentJd = clientJds[safeIndex] || clientJds[0];
-          const clientAssigned = getAssignedMemberForClient(activeViewJdLink);
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {clients.map((client) => {
+                  const isSelected = client.id === activeClient?.id;
+                  const jdsCount = (client.jds || []).length;
+                  const st = client.summaryStats || EMPTY_STATS;
 
-          return (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs overflow-y-auto">
-              <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150">
-                {/* Modal Header */}
-                <div className="flex items-center justify-between border-b border-[#EAECF0] px-6 py-4 bg-slate-50/70">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-[#EFF4FF] text-[#3563E9] flex items-center justify-center border border-[#D1E0FF] shadow-xs">
-                      <svg className="w-5 h-5 text-[#3563E9]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <h3 className="text-base font-bold text-[#101828]">Uploaded Job Descriptions</h3>
-                      <p className="text-xs text-[#667085]">
-                        Client: <span className="font-semibold text-[#101828]">{activeViewJdLink.clientName}</span>
-                        {activeViewJdLink.contactName && <span> • Contact: <span className="font-semibold text-[#101828]">{activeViewJdLink.contactName}</span></span>}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setViewJdModalOpen(false)}
-                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center text-sm font-bold cursor-pointer transition-colors"
-                  >
-                    ✕
-                  </button>
-                </div>
+                  return (
+                    <div
+                      key={client.id}
+                      onClick={() => setSelectedClientId(client.id)}
+                      className={`rounded-2xl p-5 transition-all cursor-pointer border flex flex-col justify-between ${
+                        isSelected
+                          ? 'bg-white border-[#3563E9] ring-2 ring-[#3563E9]/15 shadow-md'
+                          : 'bg-white border-[#EAECF0] hover:border-slate-300 shadow-2xs'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-3 mb-3.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-white text-base shrink-0 ${getClientAvatarGradient(
+                                client.clientName
+                              )}`}
+                            >
+                              {(client.clientName || 'C').charAt(0).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className="text-base font-extrabold text-[#101828] truncate">
+                                {client.clientName}
+                              </h3>
+                              <p className="text-xs text-[#667085] truncate">
+                                {client.contactName ? `Contact: ${client.contactName}` : 'Client Account'}
+                              </p>
+                            </div>
+                          </div>
 
-                {/* Modal Content */}
-                <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-                  {clientJds.length === 0 ? (
-                    <div className="text-center py-10 px-4">
-                      <div className="w-14 h-14 rounded-2xl bg-[#EFF4FF] text-[#3563E9] flex items-center justify-center mx-auto mb-3 shadow-xs">
-                        <svg className="w-7 h-7 text-[#3563E9]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                        </svg>
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {isSelected && (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#EFF4FF] text-[#3563E9] border border-[#D1E0FF] whitespace-nowrap">
+                                Selected
+                              </span>
+                            )}
+                            {isAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditClientModal(client)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                  title="Edit client"
+                                >
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                                  </svg>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteClientTarget(client)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  title="Delete client"
+                                >
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                  </svg>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Metrics Summary inside Card */}
+                        <div className="grid grid-cols-4 gap-2 mb-4 text-center">
+                          <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                            <div className="text-sm font-black text-slate-900">{jdsCount}</div>
+                            <div className="text-[10px] font-semibold text-slate-500">JDs</div>
+                          </div>
+                          <div className="bg-amber-50/70 rounded-xl p-2 border border-amber-100">
+                            <div className="text-sm font-black text-amber-700">{st.pendingReview}</div>
+                            <div className="text-[10px] font-semibold text-amber-700">Pending</div>
+                          </div>
+                          <div className="bg-blue-50/70 rounded-xl p-2 border border-blue-100">
+                            <div className="text-sm font-black text-blue-700">{st.sentForInterview}</div>
+                            <div className="text-[10px] font-semibold text-blue-700">Interview</div>
+                          </div>
+                          <div className="bg-emerald-50/70 rounded-xl p-2 border border-emerald-100">
+                            <div className="text-sm font-black text-emerald-700">{st.selected}</div>
+                            <div className="text-[10px] font-semibold text-emerald-700">Selected</div>
+                          </div>
+                        </div>
                       </div>
-                      <h4 className="text-sm font-bold text-[#101828] mb-1">No JDs Uploaded Yet</h4>
-                      <p className="text-xs text-[#667085] max-w-sm mx-auto mb-5">
-                        No Job Description documents have been uploaded for {activeViewJdLink.clientName} yet. Upload a JD PDF to get started.
-                      </p>
-                      <div className="flex items-center justify-center gap-3">
+
+                      <div
+                        className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
-                          onClick={() => {
-                            setViewJdModalOpen(false);
-                            handleOpenQuickJdModal(activeViewJdLink);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-xs cursor-pointer"
+                          onClick={() => setSelectedClientId(client.id)}
+                          className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                          </svg>
-                          <span>Upload JD for this Client</span>
+                          {isSelected ? 'Viewing Workspace ↓' : 'Open JDs & CVs →'}
                         </button>
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openUploadJdModal(client)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <span>+ Upload JD</span>
+                          </button>
+                        )}
                       </div>
                     </div>
-                  ) : (
-                    <>
-                      {/* Multiple Positions Tab Selector */}
-                      {clientJds.length > 1 && (
-                        <div>
-                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">
-                            Select Requisition ({clientJds.length} Positions Available)
-                          </div>
-                          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                            {clientJds.map((jd, idx) => (
-                              <button
-                                key={jd.id || idx}
-                                type="button"
-                                onClick={() => setSelectedJdDetailIndex(idx)}
-                                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${selectedJdDetailIndex === idx
-                                  ? 'bg-[#3563E9] text-white shadow-sm'
-                                  : 'bg-slate-100 text-[#475467] hover:bg-slate-200 hover:text-[#101828]'
-                                  }`}
-                              >
-                                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" />
-                                <span className="truncate max-w-[180px]">{jd.title}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                  );
+                })}
+              </div>
+            </div>
 
-                      {/* Primary Position Card - Clean & Minimal */}
-                      {currentJd && (() => {
-                        const cleanTitle = String(currentJd.title || '')
-                          .replace(/\.(docx?|pdf|txt|rtf)(\s*\(\d+\))?$/gi, '')
-                          .replace(/\s*\(\d+\)$/, '')
-                          .replace(/[-_]/g, ' ')
-                          .trim() || 'Job Requisition';
+            {/* ── ACTIVE CLIENT WORKSPACE: JDs + CV SUBMISSIONS + ADMIN DECISIONS ── */}
+            {activeClient && (
+              <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-xs overflow-hidden">
+                {/* Workspace Header */}
+                <div className="px-6 py-5 border-b border-[#EAECF0] bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2.5">
+                      <h2 className="text-lg font-extrabold text-[#101828]">
+                        {activeClient.clientName} — Job Descriptions &amp; Candidate Pipeline
+                      </h2>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-700 whitespace-nowrap">
+                        {(activeClient.jds || []).length} {(activeClient.jds || []).length === 1 ? 'JD' : 'JDs'}
+                      </span>
+                    </div>
+                    {activeClient.welcomeNote && (
+                      <p className="text-xs text-slate-600 mt-1">{activeClient.welcomeNote}</p>
+                    )}
+                  </div>
 
-                        const docName = (currentJd as any).fileName || (
-                          currentJd.description && currentJd.description.includes('PDF:')
-                            ? currentJd.description.replace(/^.*PDF:\s*/i, '').trim()
-                            : `${cleanTitle}.pdf`
-                        );
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => openUploadJdModal(activeClient)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>+ Upload New JD</span>
+                    </button>
+                  )}
+                </div>
 
-                        const assignedRecruiterName = currentJd.assignedRecruiter || clientAssigned?.name;
-                        const assignedRole = clientAssigned?.role || 'Technical Recruiter';
-
-                        return (
-                          <div className="space-y-4">
-                            {/* Role Header & Metadata */}
-                            <div className="bg-[#F8F9FC] border border-[#EAECF0] rounded-2xl p-4 space-y-3">
-                              <div className="flex items-start justify-between gap-3">
-                                <div>
-                                  <div className="flex items-center gap-2 mb-1">
-                                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#3563E9] bg-[#EFF4FF] px-2 py-0.5 rounded border border-[#D1E0FF]">
-                                      Position #{safeIndex + 1}
-                                    </span>
-                                    <span className="text-[11px] font-semibold text-slate-500">
-                                      {currentJd.createdAt || 'Active'}
-                                    </span>
-                                  </div>
-                                  <h4 className="text-base font-extrabold text-[#101828]">
-                                    {cleanTitle}
-                                  </h4>
-                                </div>
-                                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 flex items-center gap-1.5">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                  <span>{currentJd.status || 'Active Screening'}</span>
-                                </span>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 pt-2 border-t border-slate-200/60">
-                                <span className="px-2.5 py-1 rounded-lg bg-white border border-[#EAECF0] text-slate-700">
-                                  {currentJd.mode || 'Hybrid'}
-                                </span>
-                                <span className="px-2.5 py-1 rounded-lg bg-white border border-[#EAECF0] text-slate-700">
-                                  {currentJd.location || 'Remote / Hybrid'}
-                                </span>
-                                <span className="px-2.5 py-1 rounded-lg bg-white border border-[#EAECF0] text-emerald-700 font-bold">
-                                  {currentJd.salary || 'Competitive Market Rate'}
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Recruiter Assignment Row */}
-                            <div className="rounded-2xl border border-[#EAECF0] p-3.5 bg-white flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2.5">
-                                {assignedRecruiterName ? (
-                                  <>
-                                    <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs flex items-center justify-center border border-emerald-200 shrink-0">
-                                      {assignedRecruiterName.charAt(0)}
-                                    </div>
-                                    <div>
-                                      <div className="text-xs font-bold text-[#101828] flex items-center gap-1.5">
-                                        <span>{assignedRecruiterName}</span>
-                                        <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded font-semibold border border-emerald-200">Lead</span>
-                                      </div>
-                                      <div className="text-[11px] text-slate-500">{assignedRole}</div>
-                                    </div>
-                                  </>
-                                ) : (
-                                  <>
-                                    <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-800 font-bold text-xs flex items-center justify-center border border-amber-200 shrink-0">
-                                      !
-                                    </div>
-                                    <div>
-                                      <div className="text-xs font-bold text-amber-900">Unassigned Requisition</div>
-                                      <div className="text-[11px] text-amber-700">Assign a recruiter to manage candidates</div>
-                                    </div>
-                                  </>
-                                )}
-                              </div>
+                {/* Step 2: Select JD */}
+                {!activeClient.jds || activeClient.jds.length === 0 ? (
+                  <div className="p-10 text-center">
+                    <h3 className="text-base font-bold text-[#101828] mb-1">
+                      No Job Descriptions Uploaded for {activeClient.clientName}
+                    </h3>
+                    <p className="text-xs text-[#667085] mb-4 max-w-md mx-auto">
+                      {isAdmin
+                        ? 'Upload a JD PDF or DOCX for this client so recruiters can start submitting matching CVs.'
+                        : 'Waiting for Admin to upload the Job Description for this client.'}
+                    </p>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => openUploadJdModal(activeClient)}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer"
+                      >
+                        + Upload First JD
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-6 space-y-6">
+                    {/* JD Tabs */}
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+                        2. Select Client Job Description
+                      </div>
+                      <div className="flex flex-wrap gap-2.5">
+                        {activeClient.jds.map((jd) => {
+                          const isJdSelected = activeJd?.id === jd.id;
+                          const count = jd.submissionStats?.total ?? 0;
+                          return (
+                            <div
+                              key={jd.id}
+                              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 transition-all ${
+                                isJdSelected
+                                  ? 'bg-[#3563E9] border-[#3563E9] text-white shadow-sm'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setViewJdModalOpen(false);
-                                  handleOpenAssignModal(activeViewJdLink);
+                                  setSelectedJdId(jd.id);
+                                  setStatusFilter('ALL');
+                                  setShowFullJdText(false);
                                 }}
-                                className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-800 shrink-0"
+                                className="flex items-center gap-2 text-xs font-bold cursor-pointer text-left"
                               >
-                                {assignedRecruiterName ? 'Reassign' : '+ Assign Recruiter'}
+                                <span className="truncate max-w-[240px]">{jd.title}</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap ${
+                                    isJdSelected
+                                      ? 'bg-white/20 text-white'
+                                      : 'bg-white text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  {count} CV{count === 1 ? '' : 's'}
+                                </span>
                               </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteJdTarget({ client: activeClient, jd })}
+                                  className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                                    isJdSelected ? 'text-white/80 hover:text-white' : 'text-slate-400 hover:text-rose-600'
+                                  }`}
+                                  title={`Delete JD ${jd.title}`}
+                                >
+                                  ×
+                                </button>
+                              )}
                             </div>
+                          );
+                        })}
+                      </div>
+                    </div>
 
-                            {/* Attached Document Card */}
-                            <div className="rounded-2xl border border-[#EAECF0] p-3.5 bg-white flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div className="w-8 h-8 rounded-xl bg-blue-50 text-[#3563E9] flex items-center justify-center border border-blue-200 shrink-0">
-                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                  </svg>
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold text-[#101828] truncate">{docName}</div>
-                                  <div className="text-[11px] text-slate-400">Job Description PDF</div>
-                                </div>
-                              </div>
-                              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 shrink-0">
-                                Active in ATS
+                    {/* Active JD Details + Recruiter Upload Zone */}
+                    {activeJd && (
+                      <>
+                        <div className="rounded-2xl border border-[#EAECF0] bg-[#F8F9FC] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-lg font-extrabold text-[#101828]">{activeJd.title}</h3>
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                Open for Matching CVs
                               </span>
                             </div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
+                              <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200">
+                                {activeJd.location || 'Remote / Hybrid'}
+                              </span>
+                              <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200">
+                                {activeJd.mode || activeJd.workMode || 'Hybrid'}
+                              </span>
+                              <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-emerald-700 font-semibold">
+                                {activeJd.salary || 'Competitive Market Rate'}
+                              </span>
+                              {activeJd.description && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowFullJdText((v) => !v)}
+                                  className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer ml-1"
+                                >
+                                  {showFullJdText ? 'Hide JD Text ▲' : 'Read JD Details ▼'}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        );
-                      })()}
-                    </>
-                  )}
-                </div>
 
-                {/* Modal Footer - Clean & Minimal */}
-                <div className="border-t border-[#EAECF0] px-6 py-3.5 flex items-center justify-end bg-slate-50/70">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setViewJdModalOpen(false)}
-                      className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
-                    >
-                      Close
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewJdModalOpen(false);
-                        handleOpenQuickJdModal(activeViewJdLink);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-xs font-bold text-white shadow-xs cursor-pointer transition-colors inline-flex items-center gap-1.5"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                      </svg>
-                      <span>Upload JD</span>
-                    </button>
+                          {/* Recruiter CV Upload CTA */}
+                          <div className="shrink-0">
+                            <input
+                              ref={cvInputRef}
+                              type="file"
+                              multiple
+                              accept=".pdf,.docx,.doc,.txt"
+                              className="hidden"
+                              onChange={(e) => handleCvUploadFiles(e.target.files)}
+                            />
+                            <button
+                              type="button"
+                              disabled={isUploadingCvs}
+                              onClick={() => cvInputRef.current?.click()}
+                              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isUploadingCvs ? (
+                                <>
+                                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  <span>{uploadProgressMsg || 'Uploading CVs...'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                                  </svg>
+                                  <span>Upload Matching CV(s)</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {showFullJdText && activeJd.description && (
+                          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-700 whitespace-pre-wrap max-h-60 overflow-y-auto leading-relaxed">
+                            {activeJd.description}
+                          </div>
+                        )}
+
+                        {/* Filter Tabs & Search */}
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                { key: 'ALL', label: `All (${jdStats.total})` },
+                                { key: 'PENDING_REVIEW', label: `Pending Review (${jdStats.pendingReview})` },
+                                { key: 'SENT_FOR_INTERVIEW', label: `Sent for Interview (${jdStats.sentForInterview})` },
+                                { key: 'SELECTED', label: `Selected (${jdStats.selected})` },
+                                { key: 'NOT_SENT', label: `Not Sent (${jdStats.notSent})` },
+                                { key: 'REJECTED', label: `Rejected (${jdStats.rejected})` },
+                              ] as const
+                            ).map((tab) => (
+                              <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() => setStatusFilter(tab.key)}
+                                className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                  statusFilter === tab.key
+                                    ? 'bg-[#101828] text-white border-[#101828]'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search candidate, skill, or recruiter..."
+                            className="w-full md:w-64 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium outline-none focus:border-[#3563E9]"
+                          />
+                        </div>
+
+                        {/* Submitted CVs Table */}
+                        {isLoadingCandidates ? (
+                          <div className="py-10 text-center text-xs text-slate-500">
+                            Loading submitted CVs...
+                          </div>
+                        ) : filteredCandidates.length === 0 ? (
+                          <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-10 text-center">
+                            <p className="text-sm font-bold text-slate-800 mb-1">
+                              {candidates.length === 0
+                                ? `No CVs uploaded yet for "${activeJd.title}"`
+                                : 'No candidates match the active filter'}
+                            </p>
+                            <p className="text-xs text-slate-500 mb-4">
+                              Recruiters can click &ldquo;Upload Matching CV(s)&rdquo; above to submit candidate resumes for Admin review.
+                            </p>
+                            {candidates.length === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => cvInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                              >
+                                + Upload Matching CV(s)
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left border-collapse">
+                                <thead>
+                                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                    <th className="pl-5 pr-3 py-3.5 whitespace-nowrap">Candidate</th>
+                                    <th className="px-3 py-3.5 whitespace-nowrap">Submitted By</th>
+                                    <th className="px-3 py-3.5 whitespace-nowrap">Experience &amp; Role</th>
+                                    <th className="px-3 py-3.5 text-center whitespace-nowrap">ATS Match</th>
+                                    <th className="px-3 py-3.5 text-center whitespace-nowrap">Stage Status</th>
+                                    <th className="pl-3 pr-5 py-3.5 text-right whitespace-nowrap">
+                                      {isAdmin ? 'Admin Decision' : 'Outcome / Details'}
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 text-xs">
+                                  {filteredCandidates.map((cand) => {
+                                    const meta = WORKFLOW_STATUS_META[cand.workflowStatus] || WORKFLOW_STATUS_META.PENDING_REVIEW;
+                                    const isOwnUpload =
+                                      (currentUserId && cand.uploadedBy?.id === currentUserId) ||
+                                      (currentEmail && cand.uploadedBy?.email?.toLowerCase() === currentEmail);
+                                    const isHigh = cand.atsScore >= 75;
+                                    const isLow = cand.atsScore < 50;
+
+                                    return (
+                                      <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">
+                                        {/* Candidate */}
+                                        <td className="pl-5 pr-3 py-4">
+                                          <div className="flex items-center gap-3">
+                                            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                                              {(cand.name || 'C').charAt(0).toUpperCase()}
+                                            </div>
+                                            <div className="min-w-0">
+                                              <button
+                                                type="button"
+                                                onClick={() => setProfileModalCandidate(cand)}
+                                                className="font-extrabold text-slate-900 hover:text-[#3563E9] text-sm cursor-pointer text-left truncate block max-w-[200px]"
+                                              >
+                                                {cand.name}
+                                              </button>
+                                              <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                                                {cand.location || cand.email || cand.fileName}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </td>
+
+                                        {/* Submitted By Recruiter */}
+                                        <td className="px-3 py-4 whitespace-nowrap">
+                                          <div className="flex items-center gap-1.5">
+                                            <span className="font-bold text-slate-800">
+                                              {cand.uploadedBy?.name || 'Recruiter'}
+                                            </span>
+                                            {isOwnUpload && (
+                                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                                You
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="text-[11px] text-slate-400">
+                                            {new Date(cand.uploadedAt).toLocaleDateString(undefined, {
+                                              month: 'short',
+                                              day: 'numeric',
+                                            })}
+                                          </div>
+                                        </td>
+
+                                        {/* Experience & Role */}
+                                        <td className="px-3 py-4">
+                                          <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-mono font-bold text-slate-800 whitespace-nowrap mb-1">
+                                            {cand.totalExperience || '0 yrs'}
+                                          </span>
+                                          <div className="font-semibold text-slate-700 truncate max-w-[190px]">
+                                            {cand.currentTitle || 'Candidate'}
+                                          </div>
+                                        </td>
+
+                                        {/* ATS Score */}
+                                        <td className="px-3 py-4 text-center whitespace-nowrap">
+                                          <span
+                                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border whitespace-nowrap shrink-0 ${
+                                              isHigh
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                                : isLow
+                                                ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                                isHigh ? 'bg-emerald-500' : isLow ? 'bg-rose-500' : 'bg-amber-500'
+                                              }`}
+                                            />
+                                            <span>{cand.atsScore}% Match</span>
+                                          </span>
+                                        </td>
+
+                                        {/* Workflow Status Pill */}
+                                        <td className="px-3 py-4 text-center whitespace-nowrap">
+                                          <div className="inline-flex flex-col items-center gap-0.5">
+                                            <span
+                                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 ${meta.bg}`}
+                                            >
+                                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dot}`} />
+                                              <span>{meta.label}</span>
+                                            </span>
+                                            {cand.workflowStatus === 'SENT_FOR_INTERVIEW' && cand.interviewRound && (
+                                              <span className="text-[10px] text-blue-700 font-semibold">
+                                                {cand.interviewRound}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </td>
+
+                                        {/* Admin Decision Actions / Recruiter View */}
+                                        <td className="pl-3 pr-5 py-4 text-right whitespace-nowrap">
+                                          <div className="inline-flex items-center justify-end gap-1.5">
+                                            {isAdmin && cand.workflowStatus === 'PENDING_REVIEW' && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openDecisionModal(cand, 'SENT_FOR_INTERVIEW')}
+                                                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                                >
+                                                  Send for Interview
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openDecisionModal(cand, 'NOT_SENT')}
+                                                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                                                >
+                                                  Do Not Send
+                                                </button>
+                                              </>
+                                            )}
+
+                                            {isAdmin && cand.workflowStatus === 'SENT_FOR_INTERVIEW' && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openDecisionModal(cand, 'SELECTED')}
+                                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                                >
+                                                  Mark Selected
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openDecisionModal(cand, 'REJECTED')}
+                                                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                                >
+                                                  Mark Rejected
+                                                </button>
+                                              </>
+                                            )}
+
+                                            {isAdmin &&
+                                              (cand.workflowStatus === 'SELECTED' ||
+                                                cand.workflowStatus === 'REJECTED' ||
+                                                cand.workflowStatus === 'NOT_SENT') && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openDecisionModal(cand, 'SENT_FOR_INTERVIEW')}
+                                                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                                                >
+                                                  Update Stage
+                                                </button>
+                                              )}
+
+                                            <button
+                                              type="button"
+                                              onClick={() => setProfileModalCandidate(cand)}
+                                              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                            >
+                                              View CV
+                                            </button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
-                </div>
+                )}
               </div>
-            </div>
-          );
-        })()}
+            )}
+          </>
+        )}
 
-        {/* Upload JD PDF Modal */}
-        {quickJdModalOpen && quickJdClient && (
+        {/* ── MODAL: ADD / EDIT CLIENT (ADMIN ONLY) ── */}
+        {clientModalOpen && isAdmin && (
           <div
-            className="fixed inset-0 z-[300] flex items-center justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
-            onMouseDown={e => {
-              if (e.target === e.currentTarget && !isSubmittingQuickJd) setQuickJdModalOpen(false);
+            className="fixed inset-0 z-[300] flex items-center justify-center bg-slate-950/60 p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !isSavingClient) setClientModalOpen(false);
             }}
           >
-            <div className="my-auto w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0]">
-              <div className="flex items-start justify-between pb-4 border-b border-[#EAECF0]">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold text-[#101828]">Upload JD PDF</h2>
-                    <p className="text-xs text-[#667085]">Client: <span className="font-bold text-slate-800">{quickJdClient.clientName}</span></p>
-                  </div>
+            <form
+              onSubmit={handleSaveClient}
+              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-lg font-extrabold text-[#101828]">
+                    {editingClient ? 'Edit Client Account' : 'Create New Client'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Admin setup: create the client, then upload JDs for recruiters to source against.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  disabled={isSubmittingQuickJd}
-                  onClick={() => setQuickJdModalOpen(false)}
-                  className="rounded-lg p-1.5 text-xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                  onClick={() => setClientModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 text-xl px-2 cursor-pointer"
                 >
                   ×
                 </button>
               </div>
 
-              <form onSubmit={handleSubmitQuickJd} className="mt-5 space-y-4">
-                {/* PDF Drop Zone */}
-                <label
-                  className={`flex flex-col items-center justify-center w-full h-40 rounded-xl border-2 border-dashed cursor-pointer transition-colors ${quickJdTitle ? 'border-emerald-400 bg-emerald-50' : 'border-[#D0D5DD] bg-[#F9FAFB] hover:bg-[#F2F4F7]'}`}
-                >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Client Company Name <span className="text-rose-500">*</span>
+                  </label>
                   <input
-                    type="file"
-                    accept=".pdf"
-                    className="hidden"
-                    onChange={e => {
-                      const file = e.target.files?.[0] || null;
-                      setQuickJdFile(file);
-                      setQuickJdTitle(file ? file.name.replace(/\.pdf$/i, '') : '');
-                    }}
+                    type="text"
+                    required
+                    value={formClientName}
+                    onChange={(e) => setFormClientName(e.target.value)}
+                    placeholder="e.g. AirVincible"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold outline-none focus:border-[#3563E9]"
                   />
-                  {quickJdTitle ? (
-                    <>
-                      <svg className="w-8 h-8 text-emerald-500 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                      </svg>
-                      <span className="text-xs font-bold text-emerald-700 text-center px-4 truncate max-w-full">{quickJdTitle}.pdf</span>
-                      <span className="text-[11px] text-emerald-500 mt-1">Click to change file</span>
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-8 h-8 text-slate-400 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                      </svg>
-                      <span className="text-xs font-semibold text-slate-600">Click to upload JD PDF</span>
-                      <span className="text-[11px] text-slate-400 mt-1">PDF files only</span>
-                    </>
-                  )}
-                </label>
-
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={isSubmittingQuickJd}
-                    onClick={() => setQuickJdModalOpen(false)}
-                    className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-[#182230] hover:bg-slate-200 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isSubmittingQuickJd || !quickJdTitle.trim()}
-                    className="rounded-xl bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {isSubmittingQuickJd ? (
-                      <>
-                        <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                        </svg>
-                        <span>Uploading...</span>
-                      </>
-                    ) : (
-                      <>
-                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                        </svg>
-                        <span>Upload JD</span>
-                      </>
-                    )}
-                  </button>
                 </div>
-              </form>
-            </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Hiring Contact Name
+                  </label>
+                  <input
+                    type="text"
+                    value={formContactName}
+                    onChange={(e) => setFormContactName(e.target.value)}
+                    placeholder="e.g. Hiring Manager"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">Client Email</label>
+                  <input
+                    type="email"
+                    value={formClientEmail}
+                    onChange={(e) => setFormClientEmail(e.target.value)}
+                    placeholder="contact@client.com"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">Phone</label>
+                  <input
+                    type="tel"
+                    value={formClientPhone}
+                    onChange={(e) => setFormClientPhone(e.target.value)}
+                    placeholder="+91 ..."
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Recruiter Sourcing Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={formWelcomeNote}
+                  onChange={(e) => setFormWelcomeNote(e.target.value)}
+                  placeholder="Key hiring priorities or notes visible to recruiters..."
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9] resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setClientModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingClient || !formClientName.trim()}
+                  className="px-5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingClient ? 'Saving...' : editingClient ? 'Save Client' : 'Create Client'}
+                </button>
+              </div>
+            </form>
           </div>
         )}
 
-        {/* Edit Client Portal Modal */}
-        {editModalOpen && editingLink && (
+        {/* ── MODAL: UPLOAD JD FOR CLIENT (ADMIN ONLY) ── */}
+        {jdModalOpen && jdTargetClient && isAdmin && (
           <div
-            className="fixed inset-0 z-[300] flex items-center justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
-            onMouseDown={e => {
-              if (e.target === e.currentTarget && !isSavingEdit) setEditModalOpen(false);
+            className="fixed inset-0 z-[300] flex items-center justify-center bg-slate-950/60 p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !isSavingJd) setJdModalOpen(false);
             }}
           >
-            <div className="my-auto w-full max-w-xl rounded-2xl bg-white p-6 sm:p-7 shadow-2xl border border-[#EAECF0]">
-              <div className="flex items-start justify-between border-b border-[#EAECF0] pb-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-[#3563E9] shadow-xs border border-blue-100">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                    </svg>
+            <form
+              onSubmit={handleSaveJd}
+              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-lg font-extrabold text-[#101828]">Upload Client JD</h2>
+                  <p className="text-xs text-slate-500">
+                    Client: <strong className="text-slate-800">{jdTargetClient.clientName}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setJdModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 text-xl px-2 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+
+              <label className="flex flex-col items-center justify-center w-full h-32 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer transition-colors">
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.doc,.txt"
+                  className="hidden"
+                  onChange={(e) => handleJdFileSelected(e.target.files?.[0] || null)}
+                />
+                {isParsingJd ? (
+                  <span className="text-xs font-bold text-[#3563E9]">Extracting JD details...</span>
+                ) : jdFile ? (
+                  <span className="text-xs font-bold text-emerald-700 px-4 truncate max-w-full">
+                    {jdFile.name} (Click to replace)
+                  </span>
+                ) : (
+                  <span className="text-xs font-semibold text-slate-600">
+                    Click to select JD file (.pdf, .docx, .txt)
+                  </span>
+                )}
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Job Role Title <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={jdTitle}
+                    onChange={(e) => setJdTitle(e.target.value)}
+                    placeholder="e.g. Senior Sales Manager"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">Location</label>
+                  <input
+                    type="text"
+                    value={jdLocation}
+                    onChange={(e) => setJdLocation(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">Work Mode</label>
+                  <select
+                    value={jdMode}
+                    onChange={(e) => setJdMode(e.target.value as any)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold outline-none focus:border-[#3563E9]"
+                  >
+                    <option value="Hybrid">Hybrid</option>
+                    <option value="Remote">Remote</option>
+                    <option value="Onsite">Onsite</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">Salary / Budget</label>
+                  <input
+                    type="text"
+                    value={jdSalary}
+                    onChange={(e) => setJdSalary(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setJdModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingJd || isParsingJd || !jdTitle.trim()}
+                  className="px-5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingJd ? 'Publishing JD...' : 'Publish JD for Recruiters'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* ── MODAL: ADMIN INTERVIEW / SELECTION DECISION ── */}
+        {decisionModalOpen && decisionCandidate && isAdmin && (
+          <div
+            className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/60 p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !isSavingDecision) setDecisionModalOpen(false);
+            }}
+          >
+            <form
+              onSubmit={handleConfirmDecision}
+              className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-base font-extrabold text-[#101828]">
+                    Update Candidate Decision
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Candidate: <strong className="text-slate-800">{decisionCandidate.name}</strong> ({decisionCandidate.atsScore}% Match)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDecisionModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 text-xl px-2 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">Decision Stage</label>
+                <select
+                  value={decisionStatus}
+                  onChange={(e) => setDecisionStatus(e.target.value as WorkflowStatus)}
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-bold outline-none focus:border-[#3563E9]"
+                >
+                  <option value="SENT_FOR_INTERVIEW">Send for Interview</option>
+                  <option value="NOT_SENT">Do Not Send for Interview</option>
+                  <option value="SELECTED">Selected (Post-Interview)</option>
+                  <option value="REJECTED">Rejected (Post-Interview)</option>
+                  <option value="PENDING_REVIEW">Reset to Pending Review</option>
+                </select>
+              </div>
+
+              {decisionStatus === 'SENT_FOR_INTERVIEW' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Interview Round</label>
+                    <input
+                      type="text"
+                      value={decisionRound}
+                      onChange={(e) => setDecisionRound(e.target.value)}
+                      placeholder="e.g. Client Round 1"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#3563E9]"
+                    />
                   </div>
                   <div>
-                    <h2 className="text-xl font-bold text-[#101828]">Edit Client</h2>
-                    <p className="text-xs text-[#667085]">
-                      Update client details, contact information, or assigned recruiter
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Interview Date (Optional)</label>
+                    <input
+                      type="datetime-local"
+                      value={decisionDate}
+                      onChange={(e) => setDecisionDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Interviewer (Optional)</label>
+                    <input
+                      type="text"
+                      value={decisionInterviewer}
+                      onChange={(e) => setDecisionInterviewer(e.target.value)}
+                      placeholder="Hiring manager / panel name"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  {decisionStatus === 'REJECTED' || decisionStatus === 'NOT_SENT'
+                    ? 'Reason / Feedback for Recruiter'
+                    : 'Admin Feedback / Notes (Optional)'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={decisionNote}
+                  onChange={(e) => setDecisionNote(e.target.value)}
+                  placeholder="Add decision notes visible to the recruiting team..."
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9] resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDecisionModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDecision}
+                  className="px-5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingDecision ? 'Saving...' : 'Confirm Decision'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* ── MODAL: CANDIDATE CV & TIMELINE DETAILS ── */}
+        {profileModalCandidate && (
+          <div
+            className="fixed inset-0 z-[310] flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setProfileModalCandidate(null);
+            }}
+          >
+            <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl max-w-2xl w-full p-6 space-y-5 my-8 max-h-[85vh] overflow-y-auto">
+              <div className="flex items-start justify-between border-b border-slate-100 pb-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white font-black text-lg flex items-center justify-center">
+                    {profileModalCandidate.name.charAt(0).toUpperCase()}
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-extrabold text-slate-900">{profileModalCandidate.name}</h3>
+                    <p className="text-xs text-slate-500">
+                      {profileModalCandidate.currentTitle}
+                      {profileModalCandidate.currentCompany ? ` • ${profileModalCandidate.currentCompany}` : ''}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  disabled={isSavingEdit}
-                  onClick={() => setEditModalOpen(false)}
-                  className="rounded-lg p-1.5 text-xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                  onClick={() => setProfileModalCandidate(null)}
+                  className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold cursor-pointer"
                 >
                   ×
                 </button>
               </div>
 
-              <div className="mt-5 space-y-4">
-                {/* Row 1: Company Name & Contact Name */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Client Company Name <span className="text-[#3563E9]">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={editClientName}
-                      onChange={e => setEditClientName(e.target.value)}
-                      placeholder="e.g. Acme Corporation, Stripe, etc."
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Client Contact / Hiring Manager
-                    </label>
-                    <input
-                      type="text"
-                      value={editContactName}
-                      onChange={e => setEditContactName(e.target.value)}
-                      placeholder="e.g. John Doe (Talent Lead)"
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                    />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Experience</div>
+                  <div className="font-extrabold text-slate-900 mt-0.5">{profileModalCandidate.totalExperience}</div>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">ATS Score</div>
+                  <div className="font-extrabold text-emerald-700 mt-0.5">{profileModalCandidate.atsScore}% Match</div>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Submitted By</div>
+                  <div className="font-bold text-slate-800 mt-0.5 truncate">{profileModalCandidate.uploadedBy?.name}</div>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Current Stage</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {WORKFLOW_STATUS_META[profileModalCandidate.workflowStatus].label}
                   </div>
                 </div>
+              </div>
 
-                {/* Row 2: Email & Phone */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Client Email Address
-                    </label>
-                    <input
-                      type="email"
-                      value={editClientEmail}
-                      onChange={e => setEditClientEmail(e.target.value)}
-                      placeholder="e.g. hiring.lead@client.com"
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                    />
-                  </div>
+              <div className="text-xs text-slate-600 flex flex-wrap gap-4">
+                {profileModalCandidate.email && <span>Email: <strong>{profileModalCandidate.email}</strong></span>}
+                {profileModalCandidate.phone && <span>Phone: <strong>{profileModalCandidate.phone}</strong></span>}
+                {profileModalCandidate.location && <span>Location: <strong>{profileModalCandidate.location}</strong></span>}
+              </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                      Client Phone / WhatsApp
-                    </label>
-                    <input
-                      type="tel"
-                      value={editClientPhone}
-                      onChange={e => setEditClientPhone(e.target.value)}
-                      placeholder="e.g. +1 (555) 019-2834"
-                      className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                    />
-                  </div>
-                </div>
-
-                {/* Row 3: Instructions / Welcome Note */}
+              {profileModalCandidate.summary && (
                 <div>
-                  <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                    Instructions / Welcome Note for Client
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={editWelcomeNote}
-                    onChange={e => setEditWelcomeNote(e.target.value)}
-                    placeholder="e.g. Please upload your open role descriptions here."
-                    className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-medium text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20 resize-none"
-                  />
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Profile Summary
+                  </h4>
+                  <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                    {profileModalCandidate.summary}
+                  </p>
                 </div>
+              )}
 
-                {/* Row 4: Assigned Recruiter */}
+              {profileModalCandidate.skills?.length > 0 && (
                 <div>
-                  <label className="block text-xs font-bold text-[#101828] mb-1.5">
-                    Assigned Requisition Owner / Recruiter
-                  </label>
-                  <select
-                    value={editAssignedMember}
-                    onChange={e => setEditAssignedMember(e.target.value)}
-                    className="w-full rounded-xl border border-[#EAECF0] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#182230] outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/20"
-                  >
-                    <option value="">-- No Recruiter Assigned (Unassigned) --</option>
-                    {teamMembers.map(m => (
-                      <option key={m.id} value={m.name}>
-                        {m.name} • {m.role} {m.team ? `(${m.team})` : ''}
-                      </option>
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Extracted Skills
+                  </h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profileModalCandidate.skills.slice(0, 18).map((skill) => (
+                      <span
+                        key={skill}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                      >
+                        {skill}
+                      </span>
                     ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="mt-6 flex items-center justify-end gap-3 border-t border-[#EAECF0] pt-4">
-                <button
-                  type="button"
-                  disabled={isSavingEdit}
-                  onClick={() => setEditModalOpen(false)}
-                  className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-[#182230] hover:bg-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSavingEdit}
-                  onClick={handleSaveEdit}
-                  className="rounded-xl bg-[#3563E9] px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#2851D6] transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  {isSavingEdit ? (
-                    <>
-                      <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                      </svg>
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
-                      <span>Save Changes</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Delete Client Portal Confirmation Modal */}
-        {deleteConfirmOpen && linkToDelete && (
-          <div
-            className="fixed inset-0 z-[300] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isDeleting) setDeleteConfirmOpen(false);
-            }}
-          >
-            <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-              <div className="p-6 text-center">
-                <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shadow-xs">
-                  <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </div>
-                <h3 className="text-lg font-bold text-slate-900 mb-1">
-                  Delete Client?
-                </h3>
-                <p className="text-xs text-slate-500 leading-relaxed max-w-xs mx-auto">
-                  Are you sure you want to delete <span className="font-bold text-slate-800">{linkToDelete.clientName}</span>? This will remove this client and their associated requisition history.
-                </p>
-                <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-left text-[11px] space-y-1">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Client:</span>
-                    <span className="font-bold text-slate-900">{linkToDelete.clientName}</span>
                   </div>
-                  {linkToDelete.contactName && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Contact:</span>
-                      <span className="font-medium text-slate-900">{linkToDelete.contactName}</span>
-                    </div>
-                  )}
                 </div>
+              )}
+
+              <div>
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
+                  Admin Decision &amp; Pipeline Timeline
+                </h4>
+                {profileModalCandidate.hiringHistory?.length > 0 ? (
+                  <div className="space-y-2">
+                    {profileModalCandidate.hiringHistory.map((h) => {
+                      const hm = WORKFLOW_STATUS_META[h.status] || WORKFLOW_STATUS_META.PENDING_REVIEW;
+                      return (
+                        <div key={h.id} className="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${hm.bg}`}>
+                              {hm.label}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {new Date(h.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          {h.interviewRound && (
+                            <div className="text-slate-700 font-semibold">
+                              Round: {h.interviewRound}
+                              {h.interviewerName ? ` • Panel: ${h.interviewerName}` : ''}
+                              {h.interviewDate ? ` • ${new Date(h.interviewDate).toLocaleString()}` : ''}
+                            </div>
+                          )}
+                          {(h.feedback || h.rejectionReason) && (
+                            <div className="text-slate-600">{h.feedback || h.rejectionReason}</div>
+                          )}
+                          <div className="text-[11px] text-slate-400">
+                            By {h.updatedBy || 'System'} ({h.updatedByRole || 'USER'})
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic">Submitted by recruiter — awaiting Admin review.</p>
+                )}
               </div>
-              <div className="border-t border-slate-100 px-6 py-4 bg-slate-50 flex items-center justify-end gap-2.5">
+            </div>
+          </div>
+        )}
+
+        {/* ── DELETE CLIENT CONFIRMATION ── */}
+        {deleteClientTarget && isAdmin && (
+          <div className="fixed inset-0 z-[320] flex items-center justify-center bg-black/60 p-4">
+            <div className="w-full max-w-sm bg-white rounded-2xl p-6 shadow-2xl border border-slate-200 space-y-4 text-center">
+              <h3 className="text-base font-extrabold text-slate-900">Delete Client?</h3>
+              <p className="text-xs text-slate-600">
+                Delete <strong>{deleteClientTarget.clientName}</strong> and all JDs/submissions associated with it?
+              </p>
+              <div className="flex justify-center gap-2.5">
                 <button
                   type="button"
-                  disabled={isDeleting}
-                  onClick={() => setDeleteConfirmOpen(false)}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
+                  onClick={() => setDeleteClientTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  disabled={isDeleting}
-                  onClick={handleConfirmDelete}
-                  className="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 transition-colors shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                  disabled={isDeletingClient}
+                  onClick={handleConfirmDeleteClient}
+                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
                 >
-                  {isDeleting ? (
-                    <>
-                      <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                      </svg>
-                      <span>Deleting...</span>
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
-                      <span>Confirm Delete</span>
-                    </>
-                  )}
+                  {isDeletingClient ? 'Deleting...' : 'Confirm Delete'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Toast Feedback */}
-        {toastMessage && (
-          <div className="fixed bottom-6 right-6 z-[350] flex items-center gap-2.5 rounded-2xl bg-[#101828] px-4 py-3 text-sm font-medium text-white shadow-xl border border-slate-800">
-            <svg className="h-4 w-4 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            <span>{toastMessage}</span>
+        {/* ── DELETE JD CONFIRMATION ── */}
+        {deleteJdTarget && isAdmin && (
+          <div className="fixed inset-0 z-[320] flex items-center justify-center bg-black/60 p-4">
+            <div className="w-full max-w-sm bg-white rounded-2xl p-6 shadow-2xl border border-slate-200 space-y-4 text-center">
+              <h3 className="text-base font-extrabold text-slate-900">Delete Job Description?</h3>
+              <p className="text-xs text-slate-600">
+                Remove <strong>{deleteJdTarget.jd.title}</strong> from {deleteJdTarget.client.clientName}?
+              </p>
+              <div className="flex justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDeleteJdTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingJd}
+                  onClick={handleConfirmDeleteJd}
+                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  {isDeletingJd ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
+        {/* ── TOAST ── */}
+        {toast && (
+          <div
+            className={`fixed bottom-6 right-6 z-[360] px-4 py-3 rounded-2xl shadow-xl text-xs font-bold text-white border ${
+              toast.type === 'error'
+                ? 'bg-rose-700 border-rose-500'
+                : 'bg-[#101828] border-slate-700'
+            }`}
+          >
+            {toast.msg}
+          </div>
+        )}
       </main>
+
       <Footer />
     </div>
   );

@@ -3,9 +3,28 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
+import { resolveValidCandidateName } from '../services/cvParsingService';
+import { deduplicateRequirements } from '../utils/requirementUtils';
+
+export type ClientJdWorkflowStatus =
+  | 'PENDING_REVIEW'
+  | 'SENT_FOR_INTERVIEW'
+  | 'NOT_SENT'
+  | 'SELECTED'
+  | 'REJECTED';
+
+export interface SubmissionStats {
+  total: number;
+  pendingReview: number;
+  sentForInterview: number;
+  notSent: number;
+  selected: number;
+  rejected: number;
+}
 
 export interface ClientJdRecord {
   id: string;
+  jobId?: string;
   title: string;
   description?: string;
   department?: string;
@@ -18,8 +37,11 @@ export interface ClientJdRecord {
   createdAt?: string;
   mandatoryRequirementsCount?: number;
   totalRequirementsCount?: number;
+  requirements?: any[];
   uploadedBy?: 'CLIENT' | 'RECRUITER' | 'ADMIN';
+  uploadedByName?: string;
   fileName?: string;
+  submissionStats?: SubmissionStats;
 }
 
 export interface ClientPortalRecord {
@@ -41,15 +63,56 @@ export interface ClientPortalRecord {
   createdBy?: string;
   jds?: ClientJdRecord[];
   candidates?: any[];
+  summaryStats?: SubmissionStats;
 }
 
 const DATA_DIR = path.join(__dirname, '../../data');
 const DATA_FILE = path.join(DATA_DIR, 'clientPortals.json');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const isUuid = (val?: string | null): boolean => Boolean(val && UUID_REGEX.test(val.trim()));
+
+export const isAdminUser = (user?: AuthRequest['user']): boolean => {
+  if (!user) return false;
+  const role = String(user.role || '').toUpperCase().trim();
+  const email = String(user.email || '').toLowerCase().trim();
+  return (
+    ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'].includes(role) ||
+    email === 'operations@tasknera.com' ||
+    email === 'admin@gmail.com' ||
+    email === 'demo@gmail.com'
+  );
+};
+
+const emptyStats = (): SubmissionStats => ({
+  total: 0,
+  pendingReview: 0,
+  sentForInterview: 0,
+  notSent: 0,
+  selected: 0,
+  rejected: 0,
+});
+
+const normalizeWorkflowStatus = (raw?: string | null): ClientJdWorkflowStatus => {
+  const s = String(raw || '').toUpperCase().trim();
+  if (s === 'SENT_FOR_INTERVIEW' || s === 'INTERVIEW' || s === 'INTERVIEW_SCHEDULED' || s === 'SHORTLISTED') {
+    return 'SENT_FOR_INTERVIEW';
+  }
+  if (s === 'NOT_SENT' || s === 'DECLINED' || s === 'DO_NOT_SEND') {
+    return 'NOT_SENT';
+  }
+  if (s === 'SELECTED' || s === 'HIRED' || s === 'OFFERED') {
+    return 'SELECTED';
+  }
+  if (s === 'REJECTED') {
+    return 'REJECTED';
+  }
+  return 'PENDING_REVIEW';
+};
 
 // In-memory cache
 let portalCache: ClientPortalRecord[] = [];
 
-// Load data on startup
 const loadPortals = (): ClientPortalRecord[] => {
   try {
     if (!fs.existsSync(DATA_DIR)) {
@@ -69,7 +132,6 @@ const loadPortals = (): ClientPortalRecord[] => {
   return portalCache;
 };
 
-// Save data to file
 const savePortals = (portals: ClientPortalRecord[]): void => {
   try {
     portalCache = portals;
@@ -82,17 +144,15 @@ const savePortals = (portals: ClientPortalRecord[]): void => {
   }
 };
 
-// Initialize
 loadPortals();
 
-// Persist a portal record to PostgreSQL via AuditLog for durable cross-restart persistence
 const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
   try {
     const existing = await prisma.auditLog.findFirst({
       where: {
         targetType: 'CLIENT_PORTAL',
-        targetId: portal.id
-      }
+        targetId: portal.id,
+      },
     });
     if (existing) {
       await prisma.auditLog.update({
@@ -100,8 +160,8 @@ const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
         data: {
           organizationId: portal.organizationId || 'org-tasknera',
           action: 'CLIENT_PORTAL_UPDATED',
-          details: portal as any
-        }
+          details: portal as any,
+        },
       });
     } else {
       await prisma.auditLog.create({
@@ -110,8 +170,8 @@ const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
           action: 'CLIENT_PORTAL_SAVED',
           targetType: 'CLIENT_PORTAL',
           targetId: portal.id,
-          details: portal as any
-        }
+          details: portal as any,
+        },
       });
     }
   } catch (err: any) {
@@ -119,26 +179,24 @@ const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
   }
 };
 
-// Delete a portal from PostgreSQL
 const deletePortalFromDb = async (id: string): Promise<void> => {
   try {
     await prisma.auditLog.deleteMany({
       where: {
         targetType: 'CLIENT_PORTAL',
-        targetId: id
-      }
+        targetId: id,
+      },
     });
   } catch (err: any) {
     console.warn('[ClientPortals] Failed to delete portal from PostgreSQL:', err?.message || err);
   }
 };
 
-// Restore portals from PostgreSQL on server startup or fetch
 const restorePortalsFromDb = async (): Promise<void> => {
   try {
     const dbLogs = await prisma.auditLog.findMany({
       where: { targetType: 'CLIENT_PORTAL' },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
     if (dbLogs && dbLogs.length > 0) {
       const seen = new Set<string>();
@@ -149,34 +207,179 @@ const restorePortalsFromDb = async (): Promise<void> => {
           restored.push(log.details as any);
         }
       }
-      if (restored.length > 0) {
-        const mergedMap = new Map<string, ClientPortalRecord>();
-        portalCache.forEach(p => mergedMap.set(p.id, p));
-        restored.forEach(p => {
-          if (!mergedMap.has(p.id)) {
-            mergedMap.set(p.id, p);
-          } else {
-            const existing = mergedMap.get(p.id)!;
-            const existingJdIds = new Set((existing.jds || []).map(j => j.id));
-            (p.jds || []).forEach(j => {
-              if (!existingJdIds.has(j.id)) {
-                existing.jds = existing.jds || [];
-                existing.jds.push(j);
-              }
-            });
-            if (p.assignedMember && !existing.assignedMember) {
-              existing.assignedMember = p.assignedMember;
-              existing.assignedMemberRole = p.assignedMemberRole;
-              existing.assignedAt = p.assignedAt;
-            }
-          }
-        });
-        portalCache = Array.from(mergedMap.values());
-        savePortals(portalCache);
-      }
+      portalCache = restored;
+      savePortals(portalCache);
+    } else if (portalCache.length === 0) {
+      savePortals([]);
     }
   } catch (err: any) {
     console.warn('[ClientPortals] Failed to restore from PostgreSQL:', err?.message || err);
+  }
+};
+
+/**
+ * Ensures a ClientJdRecord has a backing PostgreSQL Job record so any recruiter can upload CVs
+ * against it and get deterministic ATS scoring.
+ */
+const ensureJobForClientJd = async (
+  portal: ClientPortalRecord,
+  jd: ClientJdRecord,
+  user: AuthRequest['user']
+): Promise<string | undefined> => {
+  const existingJobId = jd.jobId || (isUuid(jd.id) ? jd.id : undefined);
+  if (existingJobId && isUuid(existingJobId)) {
+    const found = await prisma.job.findUnique({ where: { id: existingJobId }, select: { id: true } }).catch(() => null);
+    if (found) return found.id;
+  }
+
+  // Try finding an existing Job by client + position
+  const matchedByTitle = await prisma.job.findFirst({
+    where: {
+      client: { equals: portal.clientName.trim(), mode: 'insensitive' },
+      position: { equals: jd.title.trim(), mode: 'insensitive' },
+      ...(portal.organizationId ? { organizationId: portal.organizationId } : {}),
+    },
+    select: { id: true },
+  }).catch(() => null);
+  if (matchedByTitle) return matchedByTitle.id;
+
+  if (!user?.userId || !isUuid(user.userId)) return undefined;
+
+  const reqList = Array.isArray(jd.requirements)
+    ? deduplicateRequirements(
+        jd.requirements
+          .map((r: any) => ({
+            requirement: String(r.requirement || r.text || '').trim(),
+            category: r.category ? String(r.category).trim() : 'Skill',
+            is_mandatory: Boolean(r.is_mandatory ?? r.mandatory ?? false),
+            weight: typeof r.weight === 'number' ? r.weight : Boolean(r.is_mandatory ?? r.mandatory) ? 2.0 : 1.0,
+            evidence_required: Boolean(r.evidence_required ?? false),
+            source_evidence: String(r.sourceEvidence || r.source_evidence || r.requirement || r.text || '').trim(),
+            needs_verification: false,
+          }))
+          .filter((r: any) => r.requirement.length > 0)
+      )
+    : [];
+
+  try {
+    const createdJob = await prisma.job.create({
+      data: {
+        client: portal.clientName.trim(),
+        position: jd.title.trim(),
+        location: jd.location ? String(jd.location).trim() : 'Remote / Hybrid',
+        work_mode: jd.workMode || jd.mode || 'Hybrid',
+        salary: jd.salary || 'Competitive Market Rate',
+        jd_text: jd.description || '',
+        jd_file_url: jd.fileName || undefined,
+        status: 'active',
+        created_by: user.userId,
+        organizationId: portal.organizationId || user.organizationId || 'org-tasknera',
+        requirements: reqList.length > 0 ? { create: reqList } : undefined,
+      },
+    });
+    return createdJob.id;
+  } catch (err) {
+    console.warn('[ClientPortals] Failed to create PostgreSQL Job for JD:', err);
+    return undefined;
+  }
+};
+
+/**
+ * Resolves the PostgreSQL Job ID for a ClientJdRecord and fetches live submission stats.
+ */
+const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promise<ClientPortalRecord[]> => {
+  if (!portals || portals.length === 0) return [];
+
+  try {
+    const allJobs = await prisma.job.findMany({
+      select: {
+        id: true,
+        client: true,
+        position: true,
+        organizationId: true,
+        candidates: { select: { id: true } },
+        applications: { select: { candidate_id: true, stage: true } },
+      },
+    });
+
+    const jobById = new Map<string, typeof allJobs[number]>();
+    const jobByClientTitle = new Map<string, typeof allJobs[number]>();
+    const jobIds: string[] = [];
+
+    for (const j of allJobs) {
+      jobById.set(j.id, j);
+      jobIds.push(j.id);
+      const key = `${j.client.toLowerCase().trim()}:::${j.position.toLowerCase().trim()}`;
+      if (!jobByClientTitle.has(key)) jobByClientTitle.set(key, j);
+    }
+
+    const activities = jobIds.length
+      ? await prisma.candidateHiringActivity.findMany({
+          where: { jobId: { in: jobIds } },
+          orderBy: { createdAt: 'desc' },
+          select: { jobId: true, candidateId: true, status: true },
+        })
+      : [];
+
+    // Latest status per jobId::candidateId
+    const latestStatusMap = new Map<string, ClientJdWorkflowStatus>();
+    for (const act of activities) {
+      const k = `${act.jobId}:::${act.candidateId}`;
+      if (!latestStatusMap.has(k)) {
+        latestStatusMap.set(k, normalizeWorkflowStatus(act.status));
+      }
+    }
+
+    return portals.map((portal) => {
+      const summaryStats = emptyStats();
+      const enrichedJds = (portal.jds || []).map((jd) => {
+        const matchedJob =
+          (jd.jobId ? jobById.get(jd.jobId) : undefined) ||
+          (isUuid(jd.id) ? jobById.get(jd.id) : undefined) ||
+          jobByClientTitle.get(`${portal.clientName.toLowerCase().trim()}:::${jd.title.toLowerCase().trim()}`);
+
+        const resolvedJobId = matchedJob?.id || jd.jobId || (isUuid(jd.id) ? jd.id : undefined);
+        const stats = emptyStats();
+
+        if (matchedJob) {
+          const candSet = new Map<string, string | null>();
+          for (const c of matchedJob.candidates) candSet.set(c.id, null);
+          for (const a of matchedJob.applications) candSet.set(a.candidate_id, a.stage);
+
+          for (const [candId, appStage] of candSet.entries()) {
+            const st = latestStatusMap.get(`${matchedJob.id}:::${candId}`) || normalizeWorkflowStatus(appStage);
+            stats.total += 1;
+            if (st === 'PENDING_REVIEW') stats.pendingReview += 1;
+            else if (st === 'SENT_FOR_INTERVIEW') stats.sentForInterview += 1;
+            else if (st === 'NOT_SENT') stats.notSent += 1;
+            else if (st === 'SELECTED') stats.selected += 1;
+            else if (st === 'REJECTED') stats.rejected += 1;
+          }
+        }
+
+        summaryStats.total += stats.total;
+        summaryStats.pendingReview += stats.pendingReview;
+        summaryStats.sentForInterview += stats.sentForInterview;
+        summaryStats.notSent += stats.notSent;
+        summaryStats.selected += stats.selected;
+        summaryStats.rejected += stats.rejected;
+
+        return {
+          ...jd,
+          jobId: resolvedJobId,
+          submissionStats: stats,
+        };
+      });
+
+      return {
+        ...portal,
+        jds: enrichedJds,
+        summaryStats,
+      };
+    });
+  } catch (err) {
+    console.warn('[ClientPortals] Failed to enrich stats:', err);
+    return portals;
   }
 };
 
@@ -186,88 +389,88 @@ export const getClientPortals = async (req: AuthRequest, res: Response): Promise
     loadPortals();
     await restorePortalsFromDb();
     const user = req.user;
-    if (!user) {
-      res.status(200).json({ success: true, clientPortals: portalCache });
-      return;
+
+    let visiblePortals = portalCache;
+    if (user && user.role !== 'SUPER_ADMIN') {
+      const orgId = user.organizationId || 'org-tasknera';
+      const internalSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
+      visiblePortals = portalCache.filter((p) => {
+        if (!p) return false;
+        const pOrg = p.organizationId || 'org-tasknera';
+        if (pOrg === orgId) return true;
+        return internalSet.has(pOrg) && internalSet.has(orgId);
+      });
     }
 
-    const orgId = user.organizationId;
-    const isSuperAdmin = user.role === 'SUPER_ADMIN';
-
-    // Super admins see all portals
-    if (isSuperAdmin) {
-      res.status(200).json({ success: true, clientPortals: portalCache });
-      return;
-    }
-
-    const userName = String((user as any).name || '').toLowerCase().trim();
-    const userEmail = (user.email || '').toLowerCase().trim();
-
-    // All workspace members can see the client portals so team recruitment is unified
-    const filtered = portalCache.filter(p => {
-      if (!p) return false;
-      // Direct assignment match always visible
-      if (p.assignedMember && p.assignedMember.toLowerCase().trim() === userName) return true;
-      if (p.clientEmail && p.clientEmail.toLowerCase().trim() === userEmail) return true;
-      // Portals in the organization or demo workspace are visible
-      if (!orgId || orgId === 'org-tasknera' || !p.organizationId || p.organizationId === 'org-tasknera') return true;
-      if (p.organizationId === orgId) return true;
-      return true;
-    });
-
-    res.status(200).json({ success: true, clientPortals: filtered });
+    const enriched = await enrichPortalsWithLiveStats(visiblePortals);
+    res.status(200).json({ success: true, clientPortals: enriched });
   } catch (err: any) {
     console.error('[Get Client Portals Error]', err);
     res.status(500).json({ error: 'Failed to fetch client portals' });
   }
 };
 
-// POST /api/client-portals
+// POST /api/client-portals (Admin only)
 export const saveClientPortal = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const user = req.user;
-    const portalData: ClientPortalRecord = req.body;
+    if (!isAdminUser(user)) {
+      res.status(403).json({ error: 'Only administrators can create client accounts.' });
+      return;
+    }
 
+    const portalData: ClientPortalRecord = req.body;
     if (!portalData || !portalData.clientName) {
       res.status(400).json({ error: 'Client name is required' });
       return;
     }
 
     loadPortals();
+    await restorePortalsFromDb();
 
     const newRecord: ClientPortalRecord = {
       ...portalData,
       id: portalData.id || `share-${Date.now()}`,
-      organizationId: portalData.organizationId || user?.organizationId || '2935c7d6-af40-4215-bc36-87aa454aca1c',
-      createdBy: user?.userId || portalData.createdBy
+      organizationId: portalData.organizationId || user?.organizationId || 'org-tasknera',
+      createdBy: user?.userId || portalData.createdBy,
     };
 
-    // Upsert
-    const existingIdx = portalCache.findIndex(p => p.id === newRecord.id || p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim());
+    const existingIdx = portalCache.findIndex(
+      (p) =>
+        p.id === newRecord.id ||
+        p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim()
+    );
+
     if (existingIdx !== -1) {
       portalCache[existingIdx] = {
         ...portalCache[existingIdx],
         ...newRecord,
-        jds: newRecord.jds && newRecord.jds.length > 0 ? newRecord.jds : (portalCache[existingIdx].jds || [])
+        jds: newRecord.jds && newRecord.jds.length > 0 ? newRecord.jds : portalCache[existingIdx].jds || [],
       };
     } else {
       newRecord.jds = newRecord.jds || [];
       portalCache.unshift(newRecord);
     }
 
+    const savedRecord = existingIdx !== -1 ? portalCache[existingIdx] : newRecord;
     savePortals(portalCache);
-    persistPortalToDb(existingIdx !== -1 ? portalCache[existingIdx] : newRecord).catch(() => { });
+    await persistPortalToDb(savedRecord);
 
-    res.status(201).json({ success: true, clientPortal: newRecord });
+    res.status(201).json({ success: true, clientPortal: savedRecord });
   } catch (err: any) {
     console.error('[Save Client Portal Error]', err);
     res.status(500).json({ error: 'Failed to save client portal' });
   }
 };
 
-// POST /api/client-portals/assign
+// POST /api/client-portals/assign (Admin only)
 export const assignClientPortal = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({ error: 'Only administrators can assign client accounts.' });
+      return;
+    }
+
     const { clientName, assignedMember, assignedMemberRole, assignedAt } = req.body;
     if (!clientName || !assignedMember) {
       res.status(400).json({ error: 'clientName and assignedMember are required' });
@@ -275,44 +478,45 @@ export const assignClientPortal = async (req: AuthRequest, res: Response): Promi
     }
 
     loadPortals();
+    await restorePortalsFromDb();
 
     let updated = false;
-    portalCache = portalCache.map(p => {
+    portalCache = portalCache.map((p) => {
       if (p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
         updated = true;
         return {
           ...p,
           assignedMember,
           assignedMemberRole: assignedMemberRole || p.assignedMemberRole || 'Technical Recruiter',
-          assignedAt: assignedAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+          assignedAt: assignedAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
         };
       }
       return p;
     });
 
-    // If client portal didn't exist yet, create it assigned to this member
     if (!updated) {
       const newRecord: ClientPortalRecord = {
         id: `share-${Date.now()}`,
         clientName,
         token: `client_${clientName.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}`,
-        shareUrl: `http://localhost:3000/share/client_${clientName.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}?client=${encodeURIComponent(clientName)}`,
+        shareUrl: `/share/client_${clientName.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}?client=${encodeURIComponent(clientName)}`,
         expiresAt: 'Never',
         createdAt: 'Active',
         views: 0,
         assignedMember,
         assignedMemberRole: assignedMemberRole || 'Technical Recruiter',
         assignedAt: assignedAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-        organizationId: req.user?.organizationId || '2935c7d6-af40-4215-bc36-87aa454aca1c'
+        organizationId: req.user?.organizationId || 'org-tasknera',
+        jds: [],
       };
       portalCache.unshift(newRecord);
     }
 
     savePortals(portalCache);
 
-    const targetPortal = portalCache.find(p => p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim());
+    const targetPortal = portalCache.find((p) => p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim());
     if (targetPortal) {
-      persistPortalToDb(targetPortal).catch(() => { });
+      await persistPortalToDb(targetPortal);
     }
 
     res.status(200).json({ success: true, message: `Assigned ${clientName} to ${assignedMember}` });
@@ -322,7 +526,7 @@ export const assignClientPortal = async (req: AuthRequest, res: Response): Promi
   }
 };
 
-// DELETE /api/client-portals/:id
+// DELETE /api/client-portals/:id (Admin only)
 export const deleteClientPortal = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const user = req.user;
@@ -330,29 +534,45 @@ export const deleteClientPortal = async (req: AuthRequest, res: Response): Promi
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
+    if (!isAdminUser(user)) {
+      res.status(403).json({ error: 'Only administrators can delete client accounts.' });
+      return;
+    }
 
     const rawId = Array.isArray(req.params.id) ? req.params.id[0] : String(req.params.id || '');
     loadPortals();
+    await restorePortalsFromDb();
 
-    const initialLength = portalCache.length;
-    portalCache = portalCache.filter(p => p.id !== rawId);
-
-    if (portalCache.length === initialLength) {
+    const target = portalCache.find((p) => p.id === rawId);
+    if (!target) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
     }
 
-    savePortals(portalCache);
-    deletePortalFromDb(rawId).catch(() => { });
+    // Delete linked PostgreSQL jobs belonging to this client
+    const linkedJobIds = (target.jds || [])
+      .map((j) => j.jobId || (isUuid(j.id) ? j.id : null))
+      .filter((id): id is string => Boolean(id && isUuid(id)));
 
-    res.status(200).json({ success: true, message: 'Client portal deleted successfully' });
+    if (linkedJobIds.length > 0) {
+      await prisma.candidateHiringActivity.deleteMany({ where: { jobId: { in: linkedJobIds } } }).catch(() => null);
+      await prisma.evaluation.deleteMany({ where: { jobId: { in: linkedJobIds } } }).catch(() => null);
+      await prisma.candidateApplication.deleteMany({ where: { job_id: { in: linkedJobIds } } }).catch(() => null);
+      await prisma.job.deleteMany({ where: { id: { in: linkedJobIds } } }).catch(() => null);
+    }
+
+    portalCache = portalCache.filter((p) => p.id !== rawId);
+    savePortals(portalCache);
+    await deletePortalFromDb(rawId);
+
+    res.status(200).json({ success: true, message: 'Client account and associated JDs deleted successfully' });
   } catch (err: any) {
     console.error('[Delete Client Portal Error]', err);
     res.status(500).json({ error: 'Failed to delete client portal' });
   }
 };
 
-// PUT /api/client-portals/:id
+// PUT /api/client-portals/:id (Admin only)
 export const updateClientPortal = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const user = req.user;
@@ -360,13 +580,18 @@ export const updateClientPortal = async (req: AuthRequest, res: Response): Promi
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
+    if (!isAdminUser(user)) {
+      res.status(403).json({ error: 'Only administrators can update client accounts.' });
+      return;
+    }
 
     const rawId = Array.isArray(req.params.id) ? req.params.id[0] : String(req.params.id || '');
     const updates = req.body;
 
     loadPortals();
+    await restorePortalsFromDb();
 
-    const idx = portalCache.findIndex(p => p.id === rawId);
+    const idx = portalCache.findIndex((p) => p.id === rawId);
     if (idx === -1) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -376,11 +601,11 @@ export const updateClientPortal = async (req: AuthRequest, res: Response): Promi
       ...portalCache[idx],
       ...updates,
       id: rawId,
-      jds: updates.jds !== undefined ? updates.jds : (portalCache[idx].jds || [])
+      jds: updates.jds !== undefined ? updates.jds : portalCache[idx].jds || [],
     };
 
     savePortals(portalCache);
-    persistPortalToDb(portalCache[idx]).catch(() => { });
+    await persistPortalToDb(portalCache[idx]);
 
     res.status(200).json({ success: true, clientPortal: portalCache[idx] });
   } catch (err: any) {
@@ -395,9 +620,11 @@ export const getPublicClientPortal = async (req: any, res: Response): Promise<vo
     const rawToken = String(req.params.token || '').trim();
     const queryClient = String(req.query.client || '').trim().toLowerCase();
     loadPortals();
+    await restorePortalsFromDb();
 
     const portal = portalCache.find(
-      p => p.token === rawToken ||
+      (p) =>
+        p.token === rawToken ||
         p.id === rawToken ||
         (p.shareUrl && p.shareUrl.includes(rawToken)) ||
         (p.token && rawToken && p.token.toLowerCase() === rawToken.toLowerCase()) ||
@@ -413,86 +640,28 @@ export const getPublicClientPortal = async (req: any, res: Response): Promise<vo
       return;
     }
 
-    // Increment views
     portal.views = (portal.views || 0) + 1;
     savePortals(portalCache);
 
-
-    // Dynamic candidate reflection: ensure candidates are returned even if unassigned to any recruiter
-    let portalCandidates = Array.isArray(portal.candidates) ? portal.candidates : [];
-    if (portalCandidates.length === 0 && Array.isArray(portal.jds) && portal.jds.length > 0) {
-      try {
-        const poolPath = path.join(DATA_DIR, 'candidates_pool.json');
-        if (fs.existsSync(poolPath)) {
-          const pool: any[] = JSON.parse(fs.readFileSync(poolPath, 'utf8'));
-          const matched: any[] = [];
-          const seen = new Set<string>();
-
-          for (const j of portal.jds) {
-            const titleTokens = (j.title || '').toLowerCase().split(/[\s\-_/]+/).filter(w => w.length > 2);
-            for (const c of pool) {
-              if (!c || !c.id || seen.has(c.id)) continue;
-              const cTitle = (c.currentTitle || c.role || '').toLowerCase();
-              const cSkills = (Array.isArray(c.skills) ? c.skills : []).join(' ').toLowerCase();
-              const isMatch = titleTokens.some(tok => cTitle.includes(tok) || cSkills.includes(tok));
-              if (isMatch) {
-                seen.add(c.id);
-                matched.push({
-                  id: c.id,
-                  name: c.name || 'Candidate',
-                  email: c.email || '',
-                  phone: c.phone || '',
-                  currentTitle: c.currentTitle || c.role || j.title,
-                  currentCompany: c.currentCompany || 'Technology Services',
-                  totalExperience: c.totalExperience || `${c.totalExperienceYears || 3} years`,
-                  location: c.location || j.location || 'Remote / Hybrid',
-                  summary: c.summary || c.professionalSummary || `Screened candidate matching ${j.title} with verified deterministic score.`,
-                  skills: Array.isArray(c.skills) && c.skills.length > 0 ? c.skills : ['Full Stack', 'React', 'Node.js', 'System Architecture'],
-                  atsScore: 92,
-                  matchLevel: 'EXCELLENT MATCH',
-                  mandatoryPassed: true,
-                  currentStatus: 'Shared with Client',
-                  lastUpdatedDate: 'Recently',
-                  hasResume: true,
-                  resumeFileName: `${(c.name || 'candidate').replace(/\s+/g, '_')}_CV.pdf`,
-                  screeningNote: `Deterministic Screening Verdict: Mandatory skills and experience verified for ${j.title}.`,
-                  jobId: j.id,
-                  jobTitle: j.title,
-                  decision: 'SUBMIT',
-                  isRecruiterApproved: true,
-                  recruiterApprovalStatus: 'APPROVED',
-                  recruiterApprovedBy: portal.assignedMember || 'HireIQ Sourcing Engine',
-                });
-                if (matched.length >= 4) break;
-              }
-            }
-          }
-          if (matched.length > 0) {
-            portalCandidates = matched;
-          }
-        }
-      } catch (err) {
-        console.warn('Error reading candidates_pool for client portal:', err);
-      }
-    }
-
-    res.status(200).json({ success: true, clientPortal: { ...portal, candidates: portalCandidates } });
+    res.status(200).json({ success: true, clientPortal: { ...portal, candidates: portal.candidates || [] } });
   } catch (err: any) {
     console.error('[Get Public Client Portal Error]', err);
     res.status(500).json({ error: 'Failed to fetch client portal' });
   }
 };
 
-// POST /api/client-portals/share/:token/jds (Public - for client uploading JDs directly in client portal)
+// POST /api/client-portals/share/:token/jds (Public)
 export const addJdToClientPortalPublic = async (req: any, res: Response): Promise<void> => {
   try {
     const rawToken = String(req.params.token || '').trim();
     const queryClient = String(req.query.client || '').trim().toLowerCase();
     const { jd, jds } = req.body;
     loadPortals();
+    await restorePortalsFromDb();
 
     const portal = portalCache.find(
-      p => p.token === rawToken ||
+      (p) =>
+        p.token === rawToken ||
         p.id === rawToken ||
         (p.shareUrl && p.shareUrl.includes(rawToken)) ||
         (p.token && rawToken && p.token.toLowerCase() === rawToken.toLowerCase()) ||
@@ -510,11 +679,11 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
 
     if (!portal.jds) portal.jds = [];
 
-    const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : (jd ? [jd] : []);
+    const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : jd ? [jd] : [];
     for (const newJd of incomingJds) {
       if (!newJd || !newJd.title) continue;
       const existingIdx = portal.jds.findIndex(
-        j => (newJd.id && j.id === newJd.id) || j.title.toLowerCase().trim() === newJd.title.toLowerCase().trim()
+        (j) => (newJd.id && j.id === newJd.id) || j.title.toLowerCase().trim() === newJd.title.toLowerCase().trim()
       );
       if (existingIdx !== -1) {
         portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...newJd };
@@ -527,18 +696,18 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
           workMode: newJd.workMode || newJd.mode || 'Hybrid',
           mode: newJd.workMode || newJd.mode || 'Hybrid',
           salary: newJd.salary || 'Competitive Market Rate',
-          status: newJd.status || 'Agency Sourcing Candidates',
-          assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'Technical Recruiter',
+          status: newJd.status || 'Open for CV Submissions',
+          assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
           createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
           mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
           uploadedBy: 'CLIENT',
-          fileName: newJd.fileName
+          fileName: newJd.fileName,
         });
       }
     }
 
     savePortals(portalCache);
-    persistPortalToDb(portal).catch(() => { });
+    await persistPortalToDb(portal);
 
     res.status(200).json({ success: true, jds: portal.jds, clientPortal: portal });
   } catch (err: any) {
@@ -547,14 +716,22 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
   }
 };
 
-// POST /api/client-portals/:id/jds (Authenticated - recruiter or admin uploading JD for client)
+// POST /api/client-portals/:id/jds (Admin only - uploads JD for client and creates backing PostgreSQL Job)
 export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({ error: 'Only administrators can upload Job Descriptions for clients.' });
+      return;
+    }
+
     const rawId = String(req.params.id || '').trim();
     const { jd, jds } = req.body;
     loadPortals();
+    await restorePortalsFromDb();
 
-    const portal = portalCache.find(p => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase());
+    const portal = portalCache.find(
+      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
+    );
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -562,40 +739,99 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
 
     if (!portal.jds) portal.jds = [];
 
-    const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : (jd ? [jd] : []);
+    const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : jd ? [jd] : [];
     for (const newJd of incomingJds) {
       if (!newJd || !newJd.title) continue;
+
+      const resolvedJobId = await ensureJobForClientJd(portal, newJd, req.user);
+      const normalizedRecord: ClientJdRecord = {
+        id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+        jobId: resolvedJobId || newJd.jobId,
+        title: newJd.title,
+        description: newJd.description || '',
+        location: newJd.location || 'Remote / Hybrid',
+        workMode: newJd.workMode || newJd.mode || 'Hybrid',
+        mode: newJd.workMode || newJd.mode || 'Hybrid',
+        salary: newJd.salary || 'Competitive Market Rate',
+        status: newJd.status || 'Open for CV Submissions',
+        assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
+        createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+        mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
+        totalRequirementsCount: newJd.totalRequirementsCount || 6,
+        uploadedBy: 'ADMIN',
+        uploadedByName: newJd.uploadedByName || req.user?.email || 'Admin',
+        fileName: newJd.fileName,
+      };
+
       const existingIdx = portal.jds.findIndex(
-        j => (newJd.id && j.id === newJd.id) || j.title.toLowerCase().trim() === newJd.title.toLowerCase().trim()
+        (j) =>
+          (normalizedRecord.jobId && j.jobId === normalizedRecord.jobId) ||
+          j.id === normalizedRecord.id ||
+          j.title.toLowerCase().trim() === normalizedRecord.title.toLowerCase().trim()
       );
       if (existingIdx !== -1) {
-        portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...newJd };
+        portal.jds[existingIdx] = { ...portal.jds[existingIdx], ...normalizedRecord };
       } else {
-        portal.jds.unshift({
-          id: newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-          title: newJd.title,
-          description: newJd.description || '',
-          location: newJd.location || 'Remote / Hybrid',
-          workMode: newJd.workMode || newJd.mode || 'Hybrid',
-          mode: newJd.workMode || newJd.mode || 'Hybrid',
-          salary: newJd.salary || 'Competitive Market Rate',
-          status: newJd.status || 'Active Screening',
-          assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'Technical Recruiter',
-          createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-          mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
-          uploadedBy: req.user?.role === 'SUPER_ADMIN' || req.user?.role === 'CLIENT_ADMIN' ? 'ADMIN' : 'RECRUITER',
-          fileName: newJd.fileName
-        });
+        portal.jds.unshift(normalizedRecord);
       }
     }
 
     savePortals(portalCache);
-    persistPortalToDb(portal).catch(() => { });
+    await persistPortalToDb(portal);
 
-    res.status(200).json({ success: true, jds: portal.jds, clientPortal: portal });
+    const [enriched] = await enrichPortalsWithLiveStats([portal]);
+    res.status(200).json({ success: true, jds: enriched.jds || portal.jds, clientPortal: enriched || portal });
   } catch (err: any) {
     console.error('[Add Client Portal JD Auth Error]', err);
     res.status(500).json({ error: 'Failed to upload JD' });
+  }
+};
+
+// DELETE /api/client-portals/:id/jds/:jdId (Admin only)
+export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({ error: 'Only administrators can delete Job Descriptions.' });
+      return;
+    }
+
+    const rawId = String(req.params.id || '').trim();
+    const rawJdId = String(req.params.jdId || '').trim();
+
+    loadPortals();
+    await restorePortalsFromDb();
+
+    const portal = portalCache.find(
+      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
+    );
+    if (!portal) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
+
+    const targetJd = (portal.jds || []).find((j) => j.id === rawJdId || j.jobId === rawJdId);
+    if (!targetJd) {
+      res.status(404).json({ error: 'Job Description not found' });
+      return;
+    }
+
+    const jobUuid = targetJd.jobId || (isUuid(targetJd.id) ? targetJd.id : null);
+    if (jobUuid && isUuid(jobUuid)) {
+      await prisma.candidateHiringActivity.deleteMany({ where: { jobId: jobUuid } }).catch(() => null);
+      await prisma.evaluation.deleteMany({ where: { jobId: jobUuid } }).catch(() => null);
+      await prisma.candidateApplication.deleteMany({ where: { job_id: jobUuid } }).catch(() => null);
+      await prisma.job.deleteMany({ where: { id: jobUuid } }).catch(() => null);
+    }
+
+    portal.jds = (portal.jds || []).filter((j) => j.id !== targetJd.id && j.jobId !== rawJdId);
+    savePortals(portalCache);
+    await persistPortalToDb(portal);
+
+    const [enriched] = await enrichPortalsWithLiveStats([portal]);
+    res.status(200).json({ success: true, jds: enriched.jds || [], clientPortal: enriched || portal });
+  } catch (err: any) {
+    console.error('[Delete Client JD Error]', err);
+    res.status(500).json({ error: 'Failed to delete JD' });
   }
 };
 
@@ -604,16 +840,350 @@ export const getClientPortalJds = async (req: AuthRequest, res: Response): Promi
   try {
     const rawId = String(req.params.id || '').trim();
     loadPortals();
+    await restorePortalsFromDb();
 
-    const portal = portalCache.find(p => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase());
+    const portal = portalCache.find(
+      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
+    );
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
     }
 
-    res.status(200).json({ success: true, jds: portal.jds || [] });
+    const [enriched] = await enrichPortalsWithLiveStats([portal]);
+    res.status(200).json({ success: true, jds: enriched.jds || [] });
   } catch (err: any) {
     console.error('[Get Client Portal JDs Error]', err);
     res.status(500).json({ error: 'Failed to get JDs' });
+  }
+};
+
+// GET /api/client-portals/:id/jds/:jdId/candidates (Accessible to Admins & all Recruiters)
+export const getClientJdCandidates = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    const rawJdId = String(req.params.jdId || '').trim();
+
+    loadPortals();
+    await restorePortalsFromDb();
+
+    const portal = portalCache.find(
+      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
+    );
+    if (!portal) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
+
+    const targetJd = (portal.jds || []).find((j) => j.id === rawJdId || j.jobId === rawJdId);
+    let resolvedJobId = targetJd?.jobId || (isUuid(rawJdId) ? rawJdId : undefined);
+
+    if (!resolvedJobId && targetJd) {
+      const matchedJob = await prisma.job.findFirst({
+        where: {
+          client: { equals: portal.clientName.trim(), mode: 'insensitive' },
+          position: { equals: targetJd.title.trim(), mode: 'insensitive' },
+        },
+        select: { id: true },
+      }).catch(() => null);
+      if (matchedJob) resolvedJobId = matchedJob.id;
+    }
+
+    if (!resolvedJobId || !isUuid(resolvedJobId)) {
+      res.status(200).json({ success: true, jobId: resolvedJobId || null, candidates: [], stats: emptyStats() });
+      return;
+    }
+
+    const [directCandidates, applications, activities] = await Promise.all([
+      prisma.candidate.findMany({
+        where: { job_id: resolvedJobId },
+        include: {
+          user: { select: { id: true, name: true, email: true, role: true } },
+          skills: { select: { skill: true } },
+          evaluations: {
+            where: { jobId: resolvedJobId },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+          applications: {
+            where: { job_id: resolvedJobId },
+            take: 1,
+          },
+        },
+      }),
+      prisma.candidateApplication.findMany({
+        where: { job_id: resolvedJobId },
+        include: {
+          candidate: {
+            include: {
+              user: { select: { id: true, name: true, email: true, role: true } },
+              skills: { select: { skill: true } },
+              evaluations: {
+                where: { jobId: resolvedJobId },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+              },
+            },
+          },
+        },
+      }),
+      prisma.candidateHiringActivity.findMany({
+        where: { jobId: resolvedJobId },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const candMap = new Map<string, any>();
+    for (const app of applications) {
+      if (app.candidate) {
+        candMap.set(app.candidate.id, { ...app.candidate, appStage: app.stage, appScore: app.match_score });
+      }
+    }
+    for (const cand of directCandidates) {
+      if (!candMap.has(cand.id)) {
+        candMap.set(cand.id, {
+          ...cand,
+          appStage: cand.applications?.[0]?.stage || null,
+          appScore: cand.applications?.[0]?.match_score || null,
+        });
+      }
+    }
+
+    const historyByCand = new Map<string, typeof activities>();
+    for (const act of activities) {
+      const list = historyByCand.get(act.candidateId) || [];
+      list.push(act);
+      historyByCand.set(act.candidateId, list);
+    }
+
+    const stats = emptyStats();
+    const formatted = Array.from(candMap.values()).map((c) => {
+      const history = historyByCand.get(c.id) || [];
+      const latestAct = history[0] || null;
+      const workflowStatus = latestAct
+        ? normalizeWorkflowStatus(latestAct.status)
+        : normalizeWorkflowStatus(c.appStage);
+
+      stats.total += 1;
+      if (workflowStatus === 'PENDING_REVIEW') stats.pendingReview += 1;
+      else if (workflowStatus === 'SENT_FOR_INTERVIEW') stats.sentForInterview += 1;
+      else if (workflowStatus === 'NOT_SENT') stats.notSent += 1;
+      else if (workflowStatus === 'SELECTED') stats.selected += 1;
+      else if (workflowStatus === 'REJECTED') stats.rejected += 1;
+
+      const latestEval = c.evaluations?.[0] || null;
+      const rawScore = latestEval?.atsScore ?? latestEval?.score ?? c.appScore ?? 0;
+
+      return {
+        id: c.id,
+        jobId: resolvedJobId,
+        name: resolveValidCandidateName(c.name, c.raw_text, c.resume_file_url),
+        email: c.email || '',
+        phone: c.phone || '',
+        location: c.location || 'Remote',
+        totalExperience: c.total_experience || '0 yrs',
+        currentTitle: c.current_title || 'Candidate',
+        currentCompany: c.current_company || '',
+        summary: c.summary || '',
+        fileName: c.resume_file_url || '',
+        skills: Array.isArray(c.skills) ? c.skills.map((s: any) => s.skill) : [],
+        atsScore: typeof rawScore === 'number' ? Math.round(rawScore) : 0,
+        matchLevel: latestEval?.matchLevel || (rawScore >= 75 ? 'STRONG MATCH' : rawScore >= 50 ? 'GOOD MATCH' : 'PARTIAL MATCH'),
+        evaluationId: latestEval?.id || null,
+        uploadedBy: {
+          id: c.user?.id || c.created_by || '',
+          name: c.user?.name || c.user?.email || 'Recruiter',
+          email: c.user?.email || '',
+          role: c.user?.role || 'MEMBER',
+        },
+        uploadedAt: c.created_at ? c.created_at.toISOString() : new Date().toISOString(),
+        workflowStatus,
+        interviewRound: latestAct?.interviewRound || null,
+        interviewDate: latestAct?.interviewDate ? latestAct.interviewDate.toISOString() : null,
+        interviewerName: latestAct?.interviewerName || null,
+        feedback: latestAct?.feedback || null,
+        rejectionReason: latestAct?.rejectionReason || null,
+        decisionUpdatedBy: latestAct?.updatedBy || null,
+        decisionUpdatedAt: latestAct?.createdAt ? latestAct.createdAt.toISOString() : null,
+        hiringHistory: history.map((h) => ({
+          id: h.id,
+          status: normalizeWorkflowStatus(h.status),
+          previousStatus: h.previousStatus ? normalizeWorkflowStatus(h.previousStatus) : null,
+          interviewRound: h.interviewRound,
+          interviewDate: h.interviewDate ? h.interviewDate.toISOString() : null,
+          interviewerName: h.interviewerName,
+          feedback: h.feedback,
+          rejectionReason: h.rejectionReason,
+          updatedBy: h.updatedBy,
+          updatedByRole: h.updatedByRole,
+          createdAt: h.createdAt.toISOString(),
+        })),
+      };
+    });
+
+    // Sort newest first, with ATS score tiebreaker
+    formatted.sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+
+    res.status(200).json({
+      success: true,
+      jobId: resolvedJobId,
+      candidates: formatted,
+      stats,
+    });
+  } catch (err: any) {
+    console.error('[Get Client JD Candidates Error]', err);
+    res.status(500).json({ error: 'Failed to fetch submitted CVs for JD' });
+  }
+};
+
+// POST /api/client-portals/:id/jds/:jdId/decision (Admin only - Interview & Selection/Rejection decision)
+export const updateClientJdCandidateDecision = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({ error: 'Only administrators can decide interview and selection outcomes.' });
+      return;
+    }
+
+    const rawId = String(req.params.id || '').trim();
+    const rawJdId = String(req.params.jdId || '').trim();
+    const {
+      candidateId,
+      status,
+      interviewRound,
+      interviewDate,
+      interviewerName,
+      feedback,
+      rejectionReason,
+    } = req.body;
+
+    if (!candidateId || !isUuid(candidateId)) {
+      res.status(400).json({ error: 'Valid candidateId UUID is required.' });
+      return;
+    }
+
+    const allowedStatuses: ClientJdWorkflowStatus[] = [
+      'PENDING_REVIEW',
+      'SENT_FOR_INTERVIEW',
+      'NOT_SENT',
+      'SELECTED',
+      'REJECTED',
+    ];
+    const nextStatus = String(status || '').toUpperCase().trim() as ClientJdWorkflowStatus;
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ error: `Invalid status. Allowed: ${allowedStatuses.join(', ')}` });
+      return;
+    }
+
+    loadPortals();
+    await restorePortalsFromDb();
+
+    const portal = portalCache.find(
+      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
+    );
+    if (!portal) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
+
+    const targetJd = (portal.jds || []).find((j) => j.id === rawJdId || j.jobId === rawJdId);
+    let resolvedJobId = targetJd?.jobId || (isUuid(rawJdId) ? rawJdId : undefined);
+    if (!resolvedJobId && targetJd) {
+      const matchedJob = await prisma.job.findFirst({
+        where: {
+          client: { equals: portal.clientName.trim(), mode: 'insensitive' },
+          position: { equals: targetJd.title.trim(), mode: 'insensitive' },
+        },
+        select: { id: true },
+      }).catch(() => null);
+      if (matchedJob) resolvedJobId = matchedJob.id;
+    }
+
+    if (!resolvedJobId || !isUuid(resolvedJobId)) {
+      res.status(404).json({ error: 'Backing job requisition UUID not found for this JD.' });
+      return;
+    }
+
+    const prevActivity = await prisma.candidateHiringActivity.findFirst({
+      where: { jobId: resolvedJobId, candidateId },
+      orderBy: { createdAt: 'desc' },
+    });
+    const previousStatus = prevActivity ? normalizeWorkflowStatus(prevActivity.status) : 'PENDING_REVIEW';
+
+    let adminName = req.user?.email || 'Administrator';
+    if (req.user?.userId && isUuid(req.user.userId)) {
+      const dbUser = await prisma.user.findUnique({ where: { id: req.user.userId }, select: { name: true, email: true } }).catch(() => null);
+      if (dbUser?.name || dbUser?.email) adminName = dbUser.name || dbUser.email;
+    }
+
+    const parsedInterviewDate = interviewDate ? new Date(interviewDate) : null;
+    const validInterviewDate = parsedInterviewDate && !isNaN(parsedInterviewDate.getTime()) ? parsedInterviewDate : null;
+
+    const activity = await prisma.candidateHiringActivity.create({
+      data: {
+        organizationId: portal.organizationId || req.user?.organizationId || 'org-tasknera',
+        jobId: resolvedJobId,
+        candidateId,
+        status: nextStatus,
+        previousStatus,
+        interviewRound: interviewRound ? String(interviewRound).trim() : null,
+        interviewDate: validInterviewDate,
+        interviewerName: interviewerName ? String(interviewerName).trim() : null,
+        feedback: feedback ? String(feedback).trim() : null,
+        rejectionReason: rejectionReason ? String(rejectionReason).trim() : null,
+        updatedBy: adminName,
+        updatedByRole: 'ADMIN',
+      },
+    });
+
+    // Synchronize CandidateApplication stage and Evaluation decision
+    await prisma.candidateApplication.upsert({
+      where: {
+        job_id_candidate_id: {
+          job_id: resolvedJobId,
+          candidate_id: candidateId,
+        },
+      },
+      update: {
+        stage: nextStatus,
+        status: nextStatus === 'REJECTED' || nextStatus === 'NOT_SENT' ? 'rejected' : nextStatus === 'SELECTED' ? 'selected' : 'active',
+      },
+      create: {
+        job_id: resolvedJobId,
+        candidate_id: candidateId,
+        stage: nextStatus,
+        status: 'active',
+      },
+    }).catch(() => null);
+
+    const evalDecision =
+      nextStatus === 'SENT_FOR_INTERVIEW' || nextStatus === 'SELECTED'
+        ? 'SUBMIT'
+        : nextStatus === 'NOT_SENT' || nextStatus === 'REJECTED'
+        ? 'DO NOT SUBMIT'
+        : 'REVIEW';
+
+    await prisma.evaluation.updateMany({
+      where: { jobId: resolvedJobId, candidateId },
+      data: { decision: evalDecision, updatedAt: new Date() },
+    }).catch(() => null);
+
+    res.status(200).json({
+      success: true,
+      activity: {
+        id: activity.id,
+        status: nextStatus,
+        previousStatus,
+        interviewRound: activity.interviewRound,
+        interviewDate: activity.interviewDate ? activity.interviewDate.toISOString() : null,
+        interviewerName: activity.interviewerName,
+        feedback: activity.feedback,
+        rejectionReason: activity.rejectionReason,
+        updatedBy: activity.updatedBy,
+        createdAt: activity.createdAt.toISOString(),
+      },
+    });
+  } catch (err: any) {
+    console.error('[Update Client JD Candidate Decision Error]', err);
+    res.status(500).json({ error: 'Failed to update candidate workflow decision' });
   }
 };

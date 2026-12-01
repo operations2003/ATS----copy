@@ -14,9 +14,6 @@ export async function POST(
     const authHeader = req.headers.get('authorization');
     const body = await req.json();
 
-    const incomingJds = Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []);
-    const updatedPortal = addJdsToPortalMemory(id, incomingJds);
-
     try {
       const res = await fetch(`${backendUrl}/client-portals/${id}/jds`, {
         method: 'POST',
@@ -26,9 +23,16 @@ export async function POST(
         },
         body: JSON.stringify(body)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return NextResponse.json(data, { status: res.status });
+      }
+      const incoming = data.jds || (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []));
+      addJdsToPortalMemory(id, incoming);
       return NextResponse.json(data, { status: res.status });
     } catch {
+      const incomingJds = Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []);
+      const updatedPortal = addJdsToPortalMemory(id, incomingJds);
       return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal });
     }
   } catch (err: any) {
