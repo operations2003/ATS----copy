@@ -47,11 +47,16 @@ export async function POST(req: NextRequest) {
         },
         body: JSON.stringify(body)
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        return NextResponse.json(data, { status: res.status });
+        if (res.status === 400 || res.status === 401 || res.status === 403 || data?.error) {
+          return NextResponse.json(data || { error: `Backend returned HTTP ${res.status}` }, { status: res.status });
+        }
+        // Upstream routing/availability issue (e.g. 404/502/503 from fallback URL): use memory store fallback
+        const saved = saveOrUpdatePortalMemory(body);
+        return NextResponse.json({ success: true, clientPortal: saved });
       }
-      const saved = saveOrUpdatePortalMemory(data.clientPortal || body);
+      const saved = saveOrUpdatePortalMemory(data?.clientPortal || body);
       return NextResponse.json({ success: true, clientPortal: saved }, { status: res.status });
     } catch (backendErr) {
       console.warn('[Next.js /api/client-portals POST] Backend unreachable, saving in memory:', backendErr);

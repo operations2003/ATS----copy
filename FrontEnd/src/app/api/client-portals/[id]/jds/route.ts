@@ -23,11 +23,16 @@ export async function POST(
         },
         body: JSON.stringify(body)
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        return NextResponse.json(data, { status: res.status });
+        if (res.status === 400 || res.status === 401 || res.status === 403 || data?.error) {
+          return NextResponse.json(data || { error: `Backend returned HTTP ${res.status}` }, { status: res.status });
+        }
+        const incomingJds = Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []);
+        const updatedPortal = addJdsToPortalMemory(id, incomingJds);
+        return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal });
       }
-      const incoming = data.jds || (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []));
+      const incoming = data?.jds || (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []));
       addJdsToPortalMemory(id, incoming);
       return NextResponse.json(data, { status: res.status });
     } catch {

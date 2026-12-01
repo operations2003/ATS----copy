@@ -554,7 +554,7 @@ export default function ClientsPage() {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || 'Failed to create client');
+          throw new Error(err.error || err.message || `Failed to create client (HTTP ${res.status})`);
         }
         const saved = await res.json();
         const createdPortalId = saved.clientPortal?.id || newPayload.id;

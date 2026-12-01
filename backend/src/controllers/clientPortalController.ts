@@ -147,8 +147,18 @@ const savePortals = (portals: ClientPortalRecord[]): void => {
 
 loadPortals();
 
+const resolveValidAuditOrgId = async (orgId?: string | null): Promise<string | null> => {
+  if (orgId && orgId.trim()) {
+    const found = await prisma.organization.findUnique({ where: { id: orgId.trim() }, select: { id: true } }).catch(() => null);
+    if (found) return found.id;
+  }
+  const fallback = await prisma.organization.findFirst({ select: { id: true } }).catch(() => null);
+  return fallback?.id || null;
+};
+
 const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
   try {
+    const validOrgId = await resolveValidAuditOrgId(portal.organizationId);
     const existing = await prisma.auditLog.findFirst({
       where: {
         targetType: 'CLIENT_PORTAL',
@@ -159,7 +169,7 @@ const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
       await prisma.auditLog.update({
         where: { id: existing.id },
         data: {
-          organizationId: portal.organizationId || 'org-tasknera',
+          organizationId: validOrgId,
           action: 'CLIENT_PORTAL_UPDATED',
           details: portal as any,
         },
@@ -167,7 +177,7 @@ const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
     } else {
       await prisma.auditLog.create({
         data: {
-          organizationId: portal.organizationId || 'org-tasknera',
+          organizationId: validOrgId,
           action: 'CLIENT_PORTAL_SAVED',
           targetType: 'CLIENT_PORTAL',
           targetId: portal.id,
