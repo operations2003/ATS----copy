@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
@@ -1623,7 +1624,7 @@ export default function ClientsPage() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <h2 className="text-lg font-extrabold text-[#101828]">
-                        {activeClient.clientName} — Job Descriptions &amp; Candidate Pipeline
+                        {activeClient.clientName} — Job Descriptions
                       </h2>
                       {activeClient.targetRole && (
                         <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] whitespace-nowrap">
@@ -1730,7 +1731,7 @@ export default function ClientsPage() {
                       </div>
                     </div>
 
-                    {/* Active JD Details + Recruiter Upload Zone */}
+                    {/* Active JD Details */}
                     {activeJd && (
                       <>
                         <div className="rounded-2xl border border-[#EAECF0] bg-[#F8F9FC] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1738,7 +1739,7 @@ export default function ClientsPage() {
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="text-lg font-extrabold text-[#101828]">{activeJd.title}</h3>
                               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                                Open for Matching CVs
+                                Synced to Jobs &amp; Requisitions
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
@@ -1763,371 +1764,20 @@ export default function ClientsPage() {
                             </div>
                           </div>
 
-                          {/* Recruiter CV Upload CTA */}
                           <div className="shrink-0">
-                            <input
-                              ref={cvInputRef}
-                              type="file"
-                              multiple
-                              accept=".pdf,.docx,.doc,.txt"
-                              className="hidden"
-                              onChange={(e) => handleCvUploadFiles(e.target.files)}
-                            />
-                            <button
-                              type="button"
-                              disabled={isUploadingCvs}
-                              onClick={() => cvInputRef.current?.click()}
-                              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            <Link
+                              href={`/jobs/${encodeURIComponent(activeJd.jobId || activeJd.id)}/candidates`}
+                              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-extrabold shadow-xs transition-all whitespace-nowrap"
                             >
-                              {isUploadingCvs ? (
-                                <>
-                                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                                  <span>{uploadProgressMsg || 'Uploading CVs...'}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                                  </svg>
-                                  <span>Upload Matching CV(s)</span>
-                                </>
-                              )}
-                            </button>
+                              <span>Open in Jobs &amp; Evaluate CVs</span>
+                              <span>→</span>
+                            </Link>
                           </div>
                         </div>
 
                         {showFullJdText && activeJd.description && (
                           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-700 whitespace-pre-wrap max-h-60 overflow-y-auto leading-relaxed">
                             {activeJd.description}
-                          </div>
-                        )}
-
-                        {/* Role-Based CV Upload Visibility Strip (Admin Breakdown / Recruiter Count) */}
-                        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                          {isAdmin ? (
-                            <>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-extrabold text-slate-900">
-                                  Total CVs Uploaded: {candidates.length}
-                                </span>
-                                <span className="text-xs text-slate-400">|</span>
-                                <span className="text-[11px] font-semibold text-slate-600">
-                                  Uploaded by Recruiter:
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setUploaderFilter('ALL')}
-                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                    uploaderFilter === 'ALL'
-                                      ? 'bg-[#3563E9] text-white border-[#3563E9]'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  All ({candidates.length})
-                                </button>
-                                {recruiterBreakdown.map((rec) => (
-                                  <button
-                                    key={rec.key}
-                                    type="button"
-                                    onClick={() =>
-                                      setUploaderFilter((prev) => (prev === rec.key ? 'ALL' : rec.key))
-                                    }
-                                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                      uploaderFilter === rec.key
-                                        ? 'bg-[#3563E9] text-white border-[#3563E9]'
-                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                    }`}
-                                    title={`${rec.name}${rec.email ? ` (${rec.email})` : ''} — ${rec.pending} Pending, ${rec.interview} Interview, ${rec.selected} Selected`}
-                                  >
-                                    {rec.name}: {rec.count} CV{rec.count === 1 ? '' : 's'}
-                                  </button>
-                                ))}
-                              </div>
-                            </>
-                          ) : (
-                            <>
-                              <div className="flex flex-wrap items-center gap-2.5">
-                                <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
-                                  You Uploaded: {myUploadedCandidates.length} CV{myUploadedCandidates.length === 1 ? '' : 's'}
-                                </span>
-                                <span className="text-xs font-semibold text-slate-600">
-                                  {myUploadedStats.pendingReview} Pending · {myUploadedStats.sentForInterview} Interview · {myUploadedStats.selected} Selected
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setUploaderFilter('ALL')}
-                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                    uploaderFilter === 'ALL'
-                                      ? 'bg-[#101828] text-white border-[#101828]'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  All JD CVs ({candidates.length})
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setUploaderFilter('MINE')}
-                                  className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                    uploaderFilter === 'MINE'
-                                      ? 'bg-emerald-600 text-white border-emerald-600'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  My Uploads ({myUploadedCandidates.length})
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-
-                        {/* Filter Tabs & Search */}
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {(
-                              [
-                                { key: 'ALL', label: `All (${jdStats.total})` },
-                                { key: 'PENDING_REVIEW', label: `Pending Review (${jdStats.pendingReview})` },
-                                { key: 'SENT_FOR_INTERVIEW', label: `Sent for Interview (${jdStats.sentForInterview})` },
-                                { key: 'SELECTED', label: `Selected (${jdStats.selected})` },
-                                { key: 'NOT_SENT', label: `Not Sent (${jdStats.notSent})` },
-                                { key: 'REJECTED', label: `Rejected (${jdStats.rejected})` },
-                              ] as const
-                            ).map((tab) => (
-                              <button
-                                key={tab.key}
-                                type="button"
-                                onClick={() => setStatusFilter(tab.key)}
-                                className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                  statusFilter === tab.key
-                                    ? 'bg-[#101828] text-white border-[#101828]'
-                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                                }`}
-                              >
-                                {tab.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search candidate, skill, or recruiter..."
-                            className="w-full md:w-64 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium outline-none focus:border-[#3563E9]"
-                          />
-                        </div>
-
-                        {/* Submitted CVs Table */}
-                        {isLoadingCandidates ? (
-                          <div className="py-10 text-center text-xs text-slate-500">
-                            Loading submitted CVs...
-                          </div>
-                        ) : filteredCandidates.length === 0 ? (
-                          <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-10 text-center">
-                            <p className="text-sm font-bold text-slate-800 mb-1">
-                              {candidates.length === 0
-                                ? `No CVs uploaded yet for "${activeJd.title}"`
-                                : 'No candidates match the active filter'}
-                            </p>
-                            <p className="text-xs text-slate-500 mb-4">
-                              Recruiters can click &ldquo;Upload Matching CV(s)&rdquo; above to submit candidate resumes for Admin review.
-                            </p>
-                            {candidates.length === 0 && (
-                              <button
-                                type="button"
-                                onClick={() => cvInputRef.current?.click()}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                              >
-                                + Upload Matching CV(s)
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="border border-slate-200 rounded-2xl overflow-hidden">
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left border-collapse">
-                                <thead>
-                                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                                    <th className="pl-5 pr-3 py-3.5 whitespace-nowrap">Candidate</th>
-                                    <th className="px-3 py-3.5 whitespace-nowrap">Submitted By</th>
-                                    <th className="px-3 py-3.5 whitespace-nowrap">Experience &amp; Role</th>
-                                    <th className="px-3 py-3.5 text-center whitespace-nowrap">ATS Match</th>
-                                    <th className="px-3 py-3.5 text-center whitespace-nowrap">Stage Status</th>
-                                    <th className="pl-3 pr-5 py-3.5 text-right whitespace-nowrap">
-                                      {isAdmin ? 'Admin Decision' : 'Outcome / Details'}
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 text-xs">
-                                  {filteredCandidates.map((cand) => {
-                                    const meta = WORKFLOW_STATUS_META[cand.workflowStatus] || WORKFLOW_STATUS_META.PENDING_REVIEW;
-                                    const isOwnUpload = isCandidateUploadedByMe(cand);
-                                    const isHigh = cand.atsScore >= 75;
-                                    const isLow = cand.atsScore < 50;
-
-                                    return (
-                                      <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">
-                                        {/* Candidate */}
-                                        <td className="pl-5 pr-3 py-4">
-                                          <div className="flex items-center gap-3">
-                                            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                                              {(cand.name || 'C').charAt(0).toUpperCase()}
-                                            </div>
-                                            <div className="min-w-0">
-                                              <button
-                                                type="button"
-                                                onClick={() => setProfileModalCandidate(cand)}
-                                                className="font-extrabold text-slate-900 hover:text-[#3563E9] text-sm cursor-pointer text-left truncate block max-w-[200px]"
-                                              >
-                                                {cand.name}
-                                              </button>
-                                              <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
-                                                {cand.location || cand.email || cand.fileName}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        </td>
-
-                                        {/* Submitted By Recruiter */}
-                                        <td className="px-3 py-4 whitespace-nowrap">
-                                          <div className="flex items-center gap-1.5">
-                                            <span className="font-bold text-slate-800">
-                                              {cand.uploadedBy?.name || 'Recruiter'}
-                                            </span>
-                                            {isOwnUpload && (
-                                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                                                You
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="text-[11px] text-slate-400">
-                                            {new Date(cand.uploadedAt).toLocaleDateString(undefined, {
-                                              month: 'short',
-                                              day: 'numeric',
-                                            })}
-                                          </div>
-                                        </td>
-
-                                        {/* Experience & Role */}
-                                        <td className="px-3 py-4">
-                                          <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-mono font-bold text-slate-800 whitespace-nowrap mb-1">
-                                            {cand.totalExperience || '0 yrs'}
-                                          </span>
-                                          <div className="font-semibold text-slate-700 truncate max-w-[190px]">
-                                            {cand.currentTitle || 'Candidate'}
-                                          </div>
-                                        </td>
-
-                                        {/* ATS Score */}
-                                        <td className="px-3 py-4 text-center whitespace-nowrap">
-                                          <span
-                                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border whitespace-nowrap shrink-0 ${
-                                              isHigh
-                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                                : isLow
-                                                ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                                : 'bg-amber-50 text-amber-800 border-amber-300'
-                                            }`}
-                                          >
-                                            <span
-                                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                isHigh ? 'bg-emerald-500' : isLow ? 'bg-rose-500' : 'bg-amber-500'
-                                              }`}
-                                            />
-                                            <span>{cand.atsScore}% Match</span>
-                                          </span>
-                                        </td>
-
-                                        {/* Workflow Status Pill */}
-                                        <td className="px-3 py-4 text-center whitespace-nowrap">
-                                          <div className="inline-flex flex-col items-center gap-0.5">
-                                            <span
-                                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 ${meta.bg}`}
-                                            >
-                                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dot}`} />
-                                              <span>{meta.label}</span>
-                                            </span>
-                                            {cand.workflowStatus === 'SENT_FOR_INTERVIEW' && cand.interviewRound && (
-                                              <span className="text-[10px] text-blue-700 font-semibold">
-                                                {cand.interviewRound}
-                                              </span>
-                                            )}
-                                          </div>
-                                        </td>
-
-                                        {/* Admin Decision Actions / Recruiter View */}
-                                        <td className="pl-3 pr-5 py-4 text-right whitespace-nowrap">
-                                          <div className="inline-flex items-center justify-end gap-1.5">
-                                            {isAdmin && cand.workflowStatus === 'PENDING_REVIEW' && (
-                                              <>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openDecisionModal(cand, 'SENT_FOR_INTERVIEW')}
-                                                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                                                >
-                                                  Send for Interview
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openDecisionModal(cand, 'NOT_SENT')}
-                                                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-200 cursor-pointer whitespace-nowrap shrink-0"
-                                                >
-                                                  Do Not Send
-                                                </button>
-                                              </>
-                                            )}
-
-                                            {isAdmin && cand.workflowStatus === 'SENT_FOR_INTERVIEW' && (
-                                              <>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openDecisionModal(cand, 'SELECTED')}
-                                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                                                >
-                                                  Mark Selected
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openDecisionModal(cand, 'REJECTED')}
-                                                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                                                >
-                                                  Mark Rejected
-                                                </button>
-                                              </>
-                                            )}
-
-                                            {isAdmin &&
-                                              (cand.workflowStatus === 'SELECTED' ||
-                                                cand.workflowStatus === 'REJECTED' ||
-                                                cand.workflowStatus === 'NOT_SENT') && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openDecisionModal(cand, 'SENT_FOR_INTERVIEW')}
-                                                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-200 cursor-pointer whitespace-nowrap shrink-0"
-                                                >
-                                                  Update Stage
-                                                </button>
-                                              )}
-
-                                            <button
-                                              type="button"
-                                              onClick={() => setProfileModalCandidate(cand)}
-                                              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                                            >
-                                              View CV
-                                            </button>
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
                           </div>
                         )}
                       </>
