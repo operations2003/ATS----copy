@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import CandidateSubmitDetailsModal from '@/components/evaluation/CandidateSubmitDetailsModal';
 
 // ── Types & Interfaces ────────────────────────────────────────────────────────
 export type CvItemStatus =
@@ -125,6 +126,7 @@ export default function BatchCVUploadPage() {
   const [uploadProgressPercentage, setUploadProgressPercentage] = useState(0);
   const [validationAlert, setValidationAlert] = useState<{ message: string; type: 'warning' | 'error' | 'info' } | null>(null);
   const [decisionUpdatingId, setDecisionUpdatingId] = useState<string | null>(null);
+  const [submitModalItem, setSubmitModalItem] = useState<BatchFileItem | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -1209,13 +1211,13 @@ export default function BatchCVUploadPage() {
                                 <button
                                   type="button"
                                   disabled={decisionUpdatingId === item.candidateId}
-                                  onClick={() => handleCandidateDecision(item, 'SUBMIT')}
+                                  onClick={() => setSubmitModalItem(item)}
                                   className={`px-2.5 py-1 rounded-lg font-bold text-xs border transition-colors cursor-pointer ${
                                     item.decision === 'SUBMIT'
                                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                                       : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200'
                                   }`}
-                                  title="Submit candidate for this requisition"
+                                  title="Fill details & submit candidate for this requisition"
                                 >
                                   {item.decision === 'SUBMIT' ? '✓ Submitted' : '✓ Submit'}
                                 </button>
@@ -1310,6 +1312,34 @@ export default function BatchCVUploadPage() {
           </div>
         </div>
       </main>
+
+      <CandidateSubmitDetailsModal
+        isOpen={Boolean(submitModalItem)}
+        onClose={() => setSubmitModalItem(null)}
+        candidate={
+          submitModalItem?.candidateId
+            ? {
+                id: submitModalItem.candidateId,
+                name: submitModalItem.candidateName || submitModalItem.name.replace(/\.(pdf|docx?|txt)$/i, ''),
+                email: submitModalItem.candidateEmail || '',
+                atsScore: submitModalItem.atsScore ?? null,
+              }
+            : null
+        }
+        job={{
+          id: jobId,
+          title: job?.position || '',
+          client: job?.client || '',
+        }}
+        token={token}
+        onSubmitted={async (saved) => {
+          if (submitModalItem) {
+            const updatedItem = { ...submitModalItem, candidateName: saved.name || submitModalItem.candidateName };
+            await handleCandidateDecision(updatedItem, 'SUBMIT');
+          }
+          setSubmitModalItem(null);
+        }}
+      />
 
       <Footer />
     </div>

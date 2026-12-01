@@ -23,6 +23,12 @@ import {
   evaluateCandidateJobController
 } from '../controllers/evaluationController';
 import { getCandidateDecisionIntelligenceController } from '../controllers/decisionIntelligenceController';
+import {
+  saveCandidateSubmissionDetails,
+  getAllCandidateSubmissionDetails,
+  getCandidateSubmissionDetailById,
+  deleteCandidateSubmissionDetail,
+} from '../controllers/candidateDetailsController';
 
 import { protect, optionalProtect } from '../middleware/authMiddleware';
 
@@ -35,6 +41,13 @@ const router = Router();
 
 // Retrieve all candidates in central candidate pool (scoped to organization)
 router.get('/', protect, getAllCandidates);
+
+// Candidate Submission Details (15-field form saved on Submit)
+router.get('/submission-details', protect, getAllCandidateSubmissionDetails);
+router.post('/submission-details', protect, saveCandidateSubmissionDetails);
+router.delete('/submission-details/:id', protect, deleteCandidateSubmissionDetail);
+router.get('/:candidateId/submission-details', protect, getCandidateSubmissionDetailById);
+router.post('/:candidateId/submission-details', protect, saveCandidateSubmissionDetails);
 
 // Bulk upload CVs directly to candidate pool
 router.post('/upload', protect, upload.any(), uploadCandidateCVs);

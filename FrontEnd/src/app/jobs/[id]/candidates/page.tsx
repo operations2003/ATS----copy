@@ -22,6 +22,7 @@ import {
 } from '@/utils/requirementUtils';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
 import HireIQCandidateCompareAndSubmitModal, { CandidateComparisonItem } from '@/components/evaluation/HireIQCandidateCompareAndSubmitModal';
+import CandidateSubmitDetailsModal, { CandidateSubmissionDetails } from '@/components/evaluation/CandidateSubmitDetailsModal';
 import { RequirementStatus, ConfidenceLevel } from '@/types';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
@@ -685,6 +686,7 @@ export default function JobCandidatesPage() {
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
   const [compareModalTab, setCompareModalTab] = useState<'compare' | 'submit'>('compare');
+  const [submitFormCandidate, setSubmitFormCandidate] = useState<any | null>(null);
 
   const handleToggleSelectCandidate = (candId: string) => {
     setSelectedCandidateIds(prev =>
@@ -772,12 +774,60 @@ export default function JobCandidatesPage() {
     return 'REVIEW';
   }, [candidateDecisions, jobId]);
 
-  // Handler to update candidate decision tag manually via dropdown
-  const handleUpdateDecision = async (candidateId: string, newDecision: 'REVIEW' | 'SUBMIT' | 'REJECT') => {
+  // Intercept 'SUBMIT' selection to collect candidate details via popup form
+  const requestCandidateDecision = (candidate: any, nextDecision: 'REVIEW' | 'SUBMIT' | 'REJECT') => {
+    if (!candidate?.id) return;
+    if (nextDecision === 'SUBMIT') {
+      setSubmitFormCandidate(candidate);
+      return;
+    }
+    handleUpdateDecision(candidate.id, nextDecision);
+  };
+
+  // Handler to update candidate decision tag manually via dropdown or Submit/Reject buttons
+  const handleUpdateDecision = async (
+    candidateId: string,
+    newDecision: 'REVIEW' | 'SUBMIT' | 'REJECT',
+    savedDetails?: CandidateSubmissionDetails
+  ) => {
     setCandidateDecisions(prev => ({ ...prev, [candidateId]: newDecision }));
-    setCandidates(prev => prev.map(cand => (cand.id === candidateId ? { ...cand, decision: newDecision } : cand)));
+    setCandidates(prev =>
+      prev.map(cand =>
+        cand.id === candidateId
+          ? {
+              ...cand,
+              decision: newDecision,
+              ...(savedDetails
+                ? {
+                    name: savedDetails.name || cand.name,
+                    email: savedDetails.email || cand.email,
+                    phone: savedDetails.contactNumber || cand.phone,
+                    location: savedDetails.currentLocation || cand.location,
+                    totalExperience: savedDetails.experience || cand.totalExperience,
+                  }
+                : {}),
+            }
+          : cand
+      )
+    );
     if (selectedCandidate?.id === candidateId) {
-      setSelectedCandidate((prev: any) => (prev ? { ...prev, decision: newDecision } : null));
+      setSelectedCandidate((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              decision: newDecision,
+              ...(savedDetails
+                ? {
+                    name: savedDetails.name || prev.name,
+                    email: savedDetails.email || prev.email,
+                    phone: savedDetails.contactNumber || prev.phone,
+                    location: savedDetails.currentLocation || prev.location,
+                    totalExperience: savedDetails.experience || prev.totalExperience,
+                  }
+                : {}),
+            }
+          : null
+      );
     }
 
     if (typeof window !== 'undefined') {
@@ -2670,25 +2720,25 @@ export default function JobCandidatesPage() {
                           <div className="inline-flex flex-col items-center gap-1.5">
                             <DecisionTagDropdown
                               value={getCandidateDecision(c)}
-                              onChange={(newVal) => handleUpdateDecision(c.id, newVal)}
+                              onChange={(newVal) => requestCandidateDecision(c, newVal)}
                             />
                             {(c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') && (
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => handleUpdateDecision(c.id, 'SUBMIT')}
+                                  onClick={() => requestCandidateDecision(c, 'SUBMIT')}
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
                                     getCandidateDecision(c) === 'SUBMIT'
                                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
                                       : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                                   }`}
-                                  title="Submit candidate"
+                                  title="Fill candidate details & submit"
                                 >
                                   ✓ Submit
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleUpdateDecision(c.id, 'REJECT')}
+                                  onClick={() => requestCandidateDecision(c, 'REJECT')}
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
                                     getCandidateDecision(c) === 'REJECT'
                                       ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
@@ -2904,7 +2954,7 @@ export default function JobCandidatesPage() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => handleUpdateDecision(selectedCandidate.id, 'SUBMIT')}
+                    onClick={() => requestCandidateDecision(selectedCandidate, 'SUBMIT')}
                     className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg border transition-all shadow-2xs cursor-pointer flex items-center gap-1 ${
                       getCandidateDecision(selectedCandidate) === 'SUBMIT'
                         ? 'bg-emerald-600 text-white border-emerald-600'
@@ -2915,7 +2965,7 @@ export default function JobCandidatesPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleUpdateDecision(selectedCandidate.id, 'REJECT')}
+                    onClick={() => requestCandidateDecision(selectedCandidate, 'REJECT')}
                     className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg border transition-all shadow-2xs cursor-pointer flex items-center gap-1 ${
                       getCandidateDecision(selectedCandidate) === 'REJECT'
                         ? 'bg-rose-600 text-white border-rose-600'
@@ -3026,6 +3076,44 @@ export default function JobCandidatesPage() {
           }}
           selectedCandidates={comparisonCandidates}
           defaultTab={compareModalTab}
+        />
+
+        {/* Candidate Submission Details Form Popup (on Submit) */}
+        <CandidateSubmitDetailsModal
+          isOpen={Boolean(submitFormCandidate)}
+          onClose={() => setSubmitFormCandidate(null)}
+          candidate={
+            submitFormCandidate
+              ? {
+                  id: submitFormCandidate.id,
+                  name: submitFormCandidate.name || '',
+                  email: submitFormCandidate.email || '',
+                  phone: submitFormCandidate.phone || '',
+                  location: submitFormCandidate.location || '',
+                  experience: submitFormCandidate.totalExperience || '',
+                  languages: Array.isArray(submitFormCandidate.languages)
+                    ? submitFormCandidate.languages.join(', ')
+                    : (submitFormCandidate.languages || ''),
+                  qualification:
+                    Array.isArray(submitFormCandidate.education) && submitFormCandidate.education.length > 0
+                      ? submitFormCandidate.education.map((e: any) => e.degree || e.field).filter(Boolean).join(', ')
+                      : '',
+                  atsScore: Math.round(submitFormCandidate.matchScore ?? submitFormCandidate.atsScore ?? 0),
+                }
+              : null
+          }
+          job={{
+            id: jobId,
+            title: job?.position || '',
+            client: job?.client || '',
+          }}
+          token={token}
+          onSubmitted={async (saved) => {
+            if (submitFormCandidate?.id) {
+              await handleUpdateDecision(submitFormCandidate.id, 'SUBMIT', saved);
+            }
+            setSubmitFormCandidate(null);
+          }}
         />
 
       </main>
