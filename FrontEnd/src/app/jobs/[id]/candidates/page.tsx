@@ -9,7 +9,6 @@ import { useAuth } from '@/context/AuthContext';
 import MatchBadge from '@/components/evaluation/MatchBadge';
 import ScoreCard from '@/components/evaluation/ScoreCard';
 import RequirementTable from '@/components/evaluation/RequirementTable';
-import DecisionTagDropdown from '@/components/evaluation/DecisionTagDropdown';
 import HireIQDecisionIntelligence from '@/components/evaluation/HireIQDecisionIntelligence';
 import CandidateExecutiveSummary from '@/components/evaluation/CandidateExecutiveSummary';
 import {
@@ -761,18 +760,20 @@ export default function JobCandidatesPage() {
     }
   }, [selectedCandidate?.id, jobId, token, backendUrl]);
 
-  // Helper to get effective decision tag for a candidate ('REVIEW' | 'SUBMIT' | 'REJECT')
-  const getCandidateDecision = useCallback((c: any): 'REVIEW' | 'SUBMIT' | 'REJECT' => {
-    if (!c) return 'REVIEW';
-    if (c.id && candidateDecisions[c.id]) return candidateDecisions[c.id];
+  // Helper to get effective explicit decision ('SUBMIT' | 'REJECT' | null)
+  const getCandidateDecision = useCallback((c: any): 'SUBMIT' | 'REJECT' | null => {
+    if (!c) return null;
+    if (c.id && candidateDecisions[c.id]) {
+      if (candidateDecisions[c.id] === 'SUBMIT' || candidateDecisions[c.id] === 'REJECT') {
+        return candidateDecisions[c.id] as 'SUBMIT' | 'REJECT';
+      }
+      return null;
+    }
     const raw = String(c.decision || c.recommendation || '').toUpperCase().trim();
     if (raw === 'ACCEPT' || raw === 'SUBMIT' || raw === 'SHORTLISTED' || raw === 'SELECTED') return 'SUBMIT';
     if (raw === 'REJECT' || raw === 'REJECTED' || raw === 'DO NOT SUBMIT') return 'REJECT';
-    if (raw === 'REVIEW') return 'REVIEW';
-    const score = Number(c.atsScore ?? c.matchScore ?? c.evaluation?.atsScore ?? c.evaluation?.score);
-    if (Number.isFinite(score)) return score >= 80 ? 'SUBMIT' : score >= 60 ? 'REVIEW' : 'REJECT';
-    return 'REVIEW';
-  }, [candidateDecisions, jobId]);
+    return null;
+  }, [candidateDecisions]);
 
   // Intercept 'SUBMIT' selection to collect candidate details via popup form
   const requestCandidateDecision = (candidate: any, nextDecision: 'REVIEW' | 'SUBMIT' | 'REJECT') => {
@@ -1705,12 +1706,13 @@ export default function JobCandidatesPage() {
         'MINIMAL MATCH'
       );
 
-      const autoDecision: 'SUBMIT' | 'REVIEW' | 'REJECT' =
-        finalScore >= 80 ? 'SUBMIT' :
-        finalScore >= 60 ? 'REVIEW' :
-        'REJECT';
-
-      const effectiveDecision = autoDecision;
+      const rawStored = String((c as any).decision || '').toUpperCase().trim();
+      const effectiveDecision =
+        rawStored === 'SUBMIT' || rawStored === 'ACCEPT' || rawStored === 'SHORTLISTED'
+          ? 'SUBMIT'
+          : rawStored === 'REJECT' || rawStored === 'DO NOT SUBMIT' || rawStored === 'REJECTED'
+          ? 'REJECT'
+          : '';
 
       const expDetails = getNumericExperienceDetails(c);
 
@@ -1727,7 +1729,7 @@ export default function JobCandidatesPage() {
         matchResult,
         requirementEvals,
         decision: effectiveDecision,
-        recommendation: (c as any).recommendation || (effectiveDecision === 'SUBMIT' ? 'ACCEPT' : effectiveDecision === 'REJECT' ? 'REJECT' : 'REVIEW'),
+        recommendation: (c as any).recommendation || effectiveDecision || 'REVIEW',
       };
     });
   }, [uniqueCandidates, job]);
@@ -2036,7 +2038,7 @@ export default function JobCandidatesPage() {
           location: c.location,
           totalExperienceYears: expInfo.years || 0,
           score: c.matchScore ?? 0,
-          decisionTag: getCandidateDecision(c),
+          decisionTag: getCandidateDecision(c) || 'PENDING',
           matchResult: (c as any).matchResult,
           skills: c.skills || [],
           noticePeriod: (c as any).noticePeriod || '30 Days',
@@ -2557,7 +2559,7 @@ export default function JobCandidatesPage() {
                     <th className="px-4 py-3.5 min-w-[185px] whitespace-nowrap">Experience & History</th>
                     <th className="px-4 py-3.5 hidden lg:table-cell min-w-[180px] max-w-[230px]">Current Role</th>
                     <th className="px-4 py-3.5 text-center whitespace-nowrap">ATS Score</th>
-                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Decision Tag</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Decision</th>
                     <th className="px-4 py-3.5 text-center whitespace-nowrap">Status</th>
                     <th className="pl-4 pr-5 py-3.5 text-right whitespace-nowrap">Action</th>
                   </tr>
@@ -2715,42 +2717,38 @@ export default function JobCandidatesPage() {
                           })()}
                         </td>
 
-                        {/* Manual Decision Tag Dropdown & Submit/Reject actions once evaluation completes */}
+                        {/* Direct Submit / Reject actions once CV evaluation completes */}
                         <td className="px-4 py-4 text-center whitespace-nowrap">
-                          <div className="inline-flex flex-col items-center gap-1.5">
-                            <DecisionTagDropdown
-                              value={getCandidateDecision(c)}
-                              onChange={(newVal) => requestCandidateDecision(c, newVal)}
-                            />
-                            {(c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') && (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => requestCandidateDecision(c, 'SUBMIT')}
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
-                                    getCandidateDecision(c) === 'SUBMIT'
-                                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                  }`}
-                                  title="Fill candidate details & submit"
-                                >
-                                  ✓ Submit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => requestCandidateDecision(c, 'REJECT')}
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition-all cursor-pointer ${
-                                    getCandidateDecision(c) === 'REJECT'
-                                      ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                                      : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                                  }`}
-                                  title="Reject candidate"
-                                >
-                                  ✕ Reject
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                          {(c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => requestCandidateDecision(c, 'SUBMIT')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${
+                                  getCandidateDecision(c) === 'SUBMIT'
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                }`}
+                                title="Fill candidate details & submit"
+                              >
+                                {getCandidateDecision(c) === 'SUBMIT' ? '✓ Submitted' : '✓ Submit'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => requestCandidateDecision(c, 'REJECT')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${
+                                  getCandidateDecision(c) === 'REJECT'
+                                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                                }`}
+                                title="Reject candidate"
+                              >
+                                {getCandidateDecision(c) === 'REJECT' ? '✕ Rejected' : '✕ Reject'}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">Pending</span>
+                          )}
                         </td>
 
                         {/* Parsing Status */}
@@ -2926,7 +2924,7 @@ export default function JobCandidatesPage() {
                     fallbackCandidateName={selectedCandidate.name}
                     fallbackJobTitle={job?.position}
                     fallbackScore={Math.round(selectedCandidate.matchScore ?? selectedCandidate.atsScore ?? 0)}
-                    fallbackRecommendation={getCandidateDecision(selectedCandidate)}
+                    fallbackRecommendation={getCandidateDecision(selectedCandidate) || 'REVIEW'}
                     fallbackCandidate={selectedCandidate}
                   />
                 )}

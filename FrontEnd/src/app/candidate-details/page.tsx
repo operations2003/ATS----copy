@@ -4,9 +4,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import CandidateSubmitDetailsModal, {
   CandidateSubmissionDetails,
 } from '@/components/evaluation/CandidateSubmitDetailsModal';
+
+const LOCAL_DETAILS_KEY = 'tasknera_candidate_details_v1';
 
 export default function CandidateDetailsPage() {
   const { token, isAuthenticated } = useAuth();
@@ -28,15 +31,37 @@ export default function CandidateDetailsPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/candidate-details', {
+      const primaryBase = getResolvedBackendUrl();
+      const reqInit: RequestInit = {
         headers: { Authorization: `Bearer ${authToken}` },
         cache: 'no-store',
-      });
+      };
+      let res = await fetch(`${primaryBase}/candidates/submission-details`, reqInit).catch(() => null);
+      if (!res || (primaryBase !== '/api' && (res.status === 404 || res.status >= 502))) {
+        res = await fetch('/api/candidate-details', reqInit);
+      }
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to load candidate details');
       }
-      const list = Array.isArray(data.details) ? data.details : [];
+
+      let list: CandidateSubmissionDetails[] = Array.isArray(data.details) ? data.details : [];
+      if (typeof window !== 'undefined') {
+        try {
+          if (data.fallback) {
+            const rawLocal = localStorage.getItem(LOCAL_DETAILS_KEY);
+            const localList: CandidateSubmissionDetails[] = rawLocal ? JSON.parse(rawLocal) : [];
+            if (Array.isArray(localList) && localList.length > 0) {
+              const seen = new Set(list.map((item) => item.id));
+              list = [...list, ...localList.filter((item) => !seen.has(item.id))];
+            }
+          } else {
+            localStorage.setItem(LOCAL_DETAILS_KEY, JSON.stringify(list));
+          }
+        } catch {}
+      }
+
       setDetails(list);
       setSelectedDetail((prev) => {
         if (!prev) return null;

@@ -1,6 +1,45 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
+
+const LOCAL_DETAILS_KEY = 'tasknera_candidate_details_v1';
+
+const saveLocalCandidateDetail = (detail: CandidateSubmissionDetails) => {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
+    const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
+    const safeList = Array.isArray(list) ? list : [];
+    const idx = safeList.findIndex(
+      (d) => d.id === detail.id || (d.candidateId === detail.candidateId && (!detail.jobId || d.jobId === detail.jobId))
+    );
+    if (idx >= 0) {
+      safeList[idx] = { ...safeList[idx], ...detail };
+    } else {
+      safeList.unshift(detail);
+    }
+    localStorage.setItem(LOCAL_DETAILS_KEY, JSON.stringify(safeList));
+  } catch {}
+};
+
+const requestDetailsEndpoint = async (path: string, init?: RequestInit): Promise<Response> => {
+  const primaryBase = getResolvedBackendUrl();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const proxyPath = normalizedPath.replace(/^\/candidates\/submission-details/, '/candidate-details');
+  try {
+    const res = await fetch(`${primaryBase}${normalizedPath}`, init);
+    if (primaryBase !== '/api' && (res.status === 404 || res.status >= 502)) {
+      return fetch(`/api${proxyPath}`, init);
+    }
+    return res;
+  } catch (err) {
+    if (primaryBase !== '/api') {
+      return fetch(`/api${proxyPath}`, init);
+    }
+    throw err;
+  }
+};
 
 export interface CandidateSubmissionDetails {
   id: string;
@@ -106,14 +145,25 @@ export default function CandidateSubmitDetailsModal({
     let cancelled = false;
     setIsLoadingExisting(true);
     const qs = job?.id ? `?jobId=${encodeURIComponent(job.id)}` : '';
-    fetch(`/api/candidate-details/${encodeURIComponent(candidate.id)}${qs}`, {
+    requestDetailsEndpoint(`/candidates/${encodeURIComponent(candidate.id)}/submission-details${qs}`, {
       headers: { Authorization: `Bearer ${authToken}` },
       cache: 'no-store',
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data?.detail) return;
-        const d = data.detail as CandidateSubmissionDetails;
+        if (cancelled) return;
+        let d = data?.detail as CandidateSubmissionDetails | undefined;
+        if (!d && typeof window !== 'undefined') {
+          try {
+            const raw = localStorage.getItem(LOCAL_DETAILS_KEY);
+            const list: CandidateSubmissionDetails[] = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(list)) {
+              d = list.find((item) => item.candidateId === candidate.id && (!job?.id || item.jobId === job.id)) ||
+                  list.find((item) => item.candidateId === candidate.id);
+            }
+          } catch {}
+        }
+        if (!d) return;
         setForm({
           name: d.name || candidate.name || '',
           fatherName: d.fatherName || '',
@@ -137,16 +187,16 @@ export default function CandidateSubmitDetailsModal({
         if (!cancelled) setIsLoadingExisting(false);
       });
 
-    return () => {
-      cancelled = true;
+      return () => {
+        cancelled = true;
+      };
+    }, [isOpen, candidate, job?.id, job?.title, token]);
+
+    if (!isOpen || !candidate) return null;
+
+    const updateField = (key: keyof typeof INITIAL_FORM, value: string) => {
+      setForm((prev) => ({ ...prev, [key]: value }));
     };
-  }, [isOpen, candidate, job?.id, job?.title, token]);
-
-  if (!isOpen || !candidate) return null;
-
-  const updateField = (key: keyof typeof INITIAL_FORM, value: string) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,14 +204,6 @@ export default function CandidateSubmitDetailsModal({
 
     if (!form.name.trim()) {
       setError('Candidate Name is required.');
-      return;
-    }
-    if (!form.contactNumber.trim()) {
-      setError('Contact number is required.');
-      return;
-    }
-    if (!form.email.trim()) {
-      setError('Email ID is required.');
       return;
     }
 
@@ -179,7 +221,14 @@ export default function CandidateSubmitDetailsModal({
         panNumber: form.panNumber.trim().toUpperCase(),
       };
 
-      const res = await fetch('/api/candidate-details', {
+      let savedDetail: CandidateSubmissionDetails = {
+        id: job?.id ? `${candidate.id}:::${job.id}` : candidate.id,
+        ...payload,
+        submittedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const res = await requestDetailsEndpoint('/candidates/submission-details', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -193,7 +242,15 @@ export default function CandidateSubmitDetailsModal({
         throw new Error(data?.error || 'Failed to save candidate details.');
       }
 
-      await onSubmitted(data.detail || payload);
+      if (data?.detail) {
+        savedDetail = data.detail;
+      }
+      saveLocalCandidateDetail(savedDetail);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { candidateId: candidate.id, decision: 'SUBMIT' } }));
+      }
+
+      await onSubmitted(savedDetail);
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Could not submit candidate details.');
@@ -213,41 +270,41 @@ export default function CandidateSubmitDetailsModal({
         className="bg-white w-full max-w-3xl rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
-                Candidate Submission Details Form
-              </h2>
+          {/* Header */}
+          <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
+                  Candidate Submission Details Form
+                </h2>
+              </div>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Complete candidate profile before submitting
+                {job?.title ? ` for ${job.title}` : ''}
+                {job?.client ? ` (${job.client})` : ''}
+              </p>
             </div>
-            <p className="text-xs text-slate-300 mt-0.5">
-              Complete candidate profile before submitting
-              {job?.title ? ` for ${job.title}` : ''}
-              {job?.client ? ` (${job.client})` : ''}
-            </p>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Close form"
+            >
+              ✕
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-            title="Close form"
-          >
-            ✕
-          </button>
-        </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
-          {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
-              {error}
-            </div>
-          )}
+          {/* Form Body */}
+          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                {error}
+              </div>
+            )}
 
-          {isLoadingExisting && (
+            {isLoadingExisting && (
             <div className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
               Loading saved candidate details...
             </div>
@@ -283,11 +340,10 @@ export default function CandidateSubmitDetailsModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Contact Number <span className="text-rose-500">*</span>
+                Contact Number
               </label>
               <input
-                type="tel"
-                required
+                type="text"
                 value={form.contactNumber}
                 onChange={(e) => updateField('contactNumber', e.target.value)}
                 placeholder="+91 9876543210"
@@ -300,7 +356,7 @@ export default function CandidateSubmitDetailsModal({
                 Alt. Mobile Number
               </label>
               <input
-                type="tel"
+                type="text"
                 value={form.altMobileNumber}
                 onChange={(e) => updateField('altMobileNumber', e.target.value)}
                 placeholder="Alternate mobile number"
@@ -310,11 +366,10 @@ export default function CandidateSubmitDetailsModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Email ID <span className="text-rose-500">*</span>
+                Email ID
               </label>
               <input
-                type="email"
-                required
+                type="text"
                 value={form.email}
                 onChange={(e) => updateField('email', e.target.value)}
                 placeholder="candidate@email.com"

@@ -179,7 +179,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
         where: { id: existingLog.id },
         data: {
           organizationId: validOrgId,
-          userId: isUuid(req.user.userId) ? req.user.userId : existingLog.userId,
+          userId: submitterUser?.id || existingLog.userId || null,
           action: 'CANDIDATE_DETAILS_UPDATED',
           targetId,
           details: record as any,
@@ -189,7 +189,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       await prisma.auditLog.create({
         data: {
           organizationId: validOrgId,
-          userId: isUuid(req.user.userId) ? req.user.userId : null,
+          userId: submitterUser?.id || null,
           action: 'CANDIDATE_DETAILS_SUBMITTED',
           targetType: TARGET_TYPE,
           targetId,
@@ -344,7 +344,7 @@ export const getCandidateSubmissionDetailById = async (req: AuthRequest, res: Re
       return;
     }
 
-    res.status(404).json({ error: 'Candidate details not found', detail: null });
+    res.status(200).json({ success: true, detail: null });
   } catch (err: any) {
     console.error('[Get Single Candidate Detail Error]', err);
     res.status(500).json({ error: 'Failed to load candidate detail' });
