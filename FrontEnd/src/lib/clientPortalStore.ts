@@ -1,5 +1,6 @@
 export interface ClientJdItem {
   id: string;
+  jobId?: string;
   title: string;
   department?: string;
   client?: string;
@@ -26,6 +27,8 @@ export interface ClientPortalItem {
   targetRole?: string;
   contactName?: string;
   clientEmail?: string;
+  clientPhone?: string;
+  welcomeNote?: string;
   token: string;
   shareUrl: string;
   expiresAt?: string;
@@ -86,8 +89,11 @@ export const saveOrUpdatePortalMemory = (portal: Partial<ClientPortalItem> & { c
     const newPortal: ClientPortalItem = {
       id: portal.id || `cli-${Math.random().toString(36).substr(2, 5)}`,
       clientName: portal.clientName,
+      targetRole: portal.targetRole,
       contactName: portal.contactName,
       clientEmail: portal.clientEmail,
+      clientPhone: portal.clientPhone,
+      welcomeNote: portal.welcomeNote,
       token: portal.token || `cli-${Math.random().toString(36).substr(2, 5)}`,
       shareUrl: portal.shareUrl || `/share/${portal.token || portal.id}?client=${encodeURIComponent(portal.clientName)}`,
       expiresAt: portal.expiresAt || 'Dec 5, 2026',
@@ -175,6 +181,64 @@ export const deletePortalMemory = (idOrToken: string): boolean => {
     return true;
   }
   return false;
+};
+
+export const deleteJdFromPortalMemory = (idOrToken: string, jdId: string): boolean => {
+  const portal = findPortalMemory(idOrToken);
+  if (!portal || !Array.isArray(portal.jds)) return false;
+  const before = portal.jds.length;
+  portal.jds = portal.jds.filter(j => j.id !== jdId && (j as any).jobId !== jdId);
+  return portal.jds.length < before;
+};
+
+declare global {
+  var __clientJdCandidatesStore: Record<string, any[]> | undefined;
+}
+
+const getCandidatesMemoryMap = (): Record<string, any[]> => {
+  if (!globalThis.__clientJdCandidatesStore) {
+    globalThis.__clientJdCandidatesStore = {};
+  }
+  return globalThis.__clientJdCandidatesStore;
+};
+
+export const getJdCandidatesMemory = (jdId: string): any[] => {
+  const map = getCandidatesMemoryMap();
+  return map[jdId] || [];
+};
+
+export const updateJdCandidateDecisionMemory = (
+  jdId: string,
+  candidateId: string,
+  decisionPayload: Record<string, any>
+): any | null => {
+  const map = getCandidatesMemoryMap();
+  const list = map[jdId] || [];
+  const cand = list.find(c => c.id === candidateId);
+  if (!cand) return null;
+  cand.workflowStatus = decisionPayload.status;
+  cand.interviewRound = decisionPayload.interviewRound || cand.interviewRound;
+  cand.interviewDate = decisionPayload.interviewDate || cand.interviewDate;
+  cand.interviewerName = decisionPayload.interviewerName || cand.interviewerName;
+  cand.feedback = decisionPayload.feedback || cand.feedback;
+  cand.rejectionReason = decisionPayload.rejectionReason || cand.rejectionReason;
+  cand.decisionUpdatedAt = new Date().toISOString();
+  cand.hiringHistory = [
+    {
+      id: `hist-${Date.now()}`,
+      status: decisionPayload.status,
+      interviewRound: decisionPayload.interviewRound || null,
+      interviewDate: decisionPayload.interviewDate || null,
+      interviewerName: decisionPayload.interviewerName || null,
+      feedback: decisionPayload.feedback || null,
+      rejectionReason: decisionPayload.rejectionReason || null,
+      updatedBy: 'Admin',
+      updatedByRole: 'ADMIN',
+      createdAt: new Date().toISOString(),
+    },
+    ...(Array.isArray(cand.hiringHistory) ? cand.hiringHistory : []),
+  ];
+  return cand;
 };
 
 

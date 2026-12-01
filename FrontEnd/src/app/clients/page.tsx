@@ -290,22 +290,78 @@ export default function ClientsPage() {
     currentEmail === 'demo@gmail.com';
   const isAdmin = isSuperAdmin || currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
 
+  const FALLBACK_STORAGE_KEY = 'tasknera_clients_v3_portals';
+
+  const readLocalPortals = useCallback((): ClientAccount[] => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(FALLBACK_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const writeLocalPortals = useCallback((portals: ClientAccount[]) => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(portals));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
   const getAuthHeaders = useCallback((): Record<string, string> => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
+  const requestClientApi = useCallback(async (path: string, init?: RequestInit): Promise<Response> => {
+    const primaryBase = getResolvedBackendUrl();
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    try {
+      const primaryRes = await fetch(`${primaryBase}${normalizedPath}`, init);
+      if (primaryBase !== '/api' && (primaryRes.status === 404 || primaryRes.status >= 502)) {
+        return fetch(`/api${normalizedPath}`, init);
+      }
+      return primaryRes;
+    } catch (err) {
+      if (primaryBase !== '/api') {
+        return fetch(`/api${normalizedPath}`, init);
+      }
+      throw err;
+    }
+  }, []);
+
   const fetchClients = useCallback(async () => {
     setIsLoadingClients(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
-      const res = await fetch(`${backendUrl}/client-portals`, {
+      const res = await requestClientApi('/client-portals', {
         headers: getAuthHeaders(),
         cache: 'no-store',
       });
       if (res.ok) {
         const data = await res.json();
-        const list: ClientAccount[] = Array.isArray(data.clientPortals) ? data.clientPortals : [];
+        const serverList: ClientAccount[] = Array.isArray(data.clientPortals) ? data.clientPortals : [];
+        let list = serverList;
+
+        if (data.fallback) {
+          const localList = readLocalPortals();
+          if (localList.length > 0) {
+            const byId = new Map<string, ClientAccount>();
+            for (const c of serverList) byId.set(c.id, c);
+            for (const c of localList) {
+              if (!byId.has(c.id)) byId.set(c.id, c);
+            }
+            list = Array.from(byId.values());
+          }
+          writeLocalPortals(list);
+        } else if (typeof window !== 'undefined') {
+          localStorage.removeItem(FALLBACK_STORAGE_KEY);
+        }
+
         setClients(list);
 
         if (list.length > 0) {
@@ -323,7 +379,7 @@ export default function ClientsPage() {
     } finally {
       setIsLoadingClients(false);
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, readLocalPortals, requestClientApi, writeLocalPortals]);
 
   useEffect(() => {
     fetchClients();
@@ -360,9 +416,8 @@ export default function ClientsPage() {
     async (clientId: string, jdId: string) => {
       setIsLoadingCandidates(true);
       try {
-        const backendUrl = getResolvedBackendUrl();
-        const res = await fetch(
-          `${backendUrl}/client-portals/${encodeURIComponent(clientId)}/jds/${encodeURIComponent(jdId)}/candidates`,
+        const res = await requestClientApi(
+          `/client-portals/${encodeURIComponent(clientId)}/jds/${encodeURIComponent(jdId)}/candidates`,
           {
             headers: getAuthHeaders(),
             cache: 'no-store',
@@ -379,7 +434,7 @@ export default function ClientsPage() {
         setIsLoadingCandidates(false);
       }
     },
-    [getAuthHeaders]
+    [getAuthHeaders, requestClientApi]
   );
 
   useEffect(() => {
@@ -467,10 +522,9 @@ export default function ClientsPage() {
     }
     setIsParsingInitialJd(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
       const fd = new FormData();
       fd.append('file', file);
-      const res = await fetch(`${backendUrl}/jobs/parse`, {
+      const res = await requestClientApi('/jobs/parse', {
         method: 'POST',
         headers: getAuthHeaders(),
         body: fd,
@@ -510,9 +564,9 @@ export default function ClientsPage() {
 
     setIsSavingClient(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
+      let usedFallback = false;
       if (editingClient) {
-        const res = await fetch(`${backendUrl}/client-portals/${encodeURIComponent(editingClient.id)}`, {
+        const res = await requestClientApi(`/client-portals/${encodeURIComponent(editingClient.id)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify({
@@ -526,7 +580,28 @@ export default function ClientsPage() {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || 'Failed to update client');
+          throw new Error(err.error || `Failed to update client (HTTP ${res.status})`);
+        }
+        const updateData = await res.json().catch(() => ({}));
+        if (updateData?.fallback) {
+          usedFallback = true;
+          setClients((prev) => {
+            const next = prev.map((c) =>
+              c.id === editingClient.id
+                ? {
+                    ...c,
+                    clientName: cleanName,
+                    targetRole: cleanRole || undefined,
+                    contactName: formContactName.trim() || undefined,
+                    clientEmail: formClientEmail.trim() || undefined,
+                    clientPhone: formClientPhone.trim() || undefined,
+                    welcomeNote: formWelcomeNote.trim() || undefined,
+                  }
+                : c
+            );
+            writeLocalPortals(next);
+            return next;
+          });
         }
         showToast(`Updated client "${cleanName}"`);
       } else {
@@ -547,7 +622,7 @@ export default function ClientsPage() {
           views: 0,
           jds: [],
         };
-        const res = await fetch(`${backendUrl}/client-portals`, {
+        const res = await requestClientApi('/client-portals', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify(newPayload),
@@ -557,7 +632,9 @@ export default function ClientsPage() {
           throw new Error(err.error || err.message || `Failed to create client (HTTP ${res.status})`);
         }
         const saved = await res.json();
-        const createdPortalId = saved.clientPortal?.id || newPayload.id;
+        if (saved?.fallback) usedFallback = true;
+        let createdPortal: ClientAccount = saved.clientPortal || newPayload;
+        const createdPortalId = createdPortal.id || newPayload.id;
         setSelectedClientId(createdPortalId);
 
         // If an initial JD file was attached, publish it right away
@@ -566,8 +643,8 @@ export default function ClientsPage() {
             cleanRole ||
             formInitialJdFile.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
           const reqs = formInitialJdMeta?.requirements || [];
-          const jdRes = await fetch(
-            `${backendUrl}/client-portals/${encodeURIComponent(createdPortalId)}/jds`,
+          const jdRes = await requestClientApi(
+            `/client-portals/${encodeURIComponent(createdPortalId)}/jds`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
@@ -590,17 +667,33 @@ export default function ClientsPage() {
           );
           if (jdRes.ok) {
             const jdData = await jdRes.json();
+            if (jdData?.fallback) usedFallback = true;
             if (Array.isArray(jdData.jds) && jdData.jds.length > 0) {
               setSelectedJdId(jdData.jds[0].id);
+              createdPortal = {
+                ...createdPortal,
+                jds: jdData.jds,
+              };
             }
           }
           showToast(`Client "${cleanName}" & JD "${jdTitleFinal}" created!`);
         } else {
           showToast(`Client "${cleanName}" created. Upload a JD to begin!`);
         }
+
+        if (usedFallback) {
+          setClients((prev) => {
+            const filtered = prev.filter((c) => c.id !== createdPortal.id);
+            const next = [createdPortal, ...filtered];
+            writeLocalPortals(next);
+            return next;
+          });
+        }
       }
       setClientModalOpen(false);
-      await fetchClients();
+      if (!usedFallback) {
+        await fetchClients();
+      }
     } catch (err: any) {
       showToast(err.message || 'Failed to save client', 'error');
     } finally {
@@ -612,18 +705,30 @@ export default function ClientsPage() {
     if (!isAdmin || !deleteClientTarget) return;
     setIsDeletingClient(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
-      const res = await fetch(`${backendUrl}/client-portals/${encodeURIComponent(deleteClientTarget.id)}`, {
+      const targetId = deleteClientTarget.id;
+      const res = await requestClientApi(`/client-portals/${encodeURIComponent(targetId)}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to delete client');
+        throw new Error(err.error || `Failed to delete client (HTTP ${res.status})`);
       }
+      const delData = await res.json().catch(() => ({}));
       showToast(`Deleted client "${deleteClientTarget.clientName}" and associated JDs`);
       setDeleteClientTarget(null);
-      await fetchClients();
+      if (delData?.fallback) {
+        setClients((prev) => {
+          const next = prev.filter((c) => c.id !== targetId);
+          writeLocalPortals(next);
+          if (selectedClientId === targetId) {
+            setSelectedClientId(next.length > 0 ? next[0].id : null);
+          }
+          return next;
+        });
+      } else {
+        await fetchClients();
+      }
     } catch (err: any) {
       showToast(err.message || 'Delete failed', 'error');
     } finally {
@@ -652,10 +757,9 @@ export default function ClientsPage() {
     setJdTitle(baseTitle);
     setIsParsingJd(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch(`${backendUrl}/jobs/parse`, {
+      const res = await requestClientApi('/jobs/parse', {
         method: 'POST',
         headers: getAuthHeaders(),
         body: formData,
@@ -688,7 +792,6 @@ export default function ClientsPage() {
 
     setIsSavingJd(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
       const jdPayload = {
         title: jdTitle.trim(),
         location: jdLocation.trim() || 'Remote / Hybrid',
@@ -703,8 +806,8 @@ export default function ClientsPage() {
         status: 'Open for CV Submissions',
       };
 
-      const res = await fetch(
-        `${backendUrl}/client-portals/${encodeURIComponent(jdTargetClient.id)}/jds`,
+      const res = await requestClientApi(
+        `/client-portals/${encodeURIComponent(jdTargetClient.id)}/jds`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
@@ -714,7 +817,7 @@ export default function ClientsPage() {
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to upload JD');
+        throw new Error(err.error || `Failed to upload JD (HTTP ${res.status})`);
       }
 
       const data = await res.json();
@@ -723,7 +826,18 @@ export default function ClientsPage() {
       if (Array.isArray(data.jds) && data.jds.length > 0) {
         setSelectedJdId(data.jds[0].id);
       }
-      await fetchClients();
+      if (data?.fallback) {
+        const newJds = Array.isArray(data.jds) ? data.jds : [{ id: `jd-${Date.now()}`, ...jdPayload }, ...(jdTargetClient.jds || [])];
+        setClients((prev) => {
+          const next = prev.map((c) =>
+            c.id === jdTargetClient.id ? { ...c, jds: newJds } : c
+          );
+          writeLocalPortals(next);
+          return next;
+        });
+      } else {
+        await fetchClients();
+      }
       showToast(`JD "${jdTitle.trim()}" uploaded for ${jdTargetClient.clientName}. Recruiters can now upload matching CVs!`);
     } catch (err: any) {
       showToast(err.message || 'Failed to upload JD', 'error');
@@ -736,9 +850,10 @@ export default function ClientsPage() {
     if (!isAdmin || !deleteJdTarget) return;
     setIsDeletingJd(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
-      const res = await fetch(
-        `${backendUrl}/client-portals/${encodeURIComponent(deleteJdTarget.client.id)}/jds/${encodeURIComponent(deleteJdTarget.jd.id)}`,
+      const targetClientId = deleteJdTarget.client.id;
+      const targetJdId = deleteJdTarget.jd.id;
+      const res = await requestClientApi(
+        `/client-portals/${encodeURIComponent(targetClientId)}/jds/${encodeURIComponent(targetJdId)}`,
         {
           method: 'DELETE',
           headers: getAuthHeaders(),
@@ -746,11 +861,24 @@ export default function ClientsPage() {
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to delete JD');
+        throw new Error(err.error || `Failed to delete JD (HTTP ${res.status})`);
       }
+      const delData = await res.json().catch(() => ({}));
       showToast(`Removed JD "${deleteJdTarget.jd.title}"`);
       setDeleteJdTarget(null);
-      await fetchClients();
+      if (delData?.fallback) {
+        setClients((prev) => {
+          const next = prev.map((c) =>
+            c.id === targetClientId
+              ? { ...c, jds: (c.jds || []).filter((j) => j.id !== targetJdId) }
+              : c
+          );
+          writeLocalPortals(next);
+          return next;
+        });
+      } else {
+        await fetchClients();
+      }
     } catch (err: any) {
       showToast(err.message || 'Failed to delete JD', 'error');
     } finally {
@@ -780,7 +908,6 @@ export default function ClientsPage() {
     setUploadProgressMsg(`Uploading & scoring ${validFiles.length} CV(s) against "${activeJd.title}"...`);
 
     try {
-      const backendUrl = getResolvedBackendUrl();
       let successCount = 0;
       let duplicateCount = 0;
       const errors: string[] = [];
@@ -791,7 +918,7 @@ export default function ClientsPage() {
         const formData = new FormData();
         formData.append('files', file);
 
-        const res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(activeJd.jobId)}/candidates/upload`, {
+        const res = await requestClientApi(`/jobs/${encodeURIComponent(activeJd.jobId)}/candidates/upload`, {
           method: 'POST',
           headers: getAuthHeaders(),
           body: formData,
@@ -850,7 +977,6 @@ export default function ClientsPage() {
 
     setIsSavingDecision(true);
     try {
-      const backendUrl = getResolvedBackendUrl();
       const payload: Record<string, any> = {
         candidateId: decisionCandidate.id,
         status: decisionStatus,
@@ -869,8 +995,8 @@ export default function ClientsPage() {
         payload.feedback = decisionNote.trim();
       }
 
-      const res = await fetch(
-        `${backendUrl}/client-portals/${encodeURIComponent(activeClient.id)}/jds/${encodeURIComponent(activeJd.id)}/decision`,
+      const res = await requestClientApi(
+        `/client-portals/${encodeURIComponent(activeClient.id)}/jds/${encodeURIComponent(activeJd.id)}/decision`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
@@ -879,7 +1005,7 @@ export default function ClientsPage() {
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to save decision');
+        throw new Error(err.error || `Failed to save decision (HTTP ${res.status})`);
       }
 
       setDecisionModalOpen(false);

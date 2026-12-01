@@ -28,13 +28,23 @@ export function getBackendBaseUrl(): string {
  */
 export function getResolvedBackendUrl(): string {
   const envUrl = process.env.NEXT_PUBLIC_API_URL;
-  if (envUrl && envUrl.trim() !== '' && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
-    return envUrl.trim().replace(/\/+$/, '');
-  }
   if (typeof window !== 'undefined') {
     if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+      // Never direct browser requests to the retired Render host or localhost
+      if (
+        envUrl &&
+        envUrl.trim() !== '' &&
+        !envUrl.includes('localhost') &&
+        !envUrl.includes('127.0.0.1') &&
+        !envUrl.includes('ats-d4tv.onrender.com')
+      ) {
+        return envUrl.trim().replace(/\/+$/, '');
+      }
       return '/api';
     }
+  }
+  if (envUrl && envUrl.trim() !== '' && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1') && !envUrl.includes('ats-d4tv.onrender.com')) {
+    return envUrl.trim().replace(/\/+$/, '');
   }
   return envUrl ? envUrl.trim().replace(/\/+$/, '') : 'http://localhost:5000/api';
 }

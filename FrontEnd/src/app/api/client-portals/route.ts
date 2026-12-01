@@ -26,9 +26,9 @@ export async function GET(req: NextRequest) {
       console.warn('[Next.js /api/client-portals GET] Backend unreachable, using memory store:', backendErr);
     }
 
-    return NextResponse.json({ success: true, clientPortals: getClientPortalsMemory() });
+    return NextResponse.json({ success: true, clientPortals: getClientPortalsMemory(), fallback: true });
   } catch (err: any) {
-    return NextResponse.json({ success: true, clientPortals: getClientPortalsMemory() });
+    return NextResponse.json({ success: true, clientPortals: getClientPortalsMemory(), fallback: true });
   }
 }
 
@@ -54,14 +54,14 @@ export async function POST(req: NextRequest) {
         }
         // Upstream routing/availability issue (e.g. 404/502/503 from fallback URL): use memory store fallback
         const saved = saveOrUpdatePortalMemory(body);
-        return NextResponse.json({ success: true, clientPortal: saved });
+        return NextResponse.json({ success: true, clientPortal: saved, fallback: true });
       }
       const saved = saveOrUpdatePortalMemory(data?.clientPortal || body);
       return NextResponse.json({ success: true, clientPortal: saved }, { status: res.status });
     } catch (backendErr) {
       console.warn('[Next.js /api/client-portals POST] Backend unreachable, saving in memory:', backendErr);
       const saved = saveOrUpdatePortalMemory(body);
-      return NextResponse.json({ success: true, clientPortal: saved });
+      return NextResponse.json({ success: true, clientPortal: saved, fallback: true });
     }
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });

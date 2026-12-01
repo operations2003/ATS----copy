@@ -28,17 +28,23 @@ export async function POST(
         if (res.status === 400 || res.status === 401 || res.status === 403 || data?.error) {
           return NextResponse.json(data || { error: `Backend returned HTTP ${res.status}` }, { status: res.status });
         }
-        const incomingJds = Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []);
+        const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => ({
+          ...j,
+          id: j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        }));
         const updatedPortal = addJdsToPortalMemory(id, incomingJds);
-        return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal });
+        return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal, fallback: true });
       }
       const incoming = data?.jds || (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []));
       addJdsToPortalMemory(id, incoming);
       return NextResponse.json(data, { status: res.status });
     } catch {
-      const incomingJds = Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : []);
+      const incomingJds = (Array.isArray(body.jds) ? body.jds : (body.jd ? [body.jd] : [])).map((j: any) => ({
+        ...j,
+        id: j?.id || `jd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      }));
       const updatedPortal = addJdsToPortalMemory(id, incomingJds);
-      return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal });
+      return NextResponse.json({ success: true, jds: updatedPortal?.jds || incomingJds, clientPortal: updatedPortal, fallback: true });
     }
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -66,7 +72,7 @@ export async function GET(
     } catch {}
 
     const portal = findPortalMemory(id);
-    return NextResponse.json({ success: true, jds: portal?.jds || [] });
+    return NextResponse.json({ success: true, jds: portal?.jds || [], fallback: true });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
   }
