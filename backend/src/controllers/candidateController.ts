@@ -1645,6 +1645,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                 { file_hash: fileMd5 },
                 { resume_file_url: fileName }
               ]
+              
             },
             include: {
               applications: true,
