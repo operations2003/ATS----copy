@@ -21,6 +21,8 @@ import {
   CandidateCertification,
   formatNumericExperience,
   parseTenureStringToMonthsAndYears,
+  isInvalidCandidateName,
+  resolveValidCandidateName,
 } from './cvParsingService';
 import { isGeminiModelSupported, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL } from './geminiService';
 
@@ -375,10 +377,13 @@ export function validateAndSanitizeCvJson(
   const warnings: Record<string, string> = {};
 
   // Clean Name
-  let name = typeof raw.name === 'string' && raw.name.trim().length > 1 ? raw.name.trim() : null;
-  if (name && ['candidate', 'candidate profile', 'resume', 'cv', 'applicant'].includes(name.toLowerCase())) {
-    name = null;
-    warnings.name = 'Extracted name appeared to be a generic placeholder.';
+  let name: string | null = typeof raw.name === 'string' && raw.name.trim().length > 1 ? raw.name.trim() : null;
+  if (isInvalidCandidateName(name)) {
+    const resolved = resolveValidCandidateName(null, originalText);
+    name = resolved !== 'Candidate Profile' ? resolved : null;
+    if (!name) {
+      warnings.name = 'Extracted name appeared to be a placeholder or sample header.';
+    }
   }
 
   // Clean Email

@@ -4,6 +4,7 @@ import { evaluateCandidateAgainstRequirements, CandidateEvaluationPayload } from
 import { CandidateRecord, findCandidateRecord, getAllCandidateRecords, mapDbCandidateToRecord } from './candidateController';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { calculateCentralizedATSScore } from '../services/centralizedATSScoringService';
+import { resolveValidCandidateName, isInvalidCandidateName } from '../services/cvParsingService';
 
 /**
  * Standard requirement helper for fallback jobs or unseeded requisitions
@@ -407,7 +408,9 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
 
       const audit = (evalRecord.auditData as any) || {};
 
-      const candName = evalRecord.candidate?.name || audit.candidateName || 'Candidate';
+      const candName = !isInvalidCandidateName(evalRecord.candidate?.name)
+        ? evalRecord.candidate!.name!.trim()
+        : resolveValidCandidateName(audit.candidateName, evalRecord.candidate?.raw_text, evalRecord.candidate?.resume_file_url);
       const candRole = evalRecord.candidate?.current_title || audit.candidateRole || evalRecord.job?.position || audit.jobTitle || 'Professional Role';
       const candCompany = evalRecord.candidate?.current_company || audit.candidateCompany || evalRecord.job?.client || audit.jobCompany || 'Enterprise Organization';
       const candEmail = evalRecord.candidate?.email || audit.candidateEmail || '';
@@ -944,7 +947,9 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
       return {
         id: ev.candidateId,
         evaluationId: ev.id,
-        candidate: ev.candidate?.name || audit.candidateName || 'Candidate',
+        candidate: !isInvalidCandidateName(ev.candidate?.name)
+          ? ev.candidate!.name!.trim()
+          : resolveValidCandidateName(audit.candidateName, undefined, ev.candidate?.resume_file_url),
         candidateId: ev.candidateId,
         role,
         job: role,

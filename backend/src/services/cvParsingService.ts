@@ -229,6 +229,93 @@ export function validatePhone(phoneCandidate: string | null): string | null {
 }
 
 /**
+ * Checks whether an extracted or stored candidate name is a placeholder/sample/header
+ * rather than a real person's name.
+ */
+export function isInvalidCandidateName(name?: string | null): boolean {
+  if (!name) return true;
+  const s = name.trim().toLowerCase();
+  if (s.length < 2 || s.length > 50) return true;
+  if (/\b(fictional|sample|template|testing|test|draft|candidate|profile|applicant|resume|cv|untitled|evaluation|document|example|dummy|anon|anonymous|verified|employment|record|not\s+a\s+real)\b/i.test(s)) {
+    return true;
+  }
+  if (/^(manager|engineer|developer|lead|director|intern|specialist|consultant|analyst|associate|designer|programmer|tester|administrator|officer|representative|assistant)$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Cleans filenames into human candidate names by stripping UUID/hash prefixes,
+ * compound extensions, and known company/role tokens.
+ */
+export function cleanFileNameForDisplay(fileName: string): string {
+  if (!fileName) return 'Candidate Profile';
+  let s = fileName.trim();
+  s = s.replace(/\.(docx?|pdf|txt|rtf)(\.(docx?|pdf|txt|rtf))?$/i, '');
+  s = s.replace(/\.[^/.]+$/, '');
+  s = s.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '');
+  s = s.replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '');
+  s = s.replace(/\s*\(\d+\)\s*/g, ' ');
+  s = s.replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ');
+  s = s.replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '');
+  s = s.replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '');
+  s = s.replace(/([a-z])([A-Z])/g, '$1 $2');
+  s = s.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const roleOrCompanyWords = new Set([
+    'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
+    'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
+    'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
+    'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
+    'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
+    'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
+  ]);
+
+  const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
+  const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
+
+  let chosen: string[] = [];
+  if (filtered.length >= 2 && filtered.length <= 4) {
+    chosen = filtered;
+  } else if (words.length >= 2) {
+    chosen = words.slice(-2);
+  } else {
+    chosen = words.length > 0 ? words : [s];
+  }
+
+  const name = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  return name && !isInvalidCandidateName(name) ? name : 'Candidate Profile';
+}
+
+/**
+ * Resolves a valid candidate name using the candidate's stored name, raw CV text, or filename.
+ */
+export function resolveValidCandidateName(
+  currentName?: string | null,
+  rawText?: string | null,
+  fileName?: string | null
+): string {
+  if (currentName && currentName.trim() && !isInvalidCandidateName(currentName)) {
+    return currentName.trim();
+  }
+  if (rawText && rawText.trim().length > 10) {
+    const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+    const extracted = extractCandidateName(lines, rawText, fileName || undefined);
+    if (extracted.name && !isInvalidCandidateName(extracted.name)) {
+      return extracted.name;
+    }
+  }
+  if (fileName) {
+    const fromFn = cleanFileNameForDisplay(fileName);
+    if (fromFn && fromFn !== 'Candidate Profile') {
+      return fromFn;
+    }
+  }
+  return 'Candidate Profile';
+}
+
+/**
  * Extracts candidate name from the top lines of the CV.
  */
 export function extractCandidateName(lines: string[], cleanText: string, fileName?: string): { name: string | null; evidence?: string } {
@@ -290,41 +377,7 @@ export function extractCandidateName(lines: string[], cleanText: string, fileNam
   }
 
   if (fileName) {
-    let s = fileName
-      .replace(/\.[^/.]+$/, '')
-      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '')
-      .replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '')
-      .replace(/\s*\(\d+\)\s*/g, ' ')
-      .replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ')
-      .replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '')
-      .replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '')
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/[_\-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const roleOrCompanyWords = new Set([
-      'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
-      'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
-      'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
-      'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
-      'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
-      'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
-    ]);
-
-    const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
-    const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
-
-    let chosen: string[] = [];
-    if (filtered.length >= 2 && filtered.length <= 4) {
-      chosen = filtered;
-    } else if (words.length >= 2) {
-      chosen = words.slice(-2);
-    } else {
-      chosen = words.length > 0 ? words : [s];
-    }
-
-    const formatted = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    const formatted = cleanFileNameForDisplay(fileName);
     if (formatted && formatted !== 'Candidate Profile') {
       return { name: formatted, evidence: `Derived from document (${fileName})` };
     }

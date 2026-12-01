@@ -24,7 +24,8 @@ import {
 import {
   extractStructuredCandidateFromText,
   validateCvTextQuality,
-  calculateNonOverlappingExperienceMonths
+  calculateNonOverlappingExperienceMonths,
+  resolveValidCandidateName,
 } from './cvParsingService';
 import {
   CandidateRecord,
@@ -335,6 +336,10 @@ export class BulkUploadService {
 
       // ── STAGE 2: VALIDATING ────────────────────────────────────────────────
       await this.updateItemStatus(item.id, 'VALIDATING');
+
+      if (structuredProfile) {
+        structuredProfile.name = resolveValidCandidateName(structuredProfile.name, rawText, item.fileName);
+      }
 
       // Calculate non-overlapping experience
       const experiences = Array.isArray(structuredProfile.experience) ? structuredProfile.experience : [];

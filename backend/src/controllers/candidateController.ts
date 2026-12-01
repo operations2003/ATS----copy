@@ -8,6 +8,8 @@ import { AuthRequest } from '../middleware/authMiddleware';
 import {
   extractStructuredCandidateFromText,
   extractCandidateName,
+  isInvalidCandidateName,
+  cleanFileNameForDisplay,
   CandidateParsedProfile,
   validateCvTextQuality,
   calculateCareerGaps,
@@ -175,63 +177,7 @@ try {
   console.warn('[Talent Pool Hydration Warning]:', hydrateErr);
 }
 
-export const isInvalidCandidateName = (name?: string | null): boolean => {
-  if (!name) return true;
-  const s = name.trim().toLowerCase();
-  if (s.length < 2 || s.length > 50) return true;
-  if (/\b(fictional|sample|template|testing|test|draft|candidate|profile|applicant|resume|cv|untitled|evaluation|document|example|dummy|anon|anonymous)\b/i.test(s)) {
-    return true;
-  }
-  if (/^(manager|engineer|developer|lead|director|intern|specialist|consultant|analyst|associate|designer|programmer|tester|administrator|officer|representative|assistant)$/i.test(s)) {
-    return true;
-  }
-  return false;
-};
-
-/**
- * Cleans filenames into professional human candidate names by stripping compound extensions,
- * remove noise keywords (resume, cv), and capitalizing.
- */
-export const cleanFileNameForDisplay = (fileName: string): string => {
-  if (!fileName) return 'Candidate Profile';
-  let s = fileName.trim();
-  s = s.replace(/\.(docx?|pdf|txt|rtf)(\.(docx?|pdf|txt|rtf))?$/i, '');
-  s = s.replace(/\.[^/.]+$/, '');
-  // Strip UUID prefixes and hash prefixes
-  s = s.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[_\-\s]*/i, '');
-  s = s.replace(/^[0-9a-f]{32,64}[_\-\s]*/i, '');
-  s = s.replace(/\s*\(\d+\)\s*/g, ' ');
-  s = s.replace(/\b(?:main|resume|cv|profile|candidate)\b/gi, ' ');
-  s = s.replace(/^(?:resume|cv|profile|candidate)[_\-\s]*/i, '');
-  s = s.replace(/[_\-\s]*(?:resume|cv|profile|candidate)$/i, '');
-  // CamelCase to spaces (e.g. GauravSarkar -> Gaurav Sarkar)
-  s = s.replace(/([a-z])([A-Z])/g, '$1 $2');
-  s = s.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
-
-  const roleOrCompanyWords = new Set([
-    'qualitrix', 'ibm', 'google', 'microsoft', 'amazon', 'sales', 'manager', 'gcc',
-    'full', 'stack', 'engineer', 'developer', 'software', 'lead', 'senior', 'junior',
-    'intern', 'fictional', 'sample', 'resume', 'cv', 'profile', 'candidate', 'tech',
-    'solutions', 'services', 'analyst', 'consultant', 'architect', 'designer', 'director',
-    'specialist', 'product', 'marketing', 'operations', 'hrms', 'frontend', 'backend',
-    'web', 'mobile', 'cloud', 'devops', 'sdet', 'qa', 'main'
-  ]);
-
-  const words = s.split(' ').filter(w => w.length >= 2 && /^[a-zA-Z]+$/.test(w));
-  const filtered = words.filter(w => !roleOrCompanyWords.has(w.toLowerCase()));
-
-  let chosen: string[] = [];
-  if (filtered.length >= 2 && filtered.length <= 4) {
-    chosen = filtered;
-  } else if (words.length >= 2) {
-    chosen = words.slice(-2);
-  } else {
-    chosen = words.length > 0 ? words : [s];
-  }
-
-  const name = chosen.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
-  return name || 'Candidate Profile';
-};
+export { isInvalidCandidateName, cleanFileNameForDisplay };
 
 /**
  * Helper to convert Prisma Candidate DB entity to CandidateRecord,

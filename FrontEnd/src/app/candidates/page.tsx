@@ -277,7 +277,7 @@ export interface RoleCategory {
   skillKeywords: string[];
 }
 
-export const ROLE_CATEGORIES: RoleCategory[] = [
+const ROLE_CATEGORIES: RoleCategory[] = [
   {
     id: 'fullstack',
     name: 'Full Stack Development',
@@ -408,7 +408,7 @@ export interface CandidateRoleAnalysis {
   experienceBadgeColor: string;
 }
 
-export function classifyCandidateRole(candidate: CandidateItem): CandidateRoleAnalysis {
+function classifyCandidateRole(candidate: CandidateItem): CandidateRoleAnalysis {
   let rawRole = (candidate.role || '').trim();
   rawRole = rawRole.replace(/^(?:WORK\s+EXPERIENCE|PROFESSIONAL\s+EXPERIENCE|EMPLOYMENT\s+HISTORY|EXPERIENCE)\s*[:\s-]*/i, '');
   rawRole = rawRole.split(/\s+(?:Engineered|Developed|Built|Implemented|Managed|Responsible|Designed|Spearheaded|Created)\b/i)[0].trim();
