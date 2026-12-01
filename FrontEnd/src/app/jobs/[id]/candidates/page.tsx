@@ -2502,13 +2502,13 @@ export default function JobCandidatesPage() {
                         title="Select all candidates for comparison or submission"
                       />
                     </th>
-                    <th className="px-6 py-3.5 min-w-[220px]">Candidate Profile</th>
-                    <th className="px-6 py-3.5 w-[180px] min-w-[170px]">Experience & History</th>
-                    <th className="px-6 py-3.5 hidden lg:table-cell w-[220px] max-w-[240px]">Current Role</th>
-                    <th className="px-6 py-3.5 text-center w-[120px]">ATS Score</th>
-                    <th className="px-6 py-3.5 text-center w-[150px]">Decision Tag</th>
-                    <th className="px-6 py-3.5 text-center w-[130px]">Status</th>
-                    <th className="px-6 py-3.5 text-right w-[160px]">Action</th>
+                    <th className="pl-5 pr-4 py-3.5 min-w-[200px] whitespace-nowrap">Candidate Profile</th>
+                    <th className="px-4 py-3.5 min-w-[185px] whitespace-nowrap">Experience & History</th>
+                    <th className="px-4 py-3.5 hidden lg:table-cell min-w-[180px] max-w-[230px]">Current Role</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">ATS Score</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Decision Tag</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Status</th>
+                    <th className="pl-4 pr-5 py-3.5 text-right whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -2528,7 +2528,7 @@ export default function JobCandidatesPage() {
                           />
                         </td>
                         {/* Candidate Name & Avatar (No # badge) */}
-                        <td className="px-6 py-4">
+                        <td className="pl-5 pr-4 py-4">
                           {(() => {
                             const displayName = resolveCandidateDisplayName(c.name, c.fileName || (c as any).resume_file_url);
                             return (
@@ -2569,7 +2569,7 @@ export default function JobCandidatesPage() {
                         </td>
 
                         {/* Experience & Career History */}
-                        <td className="px-6 py-4 text-xs font-semibold text-slate-800">
+                        <td className="px-4 py-4 text-xs font-semibold text-slate-800">
                           {(() => {
                             const expInfo = getNumericExperienceDetails(c);
                             const gapInfo = getCandidateCareerGaps(c);
@@ -2597,7 +2597,7 @@ export default function JobCandidatesPage() {
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 flex-wrap">
+                                <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 whitespace-nowrap">
                                   <span>{companyCount} {companyCount === 1 ? 'Company' : 'Companies'}</span>
                                   <span className="text-slate-300">•</span>
                                   <span>{gapInfo.hasGap ? `${gapInfo.gaps.length} Gap` : 'Continuous history'}</span>
@@ -2608,7 +2608,7 @@ export default function JobCandidatesPage() {
                         </td>
 
                         {/* Current Title & Company */}
-                        <td className="px-6 py-4 hidden lg:table-cell text-xs w-[220px] max-w-[240px] overflow-hidden align-middle">
+                        <td className="px-4 py-4 hidden lg:table-cell text-xs max-w-[230px] overflow-hidden align-middle">
                           {(() => {
                             const rawTitle = (c.currentTitle || '').trim();
                             const cleanTitle = rawTitle
@@ -2640,24 +2640,24 @@ export default function JobCandidatesPage() {
                         </td>
 
                         {/* ATS Score (Not auto deciding the decision tag) */}
-                        <td className="px-6 py-4 text-center">
+                        <td className="px-4 py-4 text-center whitespace-nowrap">
                           {(() => {
                             const score = Math.round(c.matchScore ?? (c as any).atsScore ?? 0);
                             const isHigh = score >= 80;
                             const isLow = score < 60;
                             return (
                               <div className="inline-flex items-center justify-center">
-                                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border shadow-2xs ${
+                                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border shadow-2xs whitespace-nowrap shrink-0 ${
                                   isHigh
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                     : isLow
                                     ? 'bg-rose-50 text-rose-800 border-rose-300'
                                     : 'bg-amber-50 text-amber-800 border-amber-300'
                                 }`}>
-                                  <span className={`w-2 h-2 rounded-full ${
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${
                                     isHigh ? 'bg-emerald-500' : isLow ? 'bg-rose-500' : 'bg-amber-500'
                                   }`} />
-                                  {score}% ATS
+                                  <span>{score}% ATS</span>
                                 </span>
                               </div>
                             );
@@ -2665,7 +2665,7 @@ export default function JobCandidatesPage() {
                         </td>
 
                         {/* Manual Decision Tag Dropdown: Review, Submit, Reject */}
-                        <td className="px-6 py-4 text-center">
+                        <td className="px-4 py-4 text-center whitespace-nowrap">
                           <DecisionTagDropdown
                             value={getCandidateDecision(c)}
                             onChange={(newVal) => handleUpdateDecision(c.id, newVal)}
@@ -2673,29 +2673,29 @@ export default function JobCandidatesPage() {
                         </td>
 
                         {/* Parsing Status */}
-                        <td className="px-6 py-4 text-center">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold border ${badge.bg}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                            {badge.label}
+                        <td className="px-4 py-4 text-center whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-bold border whitespace-nowrap shrink-0 ${badge.bg}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dot}`} />
+                            <span>{badge.label}</span>
                           </span>
                         </td>
 
                         {/* Actions */}
-                        <td className="px-6 py-4 text-right">
+                        <td className="pl-4 pr-5 py-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
                             <button
                               onClick={() => {
                                 setSelectedCandidate(c);
                                 setActiveModalTab('decision');
                               }}
-                              className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all shadow-2xs hover:shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                              className="px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all shadow-2xs hover:shadow-xs cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                             >
                               <span>View Profile</span>
                               <span className="text-slate-400">→</span>
                             </button>
                             <button
                               onClick={(e) => handleDeleteCandidate(c.id, e)}
-                              className="p-2 text-xs text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-all border border-transparent hover:border-rose-200 cursor-pointer"
+                              className="p-2 text-xs text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-all border border-transparent hover:border-rose-200 cursor-pointer shrink-0"
                               title="Delete candidate"
                             >
                               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

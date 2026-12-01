@@ -180,7 +180,7 @@ export default function DecisionTagDropdown({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         title="Click to update decision: Review, Submit, or Reject"
-        className={`group relative inline-flex items-center gap-2 rounded-full border shadow-2xs transition-all cursor-pointer outline-none focus:ring-2 ${
+        className={`group relative inline-flex items-center gap-2 rounded-full border shadow-2xs transition-all cursor-pointer outline-none focus:ring-2 whitespace-nowrap shrink-0 ${
           currentTag.badgeBg
         } ${currentTag.badgeBorder} ${currentTag.badgeText} ${currentTag.badgeHover} ${
           currentTag.badgeRing

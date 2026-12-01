@@ -1703,8 +1703,8 @@ export default function CandidatesPage() {
                       </td>
 
                       {/* Role & Domain Column */}
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black ${c.roleAnalysis.category.badgeBg} ${c.roleAnalysis.category.badgeText} border ${c.roleAnalysis.category.badgeBorder} mb-1`}>
+                      <td className="px-5 py-4">
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black ${c.roleAnalysis.category.badgeBg} ${c.roleAnalysis.category.badgeText} border ${c.roleAnalysis.category.badgeBorder} mb-1 whitespace-nowrap`}>
                           <span>{c.roleAnalysis.category.icon}</span>
                           <span>{c.roleAnalysis.category.name}</span>
                         </span>
@@ -1743,14 +1743,14 @@ export default function CandidatesPage() {
                       </td>
 
                       {/* Action Column */}
-                      <td className="px-6 py-4 text-right" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-5 py-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-2">
                           <button
                             onClick={(e) => openMatchWithJdModal(c, e)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-brand-orange hover:bg-brand-orange-hover text-white text-xs font-black rounded-xl transition-all shadow-orange cursor-pointer hover:shadow-orange-lg hover:-translate-y-0.5"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-brand-orange hover:bg-brand-orange-hover text-white text-xs font-black rounded-xl transition-all shadow-orange cursor-pointer hover:shadow-orange-lg hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                             title="Evaluate candidate specifically against a Job Description"
                           >
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M13 10V3L4 14h7v7l9-11h-7z" />
                             </svg>
                             <span>MATCH WITH JD</span>
@@ -1758,7 +1758,7 @@ export default function CandidatesPage() {
 
                           <button
                             onClick={() => setSelectedCandidate(c)}
-                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all border border-slate-200 cursor-pointer"
+                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all border border-slate-200 cursor-pointer whitespace-nowrap shrink-0"
                             title="View candidate details"
                           >
                             View
