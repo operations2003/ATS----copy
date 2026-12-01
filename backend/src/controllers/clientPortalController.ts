@@ -47,6 +47,7 @@ export interface ClientJdRecord {
 export interface ClientPortalRecord {
   id: string;
   clientName: string;
+  targetRole?: string;
   contactName?: string;
   clientEmail?: string;
   clientPhone?: string;

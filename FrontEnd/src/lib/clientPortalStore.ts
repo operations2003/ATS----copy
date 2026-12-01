@@ -23,6 +23,7 @@ export interface ClientJdItem {
 export interface ClientPortalItem {
   id: string;
   clientName: string;
+  targetRole?: string;
   contactName?: string;
   clientEmail?: string;
   token: string;

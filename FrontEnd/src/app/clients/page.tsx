@@ -45,6 +45,7 @@ interface ClientJd {
 interface ClientAccount {
   id: string;
   clientName: string;
+  targetRole?: string;
   contactName?: string;
   clientEmail?: string;
   clientPhone?: string;
@@ -190,10 +191,20 @@ export default function ClientsPage() {
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientAccount | null>(null);
   const [formClientName, setFormClientName] = useState('');
+  const [formTargetRole, setFormTargetRole] = useState('');
   const [formContactName, setFormContactName] = useState('');
   const [formClientEmail, setFormClientEmail] = useState('');
   const [formClientPhone, setFormClientPhone] = useState('');
   const [formWelcomeNote, setFormWelcomeNote] = useState('');
+  const [formInitialJdFile, setFormInitialJdFile] = useState<File | null>(null);
+  const [formInitialJdMeta, setFormInitialJdMeta] = useState<{
+    location?: string;
+    workMode?: string;
+    salary?: string;
+    description?: string;
+    requirements?: any[];
+  } | null>(null);
+  const [isParsingInitialJd, setIsParsingInitialJd] = useState(false);
   const [isSavingClient, setIsSavingClient] = useState(false);
 
   // Delete Client Modal (Admin Only)
@@ -422,10 +433,13 @@ export default function ClientsPage() {
     if (!isAdmin) return;
     setEditingClient(null);
     setFormClientName('');
+    setFormTargetRole('');
     setFormContactName('');
     setFormClientEmail('');
     setFormClientPhone('');
     setFormWelcomeNote('');
+    setFormInitialJdFile(null);
+    setFormInitialJdMeta(null);
     setClientModalOpen(true);
   };
 
@@ -433,11 +447,52 @@ export default function ClientsPage() {
     if (!isAdmin) return;
     setEditingClient(client);
     setFormClientName(client.clientName || '');
+    setFormTargetRole(client.targetRole || '');
     setFormContactName(client.contactName || '');
     setFormClientEmail(client.clientEmail || '');
     setFormClientPhone(client.clientPhone || '');
     setFormWelcomeNote(client.welcomeNote || '');
+    setFormInitialJdFile(null);
+    setFormInitialJdMeta(null);
     setClientModalOpen(true);
+  };
+
+  const handleInitialJdFileSelected = async (file: File | null) => {
+    setFormInitialJdFile(file);
+    setFormInitialJdMeta(null);
+    if (!file) return;
+    const fallbackTitle = file.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
+    if (!formTargetRole.trim()) {
+      setFormTargetRole(fallbackTitle);
+    }
+    setIsParsingInitialJd(true);
+    try {
+      const backendUrl = getResolvedBackendUrl();
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${backendUrl}/jobs/parse`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: fd,
+      });
+      if (res.ok) {
+        const parsed = await res.json();
+        if (parsed.position?.trim() && !formTargetRole.trim()) {
+          setFormTargetRole(parsed.position.trim());
+        }
+        setFormInitialJdMeta({
+          location: parsed.location?.trim() || 'Remote / Hybrid',
+          workMode: parsed.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsed.workMode) ? parsed.workMode : 'Hybrid',
+          salary: parsed.salary?.trim() || 'Competitive Market Rate',
+          description: parsed.extractedText?.trim() || '',
+          requirements: Array.isArray(parsed.requirements) ? parsed.requirements : [],
+        });
+      }
+    } catch (err) {
+      console.warn('Initial JD parse notice:', err);
+    } finally {
+      setIsParsingInitialJd(false);
+    }
   };
 
   const handleSaveClient = async (e: React.FormEvent) => {
@@ -447,6 +502,7 @@ export default function ClientsPage() {
       return;
     }
     const cleanName = formClientName.trim();
+    const cleanRole = formTargetRole.trim();
     if (!cleanName) {
       showToast('Client company name is required.', 'error');
       return;
@@ -461,6 +517,7 @@ export default function ClientsPage() {
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify({
             clientName: cleanName,
+            targetRole: cleanRole || undefined,
             contactName: formContactName.trim() || undefined,
             clientEmail: formClientEmail.trim() || undefined,
             clientPhone: formClientPhone.trim() || undefined,
@@ -478,6 +535,7 @@ export default function ClientsPage() {
         const newPayload = {
           id: `share-${Date.now()}`,
           clientName: cleanName,
+          targetRole: cleanRole || undefined,
           contactName: formContactName.trim() || undefined,
           clientEmail: formClientEmail.trim() || undefined,
           clientPhone: formClientPhone.trim() || undefined,
@@ -499,10 +557,47 @@ export default function ClientsPage() {
           throw new Error(err.error || 'Failed to create client');
         }
         const saved = await res.json();
-        if (saved.clientPortal?.id) {
-          setSelectedClientId(saved.clientPortal.id);
+        const createdPortalId = saved.clientPortal?.id || newPayload.id;
+        setSelectedClientId(createdPortalId);
+
+        // If an initial JD file was attached, publish it right away
+        if (formInitialJdFile) {
+          const jdTitleFinal =
+            cleanRole ||
+            formInitialJdFile.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
+          const reqs = formInitialJdMeta?.requirements || [];
+          const jdRes = await fetch(
+            `${backendUrl}/client-portals/${encodeURIComponent(createdPortalId)}/jds`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+              body: JSON.stringify({
+                jd: {
+                  title: jdTitleFinal,
+                  location: formInitialJdMeta?.location || 'Remote / Hybrid',
+                  workMode: formInitialJdMeta?.workMode || 'Hybrid',
+                  mode: formInitialJdMeta?.workMode || 'Hybrid',
+                  salary: formInitialJdMeta?.salary || 'Competitive Market Rate',
+                  description: formInitialJdMeta?.description || `Client Job Description for ${jdTitleFinal}`,
+                  requirements: reqs,
+                  mandatoryRequirementsCount: reqs.filter((r: any) => r.mandatory || r.is_mandatory).length || 3,
+                  totalRequirementsCount: reqs.length || 6,
+                  fileName: formInitialJdFile.name,
+                  status: 'Open for CV Submissions',
+                },
+              }),
+            }
+          );
+          if (jdRes.ok) {
+            const jdData = await jdRes.json();
+            if (Array.isArray(jdData.jds) && jdData.jds.length > 0) {
+              setSelectedJdId(jdData.jds[0].id);
+            }
+          }
+          showToast(`Client "${cleanName}" & JD "${jdTitleFinal}" created!`);
+        } else {
+          showToast(`Client "${cleanName}" created. Upload a JD to begin!`);
         }
-        showToast(`Client "${cleanName}" created. Upload a JD to begin!`);
       }
       setClientModalOpen(false);
       await fetchClients();
@@ -541,7 +636,7 @@ export default function ClientsPage() {
     if (!isAdmin) return;
     setJdTargetClient(client);
     setJdFile(null);
-    setJdTitle('');
+    setJdTitle(client.targetRole || '');
     setJdLocation('Remote / Hybrid');
     setJdMode('Hybrid');
     setJdSalary('Competitive Market Rate');
@@ -949,7 +1044,11 @@ export default function ClientsPage() {
                                 {client.clientName}
                               </h3>
                               <p className="text-xs text-[#667085] truncate">
-                                {client.contactName ? `Contact: ${client.contactName}` : 'Client Account'}
+                                {client.targetRole
+                                  ? `Role: ${client.targetRole}`
+                                  : client.contactName
+                                  ? `Contact: ${client.contactName}`
+                                  : 'Client Account'}
                               </p>
                             </div>
                           </div>
@@ -1042,10 +1141,15 @@ export default function ClientsPage() {
                 {/* Workspace Header */}
                 <div className="px-6 py-5 border-b border-[#EAECF0] bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <h2 className="text-lg font-extrabold text-[#101828]">
                         {activeClient.clientName} — Job Descriptions &amp; Candidate Pipeline
                       </h2>
+                      {activeClient.targetRole && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] whitespace-nowrap">
+                          Role: {activeClient.targetRole}
+                        </span>
+                      )}
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-700 whitespace-nowrap">
                         {(activeClient.jds || []).length} {(activeClient.jds || []).length === 1 ? 'JD' : 'JDs'}
                       </span>
@@ -1514,7 +1618,19 @@ export default function ClientsPage() {
                     required
                     value={formClientName}
                     onChange={(e) => setFormClientName(e.target.value)}
-                    placeholder="e.g. AirVincible"
+                    placeholder="e.g. Axis Bank"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Role / Position
+                  </label>
+                  <input
+                    type="text"
+                    value={formTargetRole}
+                    onChange={(e) => setFormTargetRole(e.target.value)}
+                    placeholder="e.g. Relationship Manager, Java Developer"
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold outline-none focus:border-[#3563E9]"
                   />
                 </div>
@@ -1540,7 +1656,7 @@ export default function ClientsPage() {
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#3563E9]"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-slate-800 mb-1">Phone</label>
                   <input
                     type="tel"
@@ -1551,6 +1667,32 @@ export default function ClientsPage() {
                   />
                 </div>
               </div>
+
+              {!editingClient && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Attach JD Document (Optional — upload now or add later)
+                  </label>
+                  <label className="flex items-center justify-between gap-3 w-full rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 px-3.5 py-2.5 cursor-pointer transition-colors">
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,.doc,.txt"
+                      className="hidden"
+                      onChange={(e) => handleInitialJdFileSelected(e.target.files?.[0] || null)}
+                    />
+                    <span className="text-xs font-semibold text-slate-600 truncate">
+                      {isParsingInitialJd
+                        ? 'Extracting JD details...'
+                        : formInitialJdFile
+                        ? formInitialJdFile.name
+                        : 'Click to upload JD PDF / DOCX (Optional)'}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#3563E9] shrink-0">
+                      {formInitialJdFile ? 'Change' : 'Browse'}
+                    </span>
+                  </label>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1">
