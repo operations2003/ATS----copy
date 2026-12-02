@@ -8,6 +8,7 @@ import { resolveValidCandidateName } from '../services/cvParsingService';
 import { parseJobDescription } from '../services/jdParsingService';
 import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
 import { isSuperAdminUser, isSameOrg, resolveAuditOrgId } from '../utils/orgUtils';
+import { persistJobDocumentBinary } from '../services/jobDocumentService';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -569,6 +570,7 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
       const list = jobsByClientName.get(cName) || [];
       list.push(j);
       jobsByClientName.set(cName, list);
+      
     }
 
     const evalsByJobKey = new Map<string, Array<{ candidateId: string; decision: string }>>();
@@ -1146,7 +1148,7 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
 
     if (!portal.jds) portal.jds = [];
 
-    const incomingJds: ClientJdRecord[] = Array.isArray(jds) ? jds : jd ? [jd] : [];
+    const incomingJds: any[] = Array.isArray(jds) ? jds : jd ? [jd] : [];
     for (const newJd of incomingJds) {
       if (!newJd || !newJd.title) continue;
 
@@ -1156,8 +1158,10 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         builtReqs.length > 0
           ? builtReqs.filter((r: any) => r.is_mandatory).length
           : (newJd.mandatoryRequirementsCount ?? 0);
+      const recordId =
+        resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
       const normalizedRecord: ClientJdRecord = {
-        id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+        id: recordId,
         jobId: resolvedJobId || newJd.jobId,
         title: newJd.title,
         description: newJd.description || '',
@@ -1175,6 +1179,30 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         uploadedByName: newJd.uploadedByName || req.user?.email || 'Admin',
         fileName: newJd.fileName,
       };
+
+      // Archive uploaded binary JD file atomically alongside JD creation when included
+      const rawDocBase64 = typeof newJd.documentBase64 === 'string' ? newJd.documentBase64.trim() : '';
+      if (rawDocBase64.length > 0) {
+        try {
+          const docBuffer = Buffer.from(rawDocBase64, 'base64');
+          if (docBuffer.length > 0) {
+            const targetIds = [recordId, resolvedJobId, newJd.id, newJd.jobId].filter(
+              (v): v is string => Boolean(v && String(v).trim())
+            );
+            await persistJobDocumentBinary({
+              targetIds,
+              primaryId: resolvedJobId || recordId,
+              organizationId: portal.organizationId || req.user?.organizationId,
+              userId: req.user?.userId,
+              fileName: newJd.fileName || `${newJd.title}.pdf`,
+              mimeType: newJd.documentMimeType,
+              buffer: docBuffer,
+            });
+          }
+        } catch (docArchiveErr) {
+          console.warn('[ClientPortals] Failed to archive inline JD document:', docArchiveErr);
+        }
+      }
 
       const existingIdx = portal.jds.findIndex(
         (j) =>

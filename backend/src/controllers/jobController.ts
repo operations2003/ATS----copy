@@ -10,6 +10,11 @@ import {
   areRequirementsDuplicate,
 } from "../utils/requirementUtils";
 import { extractDocumentTextViaPython } from "../services/pythonDocumentClient";
+import {
+  JOB_DOCUMENT_STORE,
+  inferDocumentMimeType,
+  persistJobDocumentBinary,
+} from "../services/jobDocumentService";
 import { CANDIDATE_STORE } from "./candidateController";
 import { getClientPortalsSnapshot, ensureJobForClientJd, removeJobFromClientPortals } from "./clientPortalController";
 import {
@@ -658,6 +663,8 @@ export const createJob = async (
       jd_file_url,
       status,
       requirements,
+      documentBase64,
+      documentMimeType,
     } = req.body;
 
     // Required Field Validation
@@ -907,6 +914,27 @@ export const createJob = async (
         });
       } catch (auditError: any) {
         console.warn('[Create Job] Could not record audit event:', auditError?.message || auditError);
+      }
+    }
+
+    // Archive attached JD document binary if provided inline during job creation
+    if (job?.id && typeof documentBase64 === "string" && documentBase64.trim().length > 0) {
+      try {
+        const docBuffer = Buffer.from(documentBase64.trim(), "base64");
+        if (docBuffer.length > 0) {
+          await persistJobDocumentBinary({
+            targetIds: [String(job.id)],
+            primaryId: String(job.id),
+            organizationId: targetOrgId,
+            userId: req.user.userId,
+            fileName: jd_file_url ? String(jd_file_url).trim() : `${position.trim()}.pdf`,
+            mimeType: typeof documentMimeType === "string" ? documentMimeType : undefined,
+            buffer: docBuffer,
+            dbJob: job,
+          });
+        }
+      } catch (docArchiveErr: any) {
+        console.warn("[Create Job] Could not archive inline JD document:", docArchiveErr?.message || docArchiveErr);
       }
     }
 
@@ -2153,22 +2181,7 @@ export const deleteJob = async (
   }
 };
 
-// In-memory store for uploaded original JD binary documents (backed by PostgreSQL AuditLog)
-export const JOB_DOCUMENT_STORE = new Map<
-  string,
-  { fileName: string; mimeType: string; fileSize: number; dataBase64: string; uploadedAt: string }
->();
-
-const inferDocumentMimeType = (fileName: string, providedMime?: string): string => {
-  const lower = (fileName || "").toLowerCase();
-  if (lower.endsWith(".pdf") || providedMime === "application/pdf") return "application/pdf";
-  if (lower.endsWith(".docx") || providedMime?.includes("wordprocessingml")) {
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  }
-  if (lower.endsWith(".doc") || providedMime === "application/msword") return "application/msword";
-  if (lower.endsWith(".txt") || providedMime?.startsWith("text/")) return "text/plain";
-  return providedMime || "application/octet-stream";
-};
+export { JOB_DOCUMENT_STORE };
 
 async function resolveJobDocumentContext(
   rawJobId: string,
@@ -2226,7 +2239,7 @@ async function resolveJobDocumentContext(
       }
       break;
     }
-  } catch {}
+  } catch { }
 
   return { targetIds: Array.from(targetIds), primaryId, organizationId, dbJob };
 }
@@ -2250,11 +2263,6 @@ export const uploadJobDocumentController = async (
     }
 
     const fileName = req.file.originalname || "job_description.pdf";
-    const mimeType = inferDocumentMimeType(fileName, req.file.mimetype);
-    const fileSize = req.file.buffer.length;
-    const dataBase64 = req.file.buffer.toString("base64");
-    const uploadedAt = new Date().toISOString();
-
     const ctx = await resolveJobDocumentContext(rawJobId, req.user, true);
 
     const callerRole = req.user?.role || "MEMBER";
@@ -2269,72 +2277,24 @@ export const uploadJobDocumentController = async (
       return;
     }
 
-    const docRecord = { fileName, mimeType, fileSize, dataBase64, uploadedAt };
-    for (const idKey of ctx.targetIds) {
-      JOB_DOCUMENT_STORE.set(idKey, docRecord);
-    }
-
-    // Also resolve valid organizationId foreign key if persisting to audit_logs
-    let validOrgId: string | null = null;
-    if (ctx.organizationId) {
-      const foundOrg = await prisma.organization
-        .findUnique({ where: { id: ctx.organizationId }, select: { id: true } })
-        .catch(() => null);
-      if (foundOrg) validOrgId = foundOrg.id;
-    }
-
-    await prisma.auditLog.deleteMany({
-      where: {
-        targetType: "JOB_DOCUMENT",
-        targetId: { in: ctx.targetIds },
-        ...(validOrgId ? { organizationId: validOrgId } : {}),
-      },
-    }).catch(() => null);
-
-    await prisma.auditLog.create({
-      data: {
-        organizationId: validOrgId,
-        userId: UUID_REGEX.test(String(req.user?.userId || "")) ? req.user?.userId : null,
-        action: "JOB_DOCUMENT_UPLOADED",
-        targetType: "JOB_DOCUMENT",
-        targetId: ctx.primaryId,
-        details: docRecord as any,
-      },
+    const docRecord = await persistJobDocumentBinary({
+      targetIds: ctx.targetIds,
+      primaryId: ctx.primaryId,
+      organizationId: ctx.organizationId,
+      userId: req.user?.userId,
+      fileName,
+      mimeType: req.file.mimetype,
+      buffer: req.file.buffer,
+      dbJob: ctx.dbJob,
     });
-
-    // If this job had no extracted raw text yet, extract text as well so text & PDF stay in sync
-    if (ctx.dbJob && UUID_REGEX.test(ctx.primaryId)) {
-      const jobUpdates: any = { jd_file_url: fileName };
-      const hasExistingText =
-        (ctx.dbJob.original_jd && ctx.dbJob.original_jd.trim().length >= 35) ||
-        (ctx.dbJob.jd_text && ctx.dbJob.jd_text.trim().length >= 35 && !/^Client Job Description for\s+/i.test(ctx.dbJob.jd_text.trim()));
-
-      if (!hasExistingText) {
-        try {
-          const pythonRes = await extractDocumentTextViaPython(req.file.buffer, fileName, mimeType);
-          const extracted = pythonRes?.normalizedText || pythonRes?.text || "";
-          if (extracted && extracted.trim().length >= 25) {
-            jobUpdates.original_jd = extracted.trim();
-            jobUpdates.jd_text = extracted.trim();
-          }
-        } catch {}
-      }
-
-      await prisma.job
-        .update({
-          where: { id: ctx.primaryId },
-          data: jobUpdates,
-        })
-        .catch(() => null);
-    }
 
     res.status(200).json({
       success: true,
       jobId: ctx.primaryId,
-      fileName,
-      mimeType,
-      fileSize,
-      uploadedAt,
+      fileName: docRecord.fileName,
+      mimeType: docRecord.mimeType,
+      fileSize: docRecord.fileSize,
+      uploadedAt: docRecord.uploadedAt,
     });
   } catch (error: any) {
     console.error("[Upload Job Document Error]", error);

@@ -923,18 +923,55 @@ export default function ClientsPage() {
     return { position, location, workMode, salary, description, requirements };
   };
 
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error || new Error('Failed to read JD file'));
+      reader.readAsDataURL(file);
+    });
+
+  const buildInlineDocFields = async (file: File | null) => {
+    // Keep inline base64 under Express JSON limit (4mb); larger files upload via multipart endpoint
+    if (!file || file.size === 0 || file.size > 2.5 * 1024 * 1024) {
+      return { inlineSent: false, fields: {} as Record<string, any> };
+    }
+    try {
+      const documentBase64 = await readFileAsBase64(file);
+      if (!documentBase64) return { inlineSent: false, fields: {} as Record<string, any> };
+      return {
+        inlineSent: true,
+        fields: {
+          documentBase64,
+          documentMimeType: file.type || 'application/pdf',
+          documentFileSize: file.size,
+        },
+      };
+    } catch {
+      return { inlineSent: false, fields: {} as Record<string, any> };
+    }
+  };
+
   const uploadClientJdDocument = async (jdTargetId: string | undefined, file: File | null) => {
     if (!jdTargetId || !file) return;
     try {
       const fd = new FormData();
       fd.append('file', file);
-      await requestClientApi(`/jobs/${encodeURIComponent(jdTargetId)}/document`, {
+      const res = await requestClientApi(`/jobs/${encodeURIComponent(jdTargetId)}/document`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: fd,
       });
-    } catch (err) {
-      console.warn('JD document binary upload notice:', err);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || `JD saved, but PDF archiving failed (HTTP ${res.status}).`, 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'JD saved, but PDF file could not be archived.', 'error');
     }
   };
 
@@ -1070,6 +1107,7 @@ export default function ClientsPage() {
             cleanRole ||
             formInitialJdFile.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
           const reqs = formInitialJdMeta?.requirements || [];
+          const inlineDoc = await buildInlineDocFields(formInitialJdFile);
           const jdRes = await requestClientApi(
             `/client-portals/${encodeURIComponent(createdPortalId)}/jds`,
             {
@@ -1088,6 +1126,7 @@ export default function ClientsPage() {
                   totalRequirementsCount: reqs.length,
                   fileName: formInitialJdFile.name,
                   status: 'Open for CV Submissions',
+                  ...inlineDoc.fields,
                 },
               }),
             }
@@ -1096,13 +1135,17 @@ export default function ClientsPage() {
             const jdData = await jdRes.json();
             if (jdData?.fallback) usedFallback = true;
             if (Array.isArray(jdData.jds) && jdData.jds.length > 0) {
-              const savedJd = jdData.jds[0];
+              const savedJd =
+                jdData.jds.find((j: any) => String(j.title || '').toLowerCase().trim() === jdTitleFinal.toLowerCase()) ||
+                jdData.jds[0];
               setSelectedJdId(savedJd.id);
               createdPortal = {
                 ...createdPortal,
                 jds: jdData.jds,
               };
-              await uploadClientJdDocument(savedJd.jobId || savedJd.id, formInitialJdFile);
+              if (!inlineDoc.inlineSent) {
+                await uploadClientJdDocument(savedJd.jobId || savedJd.id, formInitialJdFile);
+              }
             }
           }
           showToast(`Client "${cleanName}" & JD "${jdTitleFinal}" created!`);
@@ -1220,6 +1263,7 @@ export default function ClientsPage() {
 
     setIsSavingJd(true);
     try {
+      const inlineDoc = await buildInlineDocFields(jdFile);
       const jdPayload = {
         title: jdTitle.trim(),
         location: jdLocation.trim() || 'Remote / Hybrid',
@@ -1232,6 +1276,7 @@ export default function ClientsPage() {
         totalRequirementsCount: jdParsedReqs.length,
         fileName: jdFile?.name || `${jdTitle.trim()}.pdf`,
         status: 'Open for CV Submissions',
+        ...inlineDoc.fields,
       };
 
       const res = await requestClientApi(
@@ -1252,9 +1297,14 @@ export default function ClientsPage() {
       setJdModalOpen(false);
       setSelectedClientId(jdTargetClient.id);
       if (Array.isArray(data.jds) && data.jds.length > 0) {
-        const savedJd = data.jds[0];
+        const titleLower = jdTitle.trim().toLowerCase();
+        const savedJd =
+          data.jds.find((j: any) => String(j.title || '').toLowerCase().trim() === titleLower) ||
+          data.jds[0];
         setSelectedJdId(savedJd.id);
-        await uploadClientJdDocument(savedJd.jobId || savedJd.id, jdFile);
+        if (jdFile && !inlineDoc.inlineSent) {
+          await uploadClientJdDocument(savedJd.jobId || savedJd.id, jdFile);
+        }
       }
       if (data?.fallback) {
         const newJds = Array.isArray(data.jds) ? data.jds : [{ id: `jd-${Date.now()}`, ...jdPayload }, ...(jdTargetClient.jds || [])];
