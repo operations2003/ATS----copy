@@ -25,13 +25,13 @@ const router = Router();
 
 // Organization Settings & Recruiter Targets (PostgreSQL persisted)
 router.get('/settings', protect, getOrgSettingsController);
-router.put('/settings', protect, saveOrgSettingsController);
+router.put('/settings', protect, authorize('ADMIN'), saveOrgSettingsController);
 router.get('/targets', protect, getRecruiterTargetsController);
-router.post('/targets', protect, saveRecruiterTargetController);
+router.post('/targets', protect, authorize('ADMIN'), saveRecruiterTargetController);
 
 // GET /api/users/quota - Get organization quota and user slots
 router.get('/quota', protect, getUserQuotaController);
-router.get('/audit-logs', protect, getOrganizationAuditLogs);
+router.get('/audit-logs', protect, authorize('ADMIN'), getOrganizationAuditLogs);
 
 // POST /api/users/subscription - Update subscription plan (Starter: 500, Professional: 2500)
 router.post('/subscription', protect, authorize('ADMIN'), updateSubscriptionPlanController);
@@ -42,8 +42,8 @@ router.get('/ta-members', protect, getTAMembers);
 // GET /api/users/recruiter-performance - Recruiter Performance & CV Evaluation Pipeline Tracker
 router.get('/recruiter-performance', protect, getRecruiterPerformanceTrackerController);
 
-// GET /api/users - Available for user lists
-router.get('/', protect, getAllUsers);
+// GET /api/users - Available for user lists (Admin only)
+router.get('/', protect, authorize('ADMIN'), getAllUsers);
 
 // Protected routes (ADMIN / CLIENT_ADMIN / SUPER_ADMIN)
 router.post('/create-member', protect, authorize('ADMIN'), createMember);

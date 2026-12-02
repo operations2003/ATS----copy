@@ -8,6 +8,7 @@ import { AuthModal } from './AuthModal';
 import { MyProfileModal } from './MyProfileModal';
 import BookDemoModal from './BookDemoModal';
 import Logo from './Logo';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 interface InterviewNotification {
   id: string;
@@ -154,7 +155,7 @@ const Header: React.FC = () => {
     let cancelled = false;
     const refreshQuotaNotifications = async () => {
       try {
-        const api = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
+        const api = getResolvedBackendUrl().replace(/\/$/, '');
         const response = await fetch(`${api}/users/quota`, { headers: { Authorization: `Bearer ${token}` } });
         if (!response.ok) return;
         const payload = await response.json();
@@ -180,7 +181,7 @@ const Header: React.FC = () => {
 
   const currentRole = user?.role || cachedRole || 'RECRUITER_MEMBER';
 
-  const isSuperAdmin = currentRole === 'SUPER_ADMIN' || (user?.email || cachedEmail)?.toLowerCase().trim() === 'operations@tasknera.com' || (user?.email || cachedEmail)?.toLowerCase().trim() === 'admin@gmail.com';
+  const isSuperAdmin = currentRole === 'SUPER_ADMIN';
   const isClientAdmin = currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
   const isAdmin = isSuperAdmin || isClientAdmin;
 

@@ -37,15 +37,22 @@ import { calculateCentralizedATSScore } from './centralizedATSScoringService';
 import { getStandardRequirementsForPosition } from '../controllers/evaluationController';
 import { deduplicateRequirements } from '../utils/requirementUtils';
 
-const STORAGE_ROOT = process.env.STORAGE_DIR || path.resolve(process.cwd(), 'uploads', 'batches');
+import { isSameOrg } from '../utils/orgUtils';
+
+const STORAGE_ROOT = process.env.STORAGE_DIR || (
+  process.env.VERCEL
+    ? path.resolve('/tmp', 'uploads', 'batches')
+    : path.resolve(process.cwd(), 'uploads', 'batches')
+);
 const MAX_BATCH_SIZE = parseInt(process.env.MAX_BATCH_SIZE || '250', 10);
 const MAX_FILE_SIZE_BYTES = parseInt(process.env.MAX_FILE_SIZE_MB || '15', 10) * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.doc', '.txt'];
 
-// Ensure storage directory exists
-if (!fs.existsSync(STORAGE_ROOT)) {
-  fs.mkdirSync(STORAGE_ROOT, { recursive: true });
-}
+const ensureStorageRoot = (): void => {
+  if (!fs.existsSync(STORAGE_ROOT)) {
+    fs.mkdirSync(STORAGE_ROOT, { recursive: true });
+  }
+};
 
 export interface CreateBatchInput {
   jobId?: string | null;
@@ -64,6 +71,10 @@ export class BulkUploadService {
    * Create a new bulk upload batch session.
    */
   async createBatch(input: CreateBatchInput) {
+    ensureStorageRoot();
+    if ((input.totalFiles || 0) > MAX_BATCH_SIZE) {
+      throw new Error(`Batch exceeds maximum limit of ${MAX_BATCH_SIZE} files.`);
+    }
     const isPool = !input.jobId || input.jobId === 'pool' || input.jobId === 'all';
     const dbJobId = (!isPool && input.jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.jobId))
       ? input.jobId
@@ -98,18 +109,25 @@ export class BulkUploadService {
       size: number;
       buffer: Buffer;
     },
-    userOrgId: string
+    userOrgId: string,
+    isSuperAdmin: boolean = false
   ) {
+    ensureStorageRoot();
     const batch = await prisma.bulkUploadBatch.findUnique({
       where: { id: batchId },
+      include: { _count: { select: { items: true } } },
     });
 
     if (!batch) {
       throw new Error('Batch not found');
     }
 
-    if (batch.organizationId !== userOrgId) {
+    if (!isSuperAdmin && !isSameOrg(batch.organizationId, userOrgId)) {
       throw new Error('Unauthorized access to batch');
+    }
+
+    if ((batch as any)._count?.items >= MAX_BATCH_SIZE) {
+      throw new Error(`Batch limit of ${MAX_BATCH_SIZE} files reached.`);
     }
 
     const ext = '.' + (file.originalname.split('.').pop() || '').toLowerCase();
@@ -564,7 +582,9 @@ export class BulkUploadService {
       // Also ensure file is accessible in central uploads/resumes
       if (item.storagePath && fs.existsSync(item.storagePath)) {
         try {
-          const RESUME_STORAGE_DIR = path.resolve(process.cwd(), 'uploads', 'resumes');
+          const RESUME_STORAGE_DIR = process.env.VERCEL
+            ? path.join('/tmp', 'uploads', 'resumes')
+            : path.resolve(process.cwd(), 'uploads', 'resumes');
           if (!fs.existsSync(RESUME_STORAGE_DIR)) fs.mkdirSync(RESUME_STORAGE_DIR, { recursive: true });
           const ext = (path.extname(item.fileName) || '.pdf').toLowerCase();
           const baseName = path.basename(item.fileName);
@@ -820,14 +840,14 @@ export class BulkUploadService {
    * Retry processing for a single failed CV item.
    * Resumes from the earliest safe incomplete stage.
    */
-  async retryItem(itemId: string, userOrgId: string) {
+  async retryItem(itemId: string, userOrgId: string, isSuperAdmin: boolean = false) {
     const item = await prisma.bulkCvItem.findUnique({
       where: { id: itemId },
       include: { batch: true },
     });
 
     if (!item) throw new Error('CV item not found');
-    if (item.batch.organizationId !== userOrgId) throw new Error('Unauthorized');
+    if (!isSuperAdmin && !isSameOrg(item.batch.organizationId, userOrgId)) throw new Error('Unauthorized');
 
     // Reset status to QUEUED and increment maxAttempts if necessary
     const updated = await prisma.bulkCvItem.update({
@@ -849,13 +869,13 @@ export class BulkUploadService {
   /**
    * Retry all failed items in a batch.
    */
-  async retryAllFailedInBatch(batchId: string, userOrgId: string) {
+  async retryAllFailedInBatch(batchId: string, userOrgId: string, isSuperAdmin: boolean = false) {
     const batch = await prisma.bulkUploadBatch.findUnique({
       where: { id: batchId },
     });
 
     if (!batch) throw new Error('Batch not found');
-    if (batch.organizationId !== userOrgId) throw new Error('Unauthorized');
+    if (!isSuperAdmin && !isSameOrg(batch.organizationId, userOrgId)) throw new Error('Unauthorized');
 
     const result = await prisma.bulkCvItem.updateMany({
       where: {
@@ -878,7 +898,7 @@ export class BulkUploadService {
   /**
    * Retrieve real-time batch metrics and per-file item list.
    */
-  async getBatchDetails(batchId: string, userOrgId: string) {
+  async getBatchDetails(batchId: string, userOrgId: string, isSuperAdmin: boolean = false) {
     const batch = await prisma.bulkUploadBatch.findUnique({
       where: { id: batchId },
       include: {
@@ -907,7 +927,7 @@ export class BulkUploadService {
     });
 
     if (!batch) throw new Error('Batch not found');
-    if (batch.organizationId !== userOrgId) throw new Error('Unauthorized');
+    if (!isSuperAdmin && !isSameOrg(batch.organizationId, userOrgId)) throw new Error('Unauthorized');
 
     const items = batch.items;
     const totalFiles = items.length;

@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export type EvaluationStatus =
   | 'FULLY MET'
@@ -110,44 +111,40 @@ function CandidateEvaluationDetailContent() {
   const [overrideSkillMissed, setOverrideSkillMissed] = useState<string>('');
   const [isSubmittingOverride, setIsSubmittingOverride] = useState<boolean>(false);
 
-  const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+  const backendUrl = getResolvedBackendUrl();
 
   const handleVerifyScore = async () => {
     setIsVerifying(true);
     try {
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const res = await fetch(`${backendUrl}/evaluations/verify-score`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
-          jobId: jobIdQuery,
+          evaluationId: evaluation?.id || idParam,
+          jobId: jobIdQuery || evaluation?.job?.id,
           candidateId: idParam,
-          score: evaluation?.overallMatch || 82.5
+          score: evaluation?.overallMatch,
         })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setVerificationResult(data);
       } else {
-        // Deterministic SHA-256 simulation if mock data
         setVerificationResult({
-          verified: true,
-          overall_score: evaluation?.overallMatch || 82.5,
-          audit_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          rules_version: "2.1.0",
-          runs_matched: true,
-          timestamp: new Date().toISOString(),
-          message: "Deterministic verification passed. Run 1 and Run 2 produced identical score and hash byte-for-byte."
+          verified: false,
+          overall_score: evaluation?.overallMatch ?? 0,
+          message: data.error || 'Could not verify score against persisted evaluation record.'
         });
       }
-    } catch {
+    } catch (err: any) {
       setVerificationResult({
-        verified: true,
-        overall_score: evaluation?.overallMatch || 82.5,
-        audit_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        rules_version: "2.1.0",
-        runs_matched: true,
-        timestamp: new Date().toISOString(),
-        message: "Deterministic verification passed. Run 1 and Run 2 produced identical score and hash byte-for-byte."
+        verified: false,
+        overall_score: evaluation?.overallMatch ?? 0,
+        message: err?.message || 'Verification service unreachable.'
       });
     } finally {
       setIsVerifying(false);
@@ -167,56 +164,62 @@ function CandidateEvaluationDetailContent() {
     if (!selectedReqForOverride || !overrideNotes.trim()) return;
     setIsSubmittingOverride(true);
     try {
-      await fetch(`${backendUrl}/evaluations/recruiter-override`, {
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const res = await fetch(`${backendUrl}/evaluations/recruiter-override`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
-          evaluation_id: idParam,
+          evaluation_id: evaluation?.id || idParam,
           criterion_id: selectedReqForOverride.id,
           original_status: selectedReqForOverride.status,
           override_status: overrideStatus,
           recruiter_notes: overrideNotes,
-          recruiter_id: 'recruiter-current',
           skill_missed: overrideSkillMissed || undefined
         })
       });
-    } catch (e) {
-      console.warn('Backend override logging:', e);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to save override');
+      }
+
+      if (evaluation) {
+        const updated = evaluation.requirements.map(r => {
+          if (r.id === selectedReqForOverride.id) {
+            return {
+              ...r,
+              status: overrideStatus,
+              verificationNote: `Recruiter Override: ${overrideNotes}`
+            };
+          }
+          return r;
+        });
+
+        const mandList = updated.filter(r => r.isMandatory);
+        const mandMet = mandList.filter(r => r.status === 'FULLY MET' || r.status === 'PARTIALLY MET').length;
+        const mandPassed = mandMet === mandList.length;
+
+        setEvaluation({
+          ...evaluation,
+          requirements: updated,
+          mandatoryCompliance: {
+            total: mandList.length,
+            met: mandMet,
+            failed: mandList.length - mandMet,
+            passed: mandPassed
+          },
+          recommendation: !mandPassed ? 'DO NOT SUBMIT' : (evaluation.overallMatch >= 75 ? 'SUBMIT' : 'REVIEW')
+        });
+      }
+      setShowOverrideModal(false);
+      setSelectedReqForOverride(null);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to persist recruiter override');
+    } finally {
+      setIsSubmittingOverride(false);
     }
-
-    if (evaluation) {
-      const updated = evaluation.requirements.map(r => {
-        if (r.id === selectedReqForOverride.id) {
-          return {
-            ...r,
-            status: overrideStatus,
-            verificationNote: `Recruiter Override: ${overrideNotes}`
-          };
-        }
-        return r;
-      });
-
-      // Recalculate mandatory compliance
-      const mandList = updated.filter(r => r.isMandatory);
-      const mandMet = mandList.filter(r => r.status === 'FULLY MET' || r.status === 'PARTIALLY MET').length;
-      const mandPassed = mandMet === mandList.length;
-
-      setEvaluation({
-        ...evaluation,
-        requirements: updated,
-        mandatoryCompliance: {
-          total: mandList.length,
-          met: mandMet,
-          failed: mandList.length - mandMet,
-          passed: mandPassed
-        },
-        recommendation: !mandPassed ? 'DO NOT SUBMIT' : (evaluation.overallMatch >= 75 ? 'SUBMIT' : 'REVIEW')
-      });
-    }
-
-    setIsSubmittingOverride(false);
-    setShowOverrideModal(false);
-    setSelectedReqForOverride(null);
   };
 
   const fetchEvaluation = useCallback(async () => {

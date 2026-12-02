@@ -631,8 +631,22 @@ function sanitizeNormalizedJd(
     );
   };
 
+  const rawWorkMode = String(data?.work_mode || "").trim().toLowerCase();
+  const normalizedWorkMode: "Hybrid" | "Remote" | "Onsite" | null =
+    rawWorkMode === "hybrid"
+      ? "Hybrid"
+      : rawWorkMode === "remote"
+        ? "Remote"
+        : rawWorkMode === "onsite" || rawWorkMode === "on-site"
+          ? "Onsite"
+          : null;
+
   return {
     job_title: String(data?.job_title || "").trim(),
+    ...(data?.company_name ? { company_name: String(data.company_name).trim() } : {}),
+    ...(data?.location ? { location: String(data.location).trim() } : {}),
+    ...(normalizedWorkMode ? { work_mode: normalizedWorkMode } : {}),
+    ...(data?.salary ? { salary: String(data.salary).trim() } : {}),
     summary: String(data?.summary || "").trim(),
     experience: {
       minimum_years: minExp,

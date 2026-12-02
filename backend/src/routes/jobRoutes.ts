@@ -7,7 +7,7 @@ import {
 } from '../controllers/bulkUploadController';
 
 import { Router } from 'express';
-import multer from 'multer';
+import { createDocumentUpload } from '../middleware/securityMiddleware';
 import {
   createJob,
   getAllJobs,
@@ -22,10 +22,7 @@ import {
 } from '../controllers/jobController';
 import { protect, optionalProtect, authorize, checkJdUploadPermission } from '../middleware/authMiddleware';
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 } // 25MB limit per file
-});
+const upload = createDocumentUpload({ maxFileSizeMb: 25, maxFiles: 50 });
 
 const router = Router();
 
@@ -75,7 +72,7 @@ router.post('/:id/public-link', protect, getOrCreateJobPublicLink);
 router.get('/:id/public-link', protect, getJobPublicLink);
 router.patch('/:id/public-link', protect, toggleJobPublicLink);
 router.post('/:id/normalize-ai', protect, normalizeJobWithAiController);
-router.post('/:id/document', protect, upload.single('file'), uploadJobDocumentController);
+router.post('/:id/document', protect, checkJdUploadPermission, upload.single('file'), uploadJobDocumentController);
 router.get('/:id/document', protect, getJobDocumentController);
 router.put('/:id', protect, updateJob);
 router.delete('/:id', protect, deleteJob);

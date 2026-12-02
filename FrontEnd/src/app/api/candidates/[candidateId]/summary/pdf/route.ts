@@ -1,16 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildExecutiveSummaryPdf } from '@/lib/clientPdfGenerator';
+import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
-
-function getBackendBaseUrl(): string {
-  let url = (process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL || 'https://ats-d4tv.onrender.com/api').trim();
-  url = url.replace(/\/+$/, '');
-  if (!url.endsWith('/api')) {
-    url = `${url}/api`;
-  }
-  return url;
-}
 
 /**
  * POST /api/candidates/[candidateId]/summary/pdf

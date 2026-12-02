@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 type Draft = { title: string; summary: string; responsibilities: string[]; mandatory: string[]; preferred: string[]; common: string[] };
 const roleSuggestions = (title: string) => {
@@ -61,7 +62,7 @@ export default function GenerateJdPage() {
     let parsed: any = null;
     if (isAuthenticated && (token || (typeof window !== 'undefined' && localStorage.getItem('tasknera_token')))) {
       try {
-        const api = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
+        const api = getResolvedBackendUrl();
         const response = await fetch(`${api}/jobs/parse`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || localStorage.getItem('tasknera_token')}` }, body: JSON.stringify({ text: `Job title: ${title}\nLocation: ${location}\nWork mode: ${workMode}\nSalary: ${salary}\nExperience: ${experience}\nImmediate joiner: ${immediateJoiner}\nHiring manager description: ${notes}` }) });
         const payload = await response.json();
         if (response.ok && payload.success) parsed = payload.data || payload;

@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
 
 interface Requirement {
@@ -45,7 +46,7 @@ export default function JobDetailPage() {
     async function fetchJob() {
       try {
         setLoading(true);
-        const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+        const backendUrl = getResolvedBackendUrl();
         const authToken = token || localStorage.getItem('tasknera_token');
 
         const res = await fetch(`${backendUrl}/jobs/${jobId}`, {

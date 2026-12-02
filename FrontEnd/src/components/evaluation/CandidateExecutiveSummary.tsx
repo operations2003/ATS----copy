@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { buildExecutiveSummaryPdf } from '@/lib/clientPdfGenerator';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export interface CandidateOverview {
   fullName: string;
@@ -240,34 +241,6 @@ export default function CandidateExecutiveSummary({
   const [downloadingFormat, setDownloadingFormat] = useState<'pdf' | 'docx' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  function getResolvedBackendUrl(): string {
-    let url = (process.env.NEXT_PUBLIC_API_URL || '').trim();
-
-    // If running in browser on a remote/production domain (e.g. Vercel, Netlify, custom domain)
-    // and env var is missing or contains localhost, fallback to deployed backend
-    if (typeof window !== 'undefined') {
-      const hostname = window.location.hostname;
-      const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
-      if (!url || (!isLocal && url.includes('localhost'))) {
-        url = 'https://ats-d4tv.onrender.com/api';
-      }
-    }
-
-    if (!url) {
-      url = 'http://localhost:5000/api';
-    }
-
-    // Strip trailing slashes
-    url = url.replace(/\/+$/, '');
-
-    // Ensure /api is appended if omitted
-    if (!url.endsWith('/api')) {
-      url = `${url}/api`;
-    }
-
-    return url;
-  }
-
   const fetchSummary = useCallback(async (forceRegen = false) => {
     if (!candidateId) return;
     const requestKey = getSummaryCacheKey(candidateId, jobId);
@@ -394,16 +367,10 @@ export default function CandidateExecutiveSummary({
       const primaryBase = getResolvedBackendUrl();
       const query = jobId ? `?jobId=${encodeURIComponent(jobId)}` : '';
 
-      // Multi-layer fallback sequence to guarantee download on Vercel
+      // Fallback sequence to download from same-origin proxy or resolved backend
       const candidateUrls = [
-        // 1. Next.js same-origin API proxy (eliminates CORS & mixed content on Vercel)
         `/api/candidates/${encodeURIComponent(candidateId)}/summary/${format}${query}`,
-        // 2. Primary configured/normalized backend URL
         `${primaryBase}/candidates/${encodeURIComponent(candidateId)}/summary/${format}${query}`,
-        // 3. Direct Render backend with /api
-        `https://ats-d4tv.onrender.com/api/candidates/${encodeURIComponent(candidateId)}/summary/${format}${query}`,
-        // 4. Direct Render backend root mount
-        `https://ats-d4tv.onrender.com/candidates/${encodeURIComponent(candidateId)}/summary/${format}${query}`,
       ];
 
       let downloaded = false;

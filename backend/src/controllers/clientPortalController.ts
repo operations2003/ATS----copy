@@ -6,6 +6,7 @@ import { AuthRequest } from '../middleware/authMiddleware';
 import { resolveValidCandidateName } from '../services/cvParsingService';
 import { parseJobDescription } from '../services/jdParsingService';
 import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
+import { isSuperAdminUser, isSameOrg, resolveAuditOrgId } from '../utils/orgUtils';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -78,13 +79,17 @@ const isUuid = (val?: string | null): boolean => Boolean(val && UUID_REGEX.test(
 export const isAdminUser = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
   const role = String(user.role || '').toUpperCase().trim();
-  const email = String(user.email || '').toLowerCase().trim();
-  return (
-    ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'].includes(role) ||
-    email === 'operations@tasknera.com' ||
-    email === 'admin@gmail.com' ||
-    email === 'demo@gmail.com'
-  );
+  return ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'].includes(role);
+};
+
+const findAuthorizedPortal = (rawId: string, user?: AuthRequest['user']): ClientPortalRecord | undefined => {
+  const isSuper = isSuperAdminUser(user);
+  const callerOrg = user?.organizationId || 'org-tasknera';
+  return portalCache.find((p) => {
+    const matchesOrg = isSuper || isSameOrg(p.organizationId, callerOrg);
+    if (!matchesOrg) return false;
+    return p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase();
+  });
 };
 
 const emptyStats = (): SubmissionStats => ({
@@ -155,15 +160,12 @@ const savePortals = (portals: ClientPortalRecord[]): void => {
   }
 };
 
-loadPortals();
+if (!process.env.VERCEL) {
+  loadPortals();
+}
 
 const resolveValidAuditOrgId = async (orgId?: string | null): Promise<string | null> => {
-  if (orgId && orgId.trim()) {
-    const found = await prisma.organization.findUnique({ where: { id: orgId.trim() }, select: { id: true } }).catch(() => null);
-    if (found) return found.id;
-  }
-  const fallback = await prisma.organization.findFirst({ select: { id: true } }).catch(() => null);
-  return fallback?.id || null;
+  return resolveAuditOrgId(prisma, orgId);
 };
 
 const persistPortalToDb = async (portal: ClientPortalRecord): Promise<void> => {
@@ -476,9 +478,9 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
       }
     }
 
-    // Track submitted candidates from Candidate Details form (both by jobId and by clientName)
+    // Track submitted candidates from Candidate Details form (scoped by organization)
     const sentCandsByJobKey = new Map<string, Set<string>>();
-    const sentCandsByClient = new Map<string, Set<string>>();
+    const sentCandsByOrgClient = new Map<string, Set<string>>();
     for (const log of submissionDetailLogs) {
       const det: any = log.details;
       if (!det || typeof det !== 'object') continue;
@@ -486,15 +488,17 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
       if (!cid) continue;
       const jid = String(det.jobId || '').trim();
       const cName = String(det.clientName || '').toLowerCase().trim();
+      const detOrg = String(det.organizationId || 'org-tasknera').trim();
       if (jid) {
         const s = sentCandsByJobKey.get(jid) || new Set<string>();
         s.add(cid);
         sentCandsByJobKey.set(jid, s);
       }
       if (cName) {
-        const s = sentCandsByClient.get(cName) || new Set<string>();
+        const orgKey = `${INTERNAL_ORG_IDS.includes(detOrg) ? 'org-tasknera' : detOrg}:::${cName}`;
+        const s = sentCandsByOrgClient.get(orgKey) || new Set<string>();
         s.add(cid);
-        sentCandsByClient.set(cName, s);
+        sentCandsByOrgClient.set(orgKey, s);
       }
     }
 
@@ -549,7 +553,9 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
         }
       }
 
-      const clientSentSet = new Set<string>(sentCandsByClient.get(normalizedClientName) || []);
+      const portalOrg = String(portal.organizationId || 'org-tasknera').trim();
+      const orgClientKey = `${INTERNAL_ORG_IDS.includes(portalOrg) ? 'org-tasknera' : portalOrg}:::${normalizedClientName}`;
+      const clientSentSet = new Set<string>(sentCandsByOrgClient.get(orgClientKey) || []);
       const clientApplicantSet = new Set<string>();
 
       const enrichedJds = baseJds.map((jd) => {
@@ -691,18 +697,34 @@ export const saveClientPortal = async (req: AuthRequest, res: Response): Promise
     loadPortals();
     await restorePortalsFromDb();
 
+    const isSuper = isSuperAdminUser(user);
+    const callerOrg = user?.organizationId || 'org-tasknera';
+    const targetOrg = isSuper && portalData.organizationId ? String(portalData.organizationId).trim() : callerOrg;
+
     const newRecord: ClientPortalRecord = {
-      ...portalData,
       id: portalData.id || `share-${Date.now()}`,
-      organizationId: portalData.organizationId || user?.organizationId || 'org-tasknera',
-      createdBy: user?.userId || portalData.createdBy,
+      clientName: String(portalData.clientName).trim(),
+      targetRole: portalData.targetRole,
+      contactName: portalData.contactName,
+      clientEmail: portalData.clientEmail,
+      clientPhone: portalData.clientPhone,
+      welcomeNote: portalData.welcomeNote,
+      token: portalData.token,
+      shareUrl: portalData.shareUrl,
+      expiresAt: portalData.expiresAt || 'Never',
+      createdAt: portalData.createdAt || 'Active',
+      views: typeof portalData.views === 'number' ? portalData.views : 0,
+      assignedMember: portalData.assignedMember,
+      assignedMemberRole: portalData.assignedMemberRole,
+      assignedAt: portalData.assignedAt,
+      jds: Array.isArray(portalData.jds) ? portalData.jds : [],
+      organizationId: targetOrg,
+      createdBy: user?.userId,
     };
 
-    const targetOrg = newRecord.organizationId || 'org-tasknera';
     const existingIdx = portalCache.findIndex((p) => {
-      const pOrg = p.organizationId || 'org-tasknera';
-      const sameOrg = pOrg === targetOrg;
-      return p.id === newRecord.id || (sameOrg && p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim());
+      const sameOrg = isSameOrg(p.organizationId, targetOrg);
+      return sameOrg && (p.id === newRecord.id || p.clientName.toLowerCase().trim() === newRecord.clientName.toLowerCase().trim());
     });
 
     if (existingIdx !== -1) {
@@ -744,9 +766,12 @@ export const assignClientPortal = async (req: AuthRequest, res: Response): Promi
     loadPortals();
     await restorePortalsFromDb();
 
+    const isSuper = isSuperAdminUser(req.user);
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+
     let updated = false;
     portalCache = portalCache.map((p) => {
-      if (p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
+      if ((isSuper || isSameOrg(p.organizationId, callerOrg)) && p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()) {
         updated = true;
         return {
           ...p,
@@ -770,7 +795,7 @@ export const assignClientPortal = async (req: AuthRequest, res: Response): Promi
         assignedMember,
         assignedMemberRole: assignedMemberRole || 'Technical Recruiter',
         assignedAt: assignedAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-        organizationId: req.user?.organizationId || 'org-tasknera',
+        organizationId: callerOrg,
         jds: [],
       };
       portalCache.unshift(newRecord);
@@ -778,7 +803,9 @@ export const assignClientPortal = async (req: AuthRequest, res: Response): Promi
 
     savePortals(portalCache);
 
-    const targetPortal = portalCache.find((p) => p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim());
+    const targetPortal = portalCache.find(
+      (p) => (isSuper || isSameOrg(p.organizationId, callerOrg)) && p.clientName.toLowerCase().trim() === clientName.toLowerCase().trim()
+    );
     if (targetPortal) {
       await persistPortalToDb(targetPortal);
     }
@@ -807,7 +834,7 @@ export const deleteClientPortal = async (req: AuthRequest, res: Response): Promi
     loadPortals();
     await restorePortalsFromDb();
 
-    const target = portalCache.find((p) => p.id === rawId);
+    const target = findAuthorizedPortal(rawId, user);
     if (!target) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -855,17 +882,31 @@ export const updateClientPortal = async (req: AuthRequest, res: Response): Promi
     loadPortals();
     await restorePortalsFromDb();
 
-    const idx = portalCache.findIndex((p) => p.id === rawId);
-    if (idx === -1) {
+    const existing = findAuthorizedPortal(rawId, user);
+    if (!existing) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
     }
+    const idx = portalCache.findIndex((p) => p.id === existing.id);
+
+    const allowedUpdateFields: Partial<ClientPortalRecord> = {
+      ...(updates?.clientName !== undefined ? { clientName: String(updates.clientName).trim() } : {}),
+      ...(updates?.targetRole !== undefined ? { targetRole: updates.targetRole } : {}),
+      ...(updates?.contactName !== undefined ? { contactName: updates.contactName } : {}),
+      ...(updates?.clientEmail !== undefined ? { clientEmail: updates.clientEmail } : {}),
+      ...(updates?.clientPhone !== undefined ? { clientPhone: updates.clientPhone } : {}),
+      ...(updates?.welcomeNote !== undefined ? { welcomeNote: updates.welcomeNote } : {}),
+      ...(updates?.assignedMember !== undefined ? { assignedMember: updates.assignedMember } : {}),
+      ...(updates?.assignedMemberRole !== undefined ? { assignedMemberRole: updates.assignedMemberRole } : {}),
+      ...(updates?.assignedAt !== undefined ? { assignedAt: updates.assignedAt } : {}),
+      ...(updates?.expiresAt !== undefined ? { expiresAt: updates.expiresAt } : {}),
+    };
 
     portalCache[idx] = {
       ...portalCache[idx],
-      ...updates,
-      id: rawId,
-      jds: updates.jds !== undefined ? updates.jds : portalCache[idx].jds || [],
+      ...allowedUpdateFields,
+      id: existing.id,
+      jds: updates?.jds !== undefined ? updates.jds : portalCache[idx].jds || [],
     };
 
     savePortals(portalCache);
@@ -882,22 +923,14 @@ export const updateClientPortal = async (req: AuthRequest, res: Response): Promi
 export const getPublicClientPortal = async (req: any, res: Response): Promise<void> => {
   try {
     const rawToken = String(req.params.token || '').trim();
-    const queryClient = String(req.query.client || '').trim().toLowerCase();
+    if (!rawToken || rawToken.length < 6) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) =>
-        p.token === rawToken ||
-        p.id === rawToken ||
-        (p.shareUrl && p.shareUrl.includes(rawToken)) ||
-        (p.token && rawToken && p.token.toLowerCase() === rawToken.toLowerCase()) ||
-        (p.id && rawToken && p.id.toLowerCase() === rawToken.toLowerCase()) ||
-        (rawToken && p.shareUrl && p.shareUrl.toLowerCase().includes(rawToken.toLowerCase())) ||
-        (rawToken && p.clientName && p.clientName.toLowerCase() === rawToken.toLowerCase()) ||
-        (queryClient && p.clientName.toLowerCase() === queryClient) ||
-        (rawToken.startsWith('cli-') && p.token.startsWith('cli-') && (rawToken.includes(p.token) || p.token.includes(rawToken)))
-    );
+    const portal = portalCache.find((p) => Boolean(p.token) && p.token === rawToken);
 
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
@@ -918,23 +951,15 @@ export const getPublicClientPortal = async (req: any, res: Response): Promise<vo
 export const addJdToClientPortalPublic = async (req: any, res: Response): Promise<void> => {
   try {
     const rawToken = String(req.params.token || '').trim();
-    const queryClient = String(req.query.client || '').trim().toLowerCase();
+    if (!rawToken || rawToken.length < 6) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
     const { jd, jds } = req.body;
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) =>
-        p.token === rawToken ||
-        p.id === rawToken ||
-        (p.shareUrl && p.shareUrl.includes(rawToken)) ||
-        (p.token && rawToken && p.token.toLowerCase() === rawToken.toLowerCase()) ||
-        (p.id && rawToken && p.id.toLowerCase() === rawToken.toLowerCase()) ||
-        (rawToken && p.shareUrl && p.shareUrl.toLowerCase().includes(rawToken.toLowerCase())) ||
-        (rawToken && p.clientName && p.clientName.toLowerCase() === rawToken.toLowerCase()) ||
-        (queryClient && p.clientName.toLowerCase() === queryClient) ||
-        (rawToken.startsWith('cli-') && p.token.startsWith('cli-') && (rawToken.includes(p.token) || p.token.includes(rawToken)))
-    );
+    const portal = portalCache.find((p) => Boolean(p.token) && p.token === rawToken);
 
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
@@ -1006,9 +1031,7 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
-    );
+    const portal = findAuthorizedPortal(rawId, req.user);
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -1084,9 +1107,7 @@ export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response):
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
-    );
+    const portal = findAuthorizedPortal(rawId, req.user);
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -1118,6 +1139,28 @@ export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response):
   }
 };
 
+export const removeJobFromClientPortals = async (jobId: string): Promise<void> => {
+  if (!jobId) return;
+  try {
+    loadPortals();
+    await restorePortalsFromDb();
+    let changed = false;
+    for (const portal of portalCache) {
+      const before = (portal.jds || []).length;
+      portal.jds = (portal.jds || []).filter((j) => j.jobId !== jobId && j.id !== jobId);
+      if (portal.jds.length !== before) {
+        changed = true;
+        await persistPortalToDb(portal);
+      }
+    }
+    if (changed) {
+      savePortals(portalCache);
+    }
+  } catch (err) {
+    console.warn('[ClientPortal] removeJobFromClientPortals error:', err);
+  }
+};
+
 // GET /api/client-portals/:id/jds
 export const getClientPortalJds = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
@@ -1125,9 +1168,7 @@ export const getClientPortalJds = async (req: AuthRequest, res: Response): Promi
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
-    );
+    const portal = findAuthorizedPortal(rawId, req.user);
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -1150,9 +1191,7 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
-    );
+    const portal = findAuthorizedPortal(rawId, req.user);
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -1166,6 +1205,7 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
         where: {
           client: { equals: portal.clientName.trim(), mode: 'insensitive' },
           position: { equals: targetJd.title.trim(), mode: 'insensitive' },
+          ...(portal.organizationId ? { organizationId: portal.organizationId } : {}),
         },
         select: { id: true },
       }).catch(() => null);
@@ -1407,9 +1447,7 @@ export const updateClientJdCandidateDecision = async (req: AuthRequest, res: Res
     loadPortals();
     await restorePortalsFromDb();
 
-    const portal = portalCache.find(
-      (p) => p.id === rawId || p.clientName.toLowerCase().trim() === rawId.toLowerCase()
-    );
+    const portal = findAuthorizedPortal(rawId, req.user);
     if (!portal) {
       res.status(404).json({ error: 'Client portal not found' });
       return;
@@ -1422,6 +1460,7 @@ export const updateClientJdCandidateDecision = async (req: AuthRequest, res: Res
         where: {
           client: { equals: portal.clientName.trim(), mode: 'insensitive' },
           position: { equals: targetJd.title.trim(), mode: 'insensitive' },
+          ...(portal.organizationId ? { organizationId: portal.organizationId } : {}),
         },
         select: { id: true },
       }).catch(() => null);

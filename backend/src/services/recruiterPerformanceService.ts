@@ -1,4 +1,5 @@
 import prisma from '../config/prisma';
+import { isSameOrg } from '../utils/orgUtils';
 
 export interface DailyPipelineMetric {
   date: string;             // Display date, e.g. "Mon, Oct 05"
@@ -95,6 +96,9 @@ export async function getRecruiterPerformance(
   });
 
   if (!user) return null;
+  if (userOrgId && !isSameOrg(user.organizationId, userOrgId)) {
+    return null;
+  }
 
   const recruiterName = user.name || user.email.split('@')[0].replace('.', ' ').replace(/\b\w/g, l => l.toUpperCase());
   const now = new Date();

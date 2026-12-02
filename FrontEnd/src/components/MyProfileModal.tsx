@@ -9,9 +9,8 @@ interface MyProfileModalProps {
 }
 
 export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose }) => {
-  const { user, getUserPassword, updatePassword, logout } = useAuth();
+  const { user, updatePassword, logout } = useAuth();
 
-  const [showPassword, setShowPassword] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // Change password states
@@ -40,7 +39,6 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
   // Reset internal states on open
   useEffect(() => {
     if (isOpen) {
-      setShowPassword(false);
       setIsChangingPassword(false);
       setCurrentPasswordInput('');
       setNewPasswordInput('');
@@ -52,9 +50,8 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
 
   if (!isOpen || !user) return null;
 
-  const currentPassword = getUserPassword() || user.password || '';
   const username = user.email.includes('@') ? user.email.split('@')[0] : user.email;
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'CLIENT_ADMIN' || user.role === 'ADMIN';
 
   const copyToClipboard = (text: string, fieldName: string) => {
     if (!text) return;
@@ -66,7 +63,7 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
   };
 
   const handleCopyAll = () => {
-    const credentialsSummary = `TaskNera ATS Credentials:\nUsername: ${username}\nEmail: ${user.email}\nPassword: ${currentPassword || '••••••••'}\nRole: ${isAdmin ? 'Administrator' : 'TA Recruiter Member'}`;
+    const credentialsSummary = `TaskNera ATS Account:\nUsername: ${username}\nEmail: ${user.email}\nRole: ${isAdmin ? 'Administrator' : 'TA Recruiter Member'}`;
     copyToClipboard(credentialsSummary, 'all');
   };
 
@@ -74,6 +71,11 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
     e.preventDefault();
     setChangeError('');
     setChangeSuccess('');
+
+    if (!currentPasswordInput.trim()) {
+      setChangeError('Please enter your current password.');
+      return;
+    }
 
     if (newPasswordInput.length < 8) {
       setChangeError('New password must be at least 8 characters long.');
@@ -87,7 +89,7 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
 
     setIsSubmitting(true);
     try {
-      await updatePassword(newPasswordInput, currentPasswordInput || undefined);
+      await updatePassword(newPasswordInput, currentPasswordInput);
       setChangeSuccess('Password updated successfully!');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
@@ -239,47 +241,11 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
                   Password
                 </label>
                 <span className="text-[10px] text-slate-400 font-medium">
-                  {currentPassword ? 'Stored securely in session' : 'Password protected'}
+                  Encrypted in database
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <div className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono font-bold text-slate-800 select-all truncate pr-10">
-                    {currentPassword
-                      ? (showPassword ? currentPassword : '••••••••••••••••')
-                      : '••••••••••••••••'}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(v => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 transition-colors cursor-pointer"
-                    title={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
-                      </svg>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard(currentPassword, 'password')}
-                  disabled={!currentPassword}
-                  className="px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all cursor-pointer flex items-center gap-1.5 flex-shrink-0"
-                  title="Copy password"
-                >
-                  <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                  </svg>
-                  <span>{copiedField === 'password' ? '✓ Copied' : 'Copy'}</span>
-                </button>
+              <div className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono font-bold text-slate-500">
+                ••••••••••••••••
               </div>
             </div>
 
@@ -314,6 +280,20 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({ isOpen, onClose 
                     <span>{changeSuccess}</span>
                   </div>
                 )}
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Current Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPasswordInput}
+                    onChange={e => setCurrentPasswordInput(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-orange/30 focus:border-brand-orange"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">

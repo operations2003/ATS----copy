@@ -48,10 +48,7 @@ const validateActiveShare = async (token: string) => {
 
   const share = await prisma.clientCandidateShare.findFirst({
     where: {
-      OR: [
-        { tokenHash },
-        { rawToken: cleanToken },
-      ],
+      tokenHash,
     },
     include: {
       job: true,
@@ -187,7 +184,8 @@ export const getPublicClientShare = async (req: Request, res: Response): Promise
       const latestActivity = candActivities[0] || null;
       const evalItem = c.evaluations[0] || null;
 
-      const score = Math.round(evalItem?.atsScore ?? evalItem?.score ?? 88);
+      const evalScoreRaw = evalItem?.atsScore ?? evalItem?.score;
+      const score = typeof evalScoreRaw === 'number' && !isNaN(evalScoreRaw) ? Math.round(evalScoreRaw) : null;
 
       let resolvedName = cleanResumeText(c.name);
       if (c.raw_text) {
@@ -225,7 +223,7 @@ export const getPublicClientShare = async (req: Request, res: Response): Promise
           .filter(e => e.degree && e.degree.length < 90)
           .map(e => `${cleanResumeText(e.degree)} ${e.institution && e.institution !== 'University / Institute' ? `(${cleanResumeText(e.institution)})` : ''}`.trim()),
         atsScore: score,
-        matchLevel: evalItem?.matchLevel || (score >= 90 ? 'EXCELLENT' : score >= 80 ? 'STRONG' : 'MODERATE'),
+        matchLevel: evalItem?.matchLevel || (score != null ? (score >= 90 ? 'EXCELLENT' : score >= 80 ? 'STRONG' : 'MODERATE') : 'PENDING'),
         mandatoryPassed: !evalItem?.mandatoryFailed,
         currentStatus: latestActivity?.status || 'Shared with Client',
         latestFeedback: latestActivity?.feedback || null,
@@ -495,13 +493,12 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
       storedOriginalName = cand.bulkItems[0].fileName || storedOriginalName;
     }
 
-    // 1b. Check uploads/resumes and fallback search dirs
+    // 1b. Check uploads/resumes and allowed local upload dirs (never external developer home dirs)
     if (!storedFilePath) {
       const searchDirs = [
         path.resolve(process.cwd(), 'uploads', 'resumes'),
         path.resolve(process.cwd(), 'uploads', 'batches'),
         path.resolve(process.cwd(), 'uploads'),
-        'C:\\Users\\saksh\\Downloads',
       ];
 
       const exts = ['.pdf', '.docx', '.doc', '.txt'];
@@ -510,11 +507,16 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
       for (const dir of searchDirs) {
         if (!fs.existsSync(dir)) continue;
 
+        const verifyInsideDir = (candidatePath: string): boolean => {
+          const resolved = path.resolve(candidatePath);
+          return resolved.startsWith(dir + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile();
+        };
+
         // Check by exact candidate ID: <candidateId>.<ext>
         for (const ext of exts) {
           const candFile = path.join(dir, `${candidate.id}${ext}`);
-          if (fs.existsSync(candFile) && fs.statSync(candFile).isFile()) {
-            storedFilePath = candFile;
+          if (verifyInsideDir(candFile)) {
+            storedFilePath = path.resolve(candFile);
             storedOriginalName = baseName || `${candidate.name || 'Candidate'}_CV${ext}`;
             break;
           }
@@ -524,16 +526,8 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
         // Check by candidateId_filename
         if (baseName) {
           const candNamedFile = path.join(dir, `${candidate.id}_${baseName}`);
-          if (fs.existsSync(candNamedFile) && fs.statSync(candNamedFile).isFile()) {
-            storedFilePath = candNamedFile;
-            storedOriginalName = baseName;
-            break;
-          }
-
-          // Check by exact original filename
-          const directFile = path.join(dir, baseName);
-          if (fs.existsSync(directFile) && fs.statSync(directFile).isFile()) {
-            storedFilePath = directFile;
+          if (verifyInsideDir(candNamedFile)) {
+            storedFilePath = path.resolve(candNamedFile);
             storedOriginalName = baseName;
             break;
           }
@@ -543,8 +537,8 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
         if (candidate.file_hash) {
           for (const ext of exts) {
             const hashFile = path.join(dir, `${candidate.file_hash}${ext}`);
-            if (fs.existsSync(hashFile) && fs.statSync(hashFile).isFile()) {
-              storedFilePath = hashFile;
+            if (verifyInsideDir(hashFile)) {
+              storedFilePath = path.resolve(hashFile);
               storedOriginalName = baseName || `${candidate.name || 'Candidate'}_CV${ext}`;
               break;
             }
@@ -563,6 +557,7 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
 
       const safeAsciiName = storedOriginalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '');
       res.setHeader('Content-Type', storedMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(storedOriginalName)}`

@@ -1,15 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
-
-function getBackendBaseUrl(): string {
-  let url = (process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL || 'https://ats-d4tv.onrender.com/api').trim();
-  url = url.replace(/\/+$/, '');
-  if (!url.endsWith('/api')) {
-    url = `${url}/api`;
-  }
-  return url;
-}
 
 export async function GET(
   req: NextRequest,
@@ -17,8 +9,7 @@ export async function GET(
 ) {
   try {
     const { candidateId } = await params;
-    const { searchParams } = new URL(req.url);
-    const jobId = searchParams.get('jobId') || '';
+    const jobId = req.nextUrl.searchParams.get('jobId') || '';
     const authToken = req.headers.get('authorization');
 
     const backendUrl = getBackendBaseUrl();
@@ -29,7 +20,7 @@ export async function GET(
       headers: {
         ...(authToken ? { Authorization: authToken } : {}),
       },
-      cache: 'no-store'
+      cache: 'no-store',
     });
 
     if (!res.ok) {
@@ -41,13 +32,17 @@ export async function GET(
     }
 
     const docxBuffer = await res.arrayBuffer();
-    const contentDisposition = res.headers.get('content-disposition') || `attachment; filename="Candidate_Summary.docx"`;
+    const contentDisposition =
+      res.headers.get('content-disposition') ||
+      `attachment; filename="Candidate_Summary_${encodeURIComponent(candidateId)}.docx"`;
 
     return new NextResponse(docxBuffer, {
       status: 200,
       headers: {
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Disposition': contentDisposition,
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-cache, no-store, must-revalidate',
       },
     });
@@ -55,8 +50,7 @@ export async function GET(
     console.error('[Next.js /api/candidates/[candidateId]/summary/docx GET Error]:', err);
     return NextResponse.json(
       { error: 'Failed to proxy candidate DOCX download request', details: err?.message },
-      { status: 500 }
+      { status: 503 }
     );
   }
 }
-

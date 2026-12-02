@@ -722,86 +722,127 @@ export async function updateOrganizationJdPermission(
 }
 
 /**
- * Super Admin: List all client organizations with dynamic usage statistics
+ * Super Admin: List all client organizations with batched dynamic usage statistics (no N+1 queries)
  */
 export async function getAllOrganizationsWithStats() {
   const organizations = await prisma.organization.findMany({
     orderBy: { createdAt: 'desc' }
   });
 
-  const orgStats = await Promise.all(
-    organizations.map(async (org) => {
-      // 1. Current provisioned users
-      const totalUsers = await prisma.user.count({
-        where: { organizationId: org.id }
-      });
+  if (organizations.length === 0) return [];
 
-      // 2. Current recruiters
-      const recruiterCount = await prisma.user.count({
-        where: {
-          organizationId: org.id,
-          role: { in: ['RECRUITER', 'MEMBER', 'TEAM_LEADER'] }
-        }
-      });
+  const orgIds = organizations.map((o) => o.id);
+  const now = new Date();
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-      // 3. Consumed jobs count (JDs evaluated against at least 1 CV)
-      const consumedJobsCount = await getConsumedJdCount(org.id);
+  const [
+    userCounts,
+    recruiterCounts,
+    candidateCounts,
+    monthCandidateCounts,
+    evaluationCounts,
+    clientAdmins,
+    consumedPerOrg,
+  ] = await Promise.all([
+    prisma.user.groupBy({
+      by: ['organizationId'],
+      where: { organizationId: { in: orgIds } },
+      _count: { _all: true },
+    }),
+    prisma.user.groupBy({
+      by: ['organizationId'],
+      where: {
+        organizationId: { in: orgIds },
+        role: { in: ['RECRUITER', 'MEMBER', 'TEAM_LEADER'] },
+      },
+      _count: { _all: true },
+    }),
+    prisma.candidate.groupBy({
+      by: ['organizationId'],
+      where: { organizationId: { in: orgIds } },
+      _count: { _all: true },
+    }),
+    prisma.candidate.groupBy({
+      by: ['organizationId'],
+      where: {
+        organizationId: { in: orgIds },
+        created_at: { gte: startOfMonth },
+      },
+      _count: { _all: true },
+    }),
+    prisma.evaluation.groupBy({
+      by: ['organizationId'],
+      where: { organizationId: { in: orgIds } },
+      _count: { _all: true },
+    }),
+    prisma.user.findMany({
+      where: {
+        organizationId: { in: orgIds },
+        role: { in: ['CLIENT_ADMIN', 'ADMIN'] },
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        organizationId: true,
+        allowJdUpload: true,
+        createdAt: true,
+      },
+    }),
+    Promise.all(orgIds.map(async (id) => [id, await getConsumedJdCount(id)] as const)),
+  ]);
 
-      // 4. Total evaluations / candidates processed
-      const candidatesCount = await prisma.candidate.count({
-        where: { organizationId: org.id }
-      });
+  const toCountMap = (rows: Array<{ organizationId: string | null; _count: { _all: number } }>) => {
+    const m = new Map<string, number>();
+    for (const r of rows) {
+      if (r.organizationId) m.set(r.organizationId, r._count._all);
+    }
+    return m;
+  };
 
-      const evaluationsCount = await prisma.evaluation.count({
-        where: { organizationId: org.id }
-      });
+  const totalUserMap = toCountMap(userCounts);
+  const recruiterMap = toCountMap(recruiterCounts);
+  const candidateMap = toCountMap(candidateCounts);
+  const monthCandidateMap = toCountMap(monthCandidateCounts);
+  const evaluationMap = toCountMap(evaluationCounts);
+  const consumedMap = new Map<string, number>(consumedPerOrg);
 
-      // 5. Current month resume volume (Starter: 500, Pro: 2500)
-      const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const currentMonthResumes = await prisma.candidate.count({
-        where: {
-          organizationId: org.id,
-          created_at: { gte: startOfMonth }
-        }
-      });
+  const adminByOrg = new Map<string, (typeof clientAdmins)[number]>();
+  for (const adm of clientAdmins) {
+    if (adm.organizationId && !adminByOrg.has(adm.organizationId)) {
+      adminByOrg.set(adm.organizationId, adm);
+    }
+  }
 
-      // 6. Initial / primary Client Admin
-      const clientAdmin = await prisma.user.findFirst({
-        where: {
-          organizationId: org.id,
-          role: { in: ['CLIENT_ADMIN', 'ADMIN'] }
-        },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          allowJdUpload: true,
-          createdAt: true
-        }
-      });
-
-      return {
-        ...org,
-        allowJdUpload: (org as any).allowJdUpload ?? true,
-        maxResumesPerMonth: 999999,
-        currentMonthResumes,
-        availableResumes: 999999,
-        currentUsers: totalUsers,
-        availableUserSlots: 999999,
-        currentRecruiters: recruiterCount,
-        availableRecruiterSlots: 999999,
-        currentActiveJobs: consumedJobsCount,
-        availableJobSlots: 999999,
-        totalCandidates: candidatesCount,
-        totalEvaluations: evaluationsCount,
-        clientAdmin
-      };
-    })
-  );
-
-  return orgStats;
+  return organizations.map((org) => {
+    const admin = adminByOrg.get(org.id) || null;
+    return {
+      ...org,
+      allowJdUpload: (org as any).allowJdUpload ?? true,
+      maxResumesPerMonth: 999999,
+      currentMonthResumes: monthCandidateMap.get(org.id) || 0,
+      availableResumes: 999999,
+      currentUsers: totalUserMap.get(org.id) || 0,
+      availableUserSlots: 999999,
+      currentRecruiters: recruiterMap.get(org.id) || 0,
+      availableRecruiterSlots: 999999,
+      currentActiveJobs: consumedMap.get(org.id) || 0,
+      availableJobSlots: 999999,
+      totalCandidates: candidateMap.get(org.id) || 0,
+      totalEvaluations: evaluationMap.get(org.id) || 0,
+      clientAdmin: admin
+        ? {
+            id: admin.id,
+            name: admin.name,
+            email: admin.email,
+            role: admin.role,
+            allowJdUpload: admin.allowJdUpload,
+            createdAt: admin.createdAt,
+          }
+        : null,
+    };
+  });
 }
 
 /**

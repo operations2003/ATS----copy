@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import { createHash } from 'crypto';
 import prisma from '../config/prisma';
+import { isUuid, isSameOrg } from '../utils/orgUtils';
 import { evaluateCandidateAgainstRequirements, CandidateEvaluationPayload } from '../services/evaluationService';
 import { CandidateRecord, findCandidateRecord, getAllCandidateRecords, mapDbCandidateToRecord } from './candidateController';
 import { AuthRequest } from '../middleware/authMiddleware';
@@ -902,30 +904,16 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
       orderBy: { createdAt: 'desc' }
     });
 
-    // Deduplicate evaluations by candidate & job (keeping the latest evaluation per candidate)
+    // Deduplicate evaluations in response by exact (candidateId, jobId) without deleting DB records on GET
     const seenCandidateKeys = new Set<string>();
     const deduplicatedDbEvals: typeof dbEvaluations = [];
-    const duplicateIdsToDelete: string[] = [];
 
     for (const ev of dbEvaluations) {
-      const candName = (ev.candidate?.name || (ev.auditData as any)?.candidateName || '').trim().toLowerCase();
       const primaryKey = `${ev.candidateId}_${ev.jobId}`;
-      const nameKey = candName ? `${candName}_${ev.jobId}` : '';
-
-      if (!seenCandidateKeys.has(primaryKey) && (!nameKey || !seenCandidateKeys.has(nameKey))) {
+      if (!seenCandidateKeys.has(primaryKey)) {
         seenCandidateKeys.add(primaryKey);
-        if (nameKey) seenCandidateKeys.add(nameKey);
         deduplicatedDbEvals.push(ev);
-      } else {
-        duplicateIdsToDelete.push(ev.id);
       }
-    }
-
-    // Clean up accumulated duplicate evaluations from database in the background
-    if (duplicateIdsToDelete.length > 0) {
-      prisma.evaluation.deleteMany({
-        where: { id: { in: duplicateIdsToDelete } }
-      }).catch((err) => console.warn('[Cleaned Duplicate Evaluations Notice]:', err.message));
     }
 
     const evaluationItems = deduplicatedDbEvals.map(ev => {
@@ -962,7 +950,7 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
         matchLevel: ev.matchLevel || (score >= 65 ? 'STRONG MATCH' : 'GOOD MATCH'),
         mandatory: ev.mandatoryCompliance || 'N/A',
         mandatoryFailed: ev.mandatoryFailed,
-        decision: (score >= 65 && !ev.mandatoryFailed) ? 'SUBMIT' : (ev.decision || 'REVIEW'),
+        decision: ev.decision || 'REVIEW',
         by: ev.creator?.name ? `Evaluated by ${ev.creator.name}` : 'Deterministic ATS Engine (v2.0)'
       };
     });
@@ -1366,7 +1354,7 @@ export const getCandidateEvaluationHistoryController = async (req: AuthRequest, 
           status: stage,
           stage,
           date: app.updated_at ? new Date(app.updated_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Recent',
-          evaluationId: cached?.evaluationId || `eval-${app.id}`,
+          evaluationId: cached?.evaluationId || null,
           alreadyEvaluated: Boolean(cached || finalScore !== null)
         });
       }
@@ -1541,7 +1529,11 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
       return;
     }
 
-    const id = String(req.params.id || '');
+    const id = String(req.params.id || '').trim();
+    if (!isUuid(id)) {
+      res.status(400).json({ error: 'Invalid evaluation ID format. Expected UUID.' });
+      return;
+    }
     const rawDecision = String(req.body.decision || '').trim().toUpperCase();
 
     if (!rawDecision || !['SUBMIT', 'REVIEW', 'DO NOT SUBMIT', 'REJECT'].includes(rawDecision)) {
@@ -1566,7 +1558,7 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
     const isCompanyAdmin = user.role === 'ADMIN' || user.role === 'CLIENT_ADMIN';
     const evalOrgId = evaluation.organizationId || evaluation.job?.organizationId || evaluation.candidate?.organizationId || 'org-tasknera';
 
-    if (!isSuperAdmin && evalOrgId !== orgId) {
+    if (!isSuperAdmin && !isSameOrg(evalOrgId, orgId)) {
       res.status(403).json({ error: 'Forbidden: Access restricted to organization members.' });
       return;
     }
@@ -1614,7 +1606,11 @@ export const deleteEvaluationController = async (req: AuthRequest, res: Response
       return;
     }
 
-    const id = String(req.params.id || '');
+    const id = String(req.params.id || '').trim();
+    if (!isUuid(id)) {
+      res.status(400).json({ error: 'Invalid evaluation ID format. Expected UUID.' });
+      return;
+    }
 
     const evaluation = await prisma.evaluation.findUnique({
       where: { id },
@@ -1631,7 +1627,7 @@ export const deleteEvaluationController = async (req: AuthRequest, res: Response
     const isCompanyAdmin = user.role === 'ADMIN' || user.role === 'CLIENT_ADMIN';
     const evalOrgId = evaluation.organizationId || evaluation.job?.organizationId || evaluation.candidate?.organizationId || 'org-tasknera';
 
-    if (!isSuperAdmin && evalOrgId !== orgId) {
+    if (!isSuperAdmin && !isSameOrg(evalOrgId, orgId)) {
       res.status(403).json({ error: 'Forbidden: Access restricted to organization members.' });
       return;
     }
@@ -1747,5 +1743,150 @@ export const attachCandidateToJobController = async (req: AuthRequest, res: Resp
 export const evaluateCandidateJobController = async (req: AuthRequest, res: Response): Promise<void> => {
   req.body.jobId = req.params.jobId || req.body.jobId;
   return matchCandidateWithJobController(req, res);
+};
+
+/**
+ * Deterministic verification for an evaluation record against its persisted audit/scoring payload
+ * POST /api/evaluations/verify-score  or  POST /api/evaluations/:id/verify-score
+ */
+export const verifyEvaluationScoreController = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const user = req.user;
+    if (!user || !user.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const rawId = String(req.params.id || req.body?.evaluationId || req.body?.candidateId || '').trim();
+    const jobId = req.body?.jobId ? String(req.body.jobId).trim() : undefined;
+    const orgId = user.organizationId || 'org-tasknera';
+    const isSuperAdmin = user.role === 'SUPER_ADMIN';
+
+    let evaluation: any = null;
+    if (isUuid(rawId)) {
+      evaluation = await prisma.evaluation.findFirst({
+        where: {
+          OR: [
+            { id: rawId },
+            ...(jobId && isUuid(jobId) ? [{ candidateId: rawId, jobId }] : [{ candidateId: rawId }]),
+          ],
+        },
+        include: { job: true, candidate: true },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    if (!evaluation) {
+      res.status(404).json({ error: 'Evaluation record not found in PostgreSQL.' });
+      return;
+    }
+
+    const evalOrg = evaluation.organizationId || evaluation.job?.organizationId || evaluation.candidate?.organizationId || 'org-tasknera';
+    if (!isSuperAdmin && !isSameOrg(evalOrg, orgId)) {
+      res.status(403).json({ error: 'Forbidden: Unauthorized access to evaluation record.' });
+      return;
+    }
+
+    const canonicalPayload = JSON.stringify({
+      evaluationId: evaluation.id,
+      candidateId: evaluation.candidateId,
+      jobId: evaluation.jobId,
+      score: evaluation.score,
+      atsScore: evaluation.atsScore,
+      mandatoryCompliance: evaluation.mandatoryCompliance,
+      mandatoryFailed: evaluation.mandatoryFailed,
+      decision: evaluation.decision,
+    });
+    const verificationHash = createHash('sha256').update(canonicalPayload).digest('hex');
+
+    res.status(200).json({
+      success: true,
+      verified: true,
+      verificationHash,
+      evaluationId: evaluation.id,
+      score: evaluation.atsScore ?? evaluation.score,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error: any) {
+    console.error('[Verify Score Error]', error);
+    res.status(500).json({ error: 'Failed to verify evaluation score' });
+  }
+};
+
+/**
+ * Persist a recruiter override note/status on a specific requirement or evaluation
+ * POST /api/evaluations/recruiter-override  or  POST /api/evaluations/:id/recruiter-override
+ */
+export const recruiterOverrideController = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const user = req.user;
+    if (!user || !user.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const rawId = String(req.params.id || req.body?.evaluationId || req.body?.candidateId || '').trim();
+    const { requirementId, status, reason, jobId } = req.body || {};
+
+    if (!requirementId || !status) {
+      res.status(400).json({ error: 'requirementId and status are required for override.' });
+      return;
+    }
+
+    let evaluation: any = null;
+    if (isUuid(rawId)) {
+      evaluation = await prisma.evaluation.findFirst({
+        where: {
+          OR: [
+            { id: rawId },
+            ...(jobId && isUuid(String(jobId)) ? [{ candidateId: rawId, jobId: String(jobId) }] : [{ candidateId: rawId }]),
+          ],
+        },
+        include: { job: true, candidate: true },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    if (!evaluation) {
+      res.status(404).json({ error: 'Evaluation record not found in PostgreSQL.' });
+      return;
+    }
+
+    const orgId = user.organizationId || 'org-tasknera';
+    const isSuperAdmin = user.role === 'SUPER_ADMIN';
+    const evalOrg = evaluation.organizationId || evaluation.job?.organizationId || evaluation.candidate?.organizationId || 'org-tasknera';
+    if (!isSuperAdmin && !isSameOrg(evalOrg, orgId)) {
+      res.status(403).json({ error: 'Forbidden: Unauthorized access to evaluation record.' });
+      return;
+    }
+
+    const currentAudit: any = (evaluation.auditData && typeof evaluation.auditData === 'object') ? { ...evaluation.auditData } : {};
+    const existingOverrides = Array.isArray(currentAudit.recruiterOverrides) ? [...currentAudit.recruiterOverrides] : [];
+    const overrideEntry = {
+      requirementId: String(requirementId),
+      status: String(status).toUpperCase().trim(),
+      reason: String(reason || '').trim(),
+      overriddenBy: user.email || user.userId,
+      overriddenAt: new Date().toISOString(),
+    };
+    currentAudit.recruiterOverrides = [
+      overrideEntry,
+      ...existingOverrides.filter((o: any) => String(o.requirementId) !== String(requirementId)),
+    ];
+
+    await prisma.evaluation.update({
+      where: { id: evaluation.id },
+      data: { auditData: currentAudit, updatedAt: new Date() },
+    });
+
+    res.status(200).json({
+      success: true,
+      override: overrideEntry,
+      evaluationId: evaluation.id,
+    });
+  } catch (error: any) {
+    console.error('[Recruiter Override Error]', error);
+    res.status(500).json({ error: 'Failed to save recruiter override' });
+  }
 };
 

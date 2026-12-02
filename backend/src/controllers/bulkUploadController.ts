@@ -2,11 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { bulkUploadService } from '../services/bulkUploadService';
 import prisma from '../config/prisma';
-import {
-  getConsumedJdCount,
-  isJdAlreadyEvaluated,
-  markJdAsConsumed,
-} from '../services/organizationService';
+import { isUuid, isSameOrg } from '../utils/orgUtils';
 
 /**
  * Initialize a new bulk upload batch session
@@ -15,7 +11,7 @@ import {
 export const createBulkBatch = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const callerRole = req.user?.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
     const currentUserId = req.user?.userId || req.user?.id;
 
@@ -29,6 +25,10 @@ export const createBulkBatch = async (req: AuthRequest, res: Response): Promise<
     const jobId = isPool ? null : rawJobId;
 
     if (jobId) {
+      if (!isUuid(jobId)) {
+        res.status(400).json({ error: 'Invalid Job ID format.' });
+        return;
+      }
       const jobRecord = await prisma.job.findUnique({
         where: { id: jobId },
         select: { id: true, organizationId: true },
@@ -39,7 +39,7 @@ export const createBulkBatch = async (req: AuthRequest, res: Response): Promise<
         return;
       }
 
-      if (!isSuperAdmin && (jobRecord.organizationId || 'org-tasknera') !== userOrgId) {
+      if (!isSuperAdmin && !isSameOrg(jobRecord.organizationId, userOrgId)) {
         res.status(403).json({ error: 'Forbidden: Cannot access job from another organization' });
         return;
       }
@@ -74,8 +74,7 @@ export const uploadFilesToBatch = async (req: AuthRequest, res: Response): Promi
   try {
     const batchId = String(req.params.batchId || '').trim();
     const userOrgId = req.user?.organizationId || 'org-tasknera';
-    const callerRole = req.user?.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com';
+    const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
 
     if (!batchId) {
       res.status(400).json({ error: 'Batch ID is required' });
@@ -109,7 +108,8 @@ export const uploadFilesToBatch = async (req: AuthRequest, res: Response): Promi
           size: f.size,
           buffer: f.buffer,
         },
-        userOrgId
+        userOrgId,
+        isSuperAdmin
       );
       addedItems.push(item);
     }
@@ -140,12 +140,13 @@ export const getBatchStatus = async (req: AuthRequest, res: Response): Promise<v
     const batchId = String(req.params.batchId || '').trim();
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
+    const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
     if (!batchId) {
       res.status(400).json({ error: 'Batch ID is required' });
       return;
     }
 
-    const details = await bulkUploadService.getBatchDetails(batchId, userOrgId);
+    const details = await bulkUploadService.getBatchDetails(batchId, userOrgId, isSuperAdmin);
     res.status(200).json({
       success: true,
       ...details,
@@ -165,12 +166,13 @@ export const retryBatchItem = async (req: AuthRequest, res: Response): Promise<v
     const itemId = String(req.params.itemId || '').trim();
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
+    const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
     if (!itemId) {
       res.status(400).json({ error: 'Item ID is required' });
       return;
     }
 
-    const updated = await bulkUploadService.retryItem(itemId, userOrgId);
+    const updated = await bulkUploadService.retryItem(itemId, userOrgId, isSuperAdmin);
     res.status(200).json({
       success: true,
       item: updated,
@@ -190,12 +192,13 @@ export const retryAllFailedInBatch = async (req: AuthRequest, res: Response): Pr
     const batchId = String(req.params.batchId || '').trim();
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
+    const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
     if (!batchId) {
       res.status(400).json({ error: 'Batch ID is required' });
       return;
     }
 
-    const result = await bulkUploadService.retryAllFailedInBatch(batchId, userOrgId);
+    const result = await bulkUploadService.retryAllFailedInBatch(batchId, userOrgId, isSuperAdmin);
     res.status(200).json({
       success: true,
       retriedCount: result.retriedCount,

@@ -24,14 +24,21 @@ export const getDashboardSummaryController = async (
 
     const currentUserId = req.user.userId;
     const callerRole = req.user.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user.email?.toLowerCase().trim() === 'admin@gmail.com' || req.user.email?.toLowerCase().trim() === 'demo@gmail.com';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user.organizationId || 'org-tasknera';
+    const internalOrgSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
+    const orgFilter = internalOrgSet.has(userOrgId) ? { in: Array.from(internalOrgSet) } : userOrgId;
+    const sameOrg = (a?: string | null) => {
+      const ca = String(a || 'org-tasknera').trim();
+      if (ca === userOrgId) return true;
+      return internalOrgSet.has(ca) && internalOrgSet.has(userOrgId);
+    };
 
     // 1. Build Scoped Where Clauses
     const jobWhere: any = {};
     if (!isSuperAdmin) {
-      jobWhere.organizationId = userOrgId;
+      jobWhere.organizationId = orgFilter;
       if (!isClientAdmin) {
         jobWhere.AND = [
           ...(jobWhere.AND || []),
@@ -44,23 +51,16 @@ export const getDashboardSummaryController = async (
         ];
       }
     } else if (req.query.organizationId) {
-      jobWhere.organizationId = String(req.query.organizationId);
+      const qOrg = String(req.query.organizationId);
+      jobWhere.organizationId = internalOrgSet.has(qOrg) ? { in: Array.from(internalOrgSet) } : qOrg;
     }
-
-    jobWhere.NOT = [
-      ...(jobWhere.NOT || []),
-      { user: { email: { contains: 'harsh', mode: 'insensitive' } } },
-      { user: { name: { contains: 'harsh', mode: 'insensitive' } } },
-      { user: { email: { contains: 'aditya', mode: 'insensitive' } } },
-      { user: { name: { contains: 'aditya', mode: 'insensitive' } } },
-    ];
 
     const evalWhere: any = {};
     if (!isSuperAdmin) {
       evalWhere.OR = [
-        { organizationId: userOrgId },
-        { job: { organizationId: userOrgId } },
-        { candidate: { organizationId: userOrgId } }
+        { organizationId: orgFilter },
+        { job: { organizationId: orgFilter } },
+        { candidate: { organizationId: orgFilter } }
       ];
       if (!isClientAdmin) {
         evalWhere.AND = [
@@ -230,30 +230,34 @@ export const getDashboardSummaryController = async (
       };
     });
 
-    // 4. Process recent evaluations with deduplication
+    // 4. Process recent evaluations with per-(candidate, job) deduplication
     const dedupedEvalsMap = new Map<string, any>();
     for (const e of evalsData) {
       const rawScore = e.atsScore ?? e.score;
-      if (typeof rawScore === 'number' && rawScore > 0) {
-        const score = Math.round(rawScore);
-        const isSubmit = e.decision === 'SUBMIT' || e.decision === 'ACCEPT' || e.decision === 'REVIEW' || score >= 65;
-        const candId = e.candidateId || e.id;
-        const candName = (e.candidate?.name || 'Candidate').trim();
-        const key = candName.toLowerCase() || candId;
+      const score = typeof rawScore === 'number' && !isNaN(rawScore) ? Math.round(rawScore) : 0;
+      const decUpper = String(e.decision || '').toUpperCase().trim();
+      const decisionLabel =
+        decUpper === 'SUBMIT' || decUpper === 'ACCEPT'
+          ? 'SUBMIT'
+          : decUpper === 'REJECT' || decUpper === 'REJECTED' || decUpper === 'DO NOT SUBMIT'
+          ? 'DO NOT SUBMIT'
+          : 'REVIEW';
+      const candId = e.candidateId || e.id;
+      const candName = (e.candidate?.name || 'Candidate').trim();
+      const key = `${candId}:::${e.jobId || ''}`;
 
-        const evalItem = {
-          id: candId,
-          name: candName,
-          role: e.candidate?.current_title || e.job?.position || 'Applicant',
-          match: score,
-          decision: isSubmit ? 'SUBMIT' : 'DO NOT SUBMIT',
-          time: e.createdAt ? new Date(e.createdAt).toLocaleDateString() : 'Recently',
-          jobId: e.jobId
-        };
+      const evalItem = {
+        id: candId,
+        name: candName,
+        role: e.candidate?.current_title || e.job?.position || 'Applicant',
+        match: score,
+        decision: decisionLabel,
+        time: e.createdAt ? new Date(e.createdAt).toLocaleDateString() : 'Recently',
+        jobId: e.jobId
+      };
 
-        if (!dedupedEvalsMap.has(key) || dedupedEvalsMap.get(key).match < score) {
-          dedupedEvalsMap.set(key, evalItem);
-        }
+      if (!dedupedEvalsMap.has(key) || dedupedEvalsMap.get(key).match < score) {
+        dedupedEvalsMap.set(key, evalItem);
       }
     }
 
@@ -322,10 +326,10 @@ export const getDashboardSummaryController = async (
       }
     }
 
-    // In-memory candidate store candidates
+    // In-memory candidate store candidates (scoped to caller's organization)
     for (const [, memCands] of CANDIDATE_STORE.entries()) {
       for (const mc of memCands) {
-        if (mc && mc.id) {
+        if (mc && mc.id && (isSuperAdmin || sameOrg(mc.organizationId))) {
           candStageMap.set(String(mc.id), 'Screening');
         }
       }

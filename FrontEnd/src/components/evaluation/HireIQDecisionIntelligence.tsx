@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export type EvidenceStatus = 'PROVEN' | 'PARTIALLY_PROVEN' | 'NOT_FOUND' | 'CONTRADICTED';
 
@@ -139,30 +140,6 @@ interface HireIQDecisionIntelligenceProps {
   fallbackScore?: number;
   fallbackRecommendation?: string;
   fallbackCandidate?: any;
-}
-
-function getResolvedBackendUrl(): string {
-  let url = (process.env.NEXT_PUBLIC_API_URL || '').trim();
-
-  // If running in browser on a remote/production domain (e.g. Vercel, Netlify, custom domain)
-  // and env var is missing or contains localhost, fallback to deployed backend
-  if (typeof window !== 'undefined') {
-    const hostname = window.location.hostname;
-    const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
-    if (!url || (!isLocal && url.includes('localhost'))) {
-      url = 'https://ats-d4tv.onrender.com/api';
-    }
-  }
-
-  if (!url) {
-    url = 'http://localhost:5000/api';
-  }
-
-  url = url.replace(/\/+$/, '');
-  if (!url.endsWith('/api')) {
-    url = `${url}/api`;
-  }
-  return url;
 }
 
 function buildClientFallbackDecisionIntelligence(

@@ -11,7 +11,7 @@ import {
 } from "../utils/requirementUtils";
 import { extractDocumentTextViaPython } from "../services/pythonDocumentClient";
 import { CANDIDATE_STORE } from "./candidateController";
-import { getClientPortalsSnapshot, ensureJobForClientJd } from "./clientPortalController";
+import { getClientPortalsSnapshot, ensureJobForClientJd, removeJobFromClientPortals } from "./clientPortalController";
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -1737,7 +1737,7 @@ export const getJobById = async (
         id: "job-sample-3",
         position: "Full-Stack Developer (MERN + AI)",
         title: "Full-Stack Developer (MERN + AI)",
-        client: "the Role",
+        client: "TechNova Digital",
         location: "Mumbai, Maharashtra, India",
         work_mode: "Hybrid",
         salary: "₹4,00,000–₹8,00,000 per annum",
@@ -2109,11 +2109,39 @@ export const deleteJob = async (
     // Note: If hasBeenEvaluated is false (0 CVs uploaded/evaluated), markJdAsConsumed is NOT called.
     // Deleting the empty JD leaves the consumed JD counter untouched (it does not increase).
 
-    // Cascade delete related records
+    // Delete job-scoped relations without deleting shared/pool Candidate records
+    await prisma.candidateHiringActivity.deleteMany({ where: { jobId } }).catch(() => null);
+    await prisma.evaluation.deleteMany({ where: { jobId } }).catch(() => null);
     await prisma.candidateApplication.deleteMany({ where: { job_id: jobId } });
-    await prisma.candidate.deleteMany({ where: { job_id: jobId } });
+
+    const jobDirectCandidates = await prisma.candidate.findMany({
+      where: { job_id: jobId },
+      select: { id: true, source: true, _count: { select: { applications: true, evaluations: true } } },
+    });
+    const orphanIds: string[] = [];
+    const sharedIds: string[] = [];
+    for (const cand of jobDirectCandidates) {
+      if (cand.source === 'pool' || cand._count.applications > 0 || cand._count.evaluations > 0) {
+        sharedIds.push(cand.id);
+      } else {
+        orphanIds.push(cand.id);
+      }
+    }
+    if (sharedIds.length > 0) {
+      await prisma.candidate.updateMany({
+        where: { id: { in: sharedIds } },
+        data: { job_id: null },
+      });
+    }
+    if (orphanIds.length > 0) {
+      await prisma.candidate.deleteMany({ where: { id: { in: orphanIds } } });
+    }
+
     await prisma.requirement.deleteMany({ where: { job_id: jobId } });
     await prisma.job.delete({ where: { id: jobId } });
+
+    // Clean up matching Client Portal JD entry so getAllJobs doesn't resurrect it
+    await removeJobFromClientPortals(jobId);
 
     // Clean up in-memory cache
     GLOBAL_JOB_STORE.delete(jobId);
@@ -2270,6 +2298,7 @@ export const uploadJobDocumentController = async (
       where: {
         targetType: "JOB_DOCUMENT",
         targetId: { in: ctx.targetIds },
+        ...(validOrgId ? { organizationId: validOrgId } : {}),
       },
     }).catch(() => null);
 
@@ -2398,12 +2427,14 @@ export const getJobDocumentController = async (
 
     const buf = Buffer.from(docRecord.dataBase64, "base64");
     const isDownload = String(req.query.download || "").toLowerCase() === "true" || req.query.download === "1";
+    const isSafeInlinePdf = docRecord.mimeType === "application/pdf";
     const safeAsciiName = docRecord.fileName.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "");
 
     res.setHeader("Content-Type", docRecord.mimeType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Disposition",
-      `${isDownload ? "attachment" : "inline"}; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(docRecord.fileName)}`
+      `${isDownload || !isSafeInlinePdf ? "attachment" : "inline"}; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(docRecord.fileName)}`
     );
     res.setHeader("Content-Length", String(buf.length));
     res.setHeader("X-JD-File-Name", encodeURIComponent(docRecord.fileName));

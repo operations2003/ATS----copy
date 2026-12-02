@@ -4,21 +4,32 @@
 
 /**
  * Resolves the backend base URL for server-side Next.js route handlers.
- * Prefers BACKEND_API_URL, then NEXT_PUBLIC_API_URL, then live fallback or localhost in dev.
+ * Prefers BACKEND_API_URL, then NEXT_PUBLIC_API_URL, then localhost in development.
+ * Fails closed in production if unconfigured or pointing to localhost.
  */
 export function getBackendBaseUrl(): string {
-  const envUrl = process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL;
-  if (envUrl && envUrl.trim() !== '') {
-    // If in production, avoid returning localhost
-    if (process.env.NODE_ENV === 'production' && (envUrl.includes('localhost') || envUrl.includes('127.0.0.1'))) {
-      return 'https://ats-d4tv.onrender.com/api';
+  const serverUrl = process.env.BACKEND_API_URL;
+  const publicUrl = process.env.NEXT_PUBLIC_API_URL;
+  const candidate = (serverUrl && serverUrl.trim()) || (publicUrl && publicUrl.trim()) || '';
+
+  if (candidate) {
+    const cleaned = candidate.replace(/\/+$/, '');
+    const isLocal = cleaned.includes('localhost') || cleaned.includes('127.0.0.1');
+    if (process.env.NODE_ENV !== 'production' || !isLocal) {
+      return cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`;
     }
-    return envUrl.trim().replace(/\/+$/, '');
+    if (publicUrl && publicUrl.trim() && !publicUrl.includes('localhost') && !publicUrl.includes('127.0.0.1')) {
+      const cleanedPublic = publicUrl.trim().replace(/\/+$/, '');
+      return cleanedPublic.endsWith('/api') ? cleanedPublic : `${cleanedPublic}/api`;
+    }
+    throw new Error('BACKEND_API_URL must not point to localhost in production.');
   }
+
   if (process.env.NODE_ENV === 'development') {
     return 'http://127.0.0.1:5000/api';
   }
-  return 'https://ats-d4tv.onrender.com/api';
+
+  throw new Error('BACKEND_API_URL is not configured in the production environment.');
 }
 
 /**

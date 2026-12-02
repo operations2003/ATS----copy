@@ -12,53 +12,86 @@ import clientShareRoutes from './routes/clientShareRoutes';
 import publicClientShareRoutes from './routes/publicClientShareRoutes';
 import clientPortalRoutes from './routes/clientPortalRoutes';
 import workspaceRoutes from './routes/workspaceRoutes';
+import {
+  securityHeadersMiddleware,
+  globalErrorHandler,
+} from './middleware/securityMiddleware';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Middleware with rawBody capture for secure HMAC webhook validation
-app.use(cors());
+const configuredOrigins = String(process.env.ALLOWED_ORIGINS || process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(securityHeadersMiddleware);
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      if (configuredOrigins.length > 0) {
+        const isAllowed =
+          configuredOrigins.includes(origin) ||
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+          origin.endsWith('.vercel.app');
+        callback(isAllowed ? null : new Error('Origin not allowed by CORS'), isAllowed);
+        return;
+      }
+      callback(null, true);
+    },
+    credentials: true,
+    exposedHeaders: ['X-JD-File-Name', 'X-JD-Mime-Type', 'X-JD-File-Size', 'Content-Disposition'],
+  })
+);
 app.use(
   express.json({
+    limit: '4mb',
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
-    }
+    },
   })
 );
 app.use(
   express.urlencoded({
     extended: true,
+    limit: '4mb',
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
-    }
+    },
   })
 );
 
 // Routes
-app.get('/', (req: Request, res: Response) => {
+app.get('/', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'TaskNera ATS Backend API',
     version: '1.0.0',
     health: '/api/health',
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
   });
 });
 
-app.get('/api/health', (req: Request, res: Response) => {
+app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     message: 'Backend server is running successfully v1.0.1',
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
   });
 });
 
-import { protect, optionalProtect } from './middleware/authMiddleware';
+import { protect } from './middleware/authMiddleware';
 import {
   getCandidateEvaluation,
   getAllEvaluations,
   updateEvaluationDecisionController,
-  deleteEvaluationController
+  deleteEvaluationController,
+  verifyEvaluationScoreController,
+  recruiterOverrideController,
 } from './controllers/evaluationController';
 
 // Authentication, User, Job, Candidate, Evaluation, Public Application & Super Admin Routes
@@ -83,19 +116,27 @@ app.use('/api', workspaceRoutes);
 // Evaluation Endpoints (Secured by database-level ownership)
 app.get('/api/evaluations', protect, getAllEvaluations);
 app.get('/api/evaluations/:id', protect, getCandidateEvaluation);
+app.post('/api/evaluations/verify-score', protect, verifyEvaluationScoreController);
+app.post('/api/evaluations/:id/verify-score', protect, verifyEvaluationScoreController);
+app.post('/api/evaluations/recruiter-override', protect, recruiterOverrideController);
+app.post('/api/evaluations/:id/recruiter-override', protect, recruiterOverrideController);
 app.post('/api/evaluations/:id/decision', protect, updateEvaluationDecisionController);
 app.patch('/api/evaluations/:id/decision', protect, updateEvaluationDecisionController);
 app.delete('/api/evaluations/:id', protect, deleteEvaluationController);
+
+app.use(globalErrorHandler);
 
 import { ensureDefaultAdmin } from './controllers/authController';
 import { bulkQueue } from './services/bulkQueueService';
 import { bulkUploadService } from './services/bulkUploadService';
 
 if (!process.env.VERCEL) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Process UnhandledRejection]:', reason);
+  });
   app.listen(PORT, () => {
     console.log(`[Backend] Server listening on http://localhost:${PORT}`);
     ensureDefaultAdmin();
-    // Start persistent background queue worker
     bulkUploadService;
     bulkQueue.start();
   });

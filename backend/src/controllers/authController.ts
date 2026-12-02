@@ -1,137 +1,51 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { randomUUID } from 'crypto';
+import { randomBytes } from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import prisma from '../config/prisma';
 import { AuthRequest, UserRole } from '../middleware/authMiddleware';
 import { calculateSubscriptionStatus, SubscriptionStatusInfo } from '../utils/subscriptionUtils';
+import { signJwtToken } from '../utils/jwtUtils';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
 
 const generateToken = (userId: string, email: string, role: UserRole, organizationId: string = 'org-tasknera'): string => {
-  const secret = process.env.JWT_SECRET || 'ats_tasknera_super_secret_jwt_key_2026';
-  const expiresIn = process.env.JWT_EXPIRES_IN || '24h';
-  return jwt.sign({ userId, email, role, organizationId }, secret, { expiresIn: expiresIn as any });
+  return signJwtToken({ userId, email, role, organizationId });
 };
-
-const DESIGNATED_ADMIN_EMAIL = 'operations@tasknera.com';
-const DESIGNATED_ADMIN_PASSWORD = 'Asad@9312506515';
 
 export { SubscriptionStatusInfo, calculateSubscriptionStatus };
 
 /**
- * Ensure default admin account exists in PostgreSQL
+ * Optionally seed initial admin account if SEED_ADMIN_EMAIL & SEED_ADMIN_PASSWORD env vars
+ * are configured and the account does not yet exist in PostgreSQL.
  */
 export const ensureDefaultAdmin = async (): Promise<void> => {
   try {
-    const adminEmail = DESIGNATED_ADMIN_EMAIL.toLowerCase().trim();
-    const hashedPassword = await bcrypt.hash(DESIGNATED_ADMIN_PASSWORD, 10);
-
-    // 1. Ensure designated admin exists with SUPER_ADMIN role
-    const existing = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { email: adminEmail },
-          { email: 'admin@gmail.com' }
-        ]
-      }
-    });
-    if (!existing) {
-      await prisma.user.create({
-        data: {
-          name: 'Super Admin',
-          email: adminEmail,
-          password: hashedPassword,
-          role: 'SUPER_ADMIN' as any,
-          organizationId: 'org-tasknera'
-        } as any
-      });
-      console.log(`[Auth] Designated Administrator account (${adminEmail}) initialized as SUPER_ADMIN in database.`);
-    } else {
-      await prisma.user.update({
-        where: { id: existing.id },
-        data: {
-          name: 'Super Admin',
-          email: adminEmail,
-          role: 'SUPER_ADMIN' as any,
-          password: hashedPassword
-        } as any
-      });
-      console.log(`[Auth] Designated Administrator account (${adminEmail}) verified as SUPER_ADMIN in database.`);
+    const seedEmail = process.env.SEED_ADMIN_EMAIL?.toLowerCase().trim();
+    const seedPassword = process.env.SEED_ADMIN_PASSWORD;
+    if (!seedEmail || !seedPassword) {
+      return;
     }
 
-    // 2. Ensure Demo Admin exists
-    const demoAdminEmail = 'demo@gmail.com';
-    const demoHashedPassword = await bcrypt.hash('demo@1234', 10);
-    const existingDemo = await prisma.user.findFirst({
-      where: { email: demoAdminEmail }
-    });
-    if (!existingDemo) {
+    const existing = await prisma.user.findUnique({ where: { email: seedEmail } });
+    if (!existing) {
+      const hashedPassword = await bcrypt.hash(seedPassword, 10);
       await prisma.user.create({
         data: {
-          name: 'Demo Admin',
-          email: demoAdminEmail,
-          password: demoHashedPassword,
+          name: 'Super Admin',
+          email: seedEmail,
+          password: hashedPassword,
           role: 'SUPER_ADMIN' as any,
           organizationId: 'org-tasknera',
           isActive: true,
-          allowJdUpload: true
-        } as any
+          allowJdUpload: true,
+        } as any,
       });
-      console.log(`[Auth] Demo Admin account (${demoAdminEmail}) initialized as SUPER_ADMIN.`);
-    } else {
-      await prisma.user.update({
-        where: { id: existingDemo.id },
-        data: {
-          name: 'Demo Admin',
-          email: demoAdminEmail,
-          role: 'SUPER_ADMIN' as any,
-          password: demoHashedPassword,
-          isActive: true,
-          allowJdUpload: true
-        } as any
-      });
-      console.log(`[Auth] Demo Admin account (${demoAdminEmail}) verified as SUPER_ADMIN.`);
-    }
-
-    console.log(`[Auth] Admin initialization verified without overwriting existing organization admin roles.`);
-
-    // 4. Permanently purge any user accounts matching Harsh or Aditya
-    try {
-      const purgedUsers = await prisma.user.findMany({
-        where: {
-          OR: [
-            { email: { contains: 'harsh', mode: 'insensitive' } },
-            { name: { contains: 'harsh', mode: 'insensitive' } },
-            { email: { contains: 'aditya', mode: 'insensitive' } },
-            { name: { contains: 'aditya', mode: 'insensitive' } }
-          ]
-        },
-        select: { id: true, name: true, email: true }
-      });
-
-      for (const u of purgedUsers) {
-        if (u.email.toLowerCase().trim() === adminEmail) continue;
-        await prisma.evaluation.deleteMany({
-          where: {
-            OR: [
-              { createdByUserId: u.id },
-              { evaluatedBy: u.id },
-              { assignedToUserId: u.id }
-            ]
-          }
-        });
-        await prisma.candidate.deleteMany({ where: { created_by: u.id } });
-        await prisma.job.deleteMany({ where: { created_by: u.id } });
-        await prisma.user.delete({ where: { id: u.id } });
-        console.log(`[Auth] Purged user ${u.name} (${u.email}) from database.`);
-      }
-    } catch (purgeErr) {
-      console.warn('[Auth] Note on user purge:', purgeErr);
+      console.log(`[Auth] Initialized seed SUPER_ADMIN account (${seedEmail}).`);
     }
   } catch (err) {
-    console.error('[Auth] Failed to initialize default admin account:', err);
+    console.error('[Auth] Failed to check seed admin account:', err);
   }
 };
 
@@ -154,8 +68,8 @@ export const signup = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    if (String(password).length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters long' });
+    if (String(password).length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters long' });
       return;
     }
 
@@ -240,7 +154,7 @@ export const signup = async (req: Request, res: Response): Promise<void> => {
     });
   } catch (error: any) {
     console.error('[Auth] Signup Error:', error);
-    res.status(500).json({ error: error.message || 'Server error during signup' });
+    res.status(500).json({ error: 'Server error during signup' });
   }
 };
 
@@ -258,88 +172,55 @@ export const signin = async (req: Request, res: Response): Promise<void> => {
 
     const cleanEmail = email.toLowerCase().trim();
 
-    // 1. Direct validation for designated admin (ensures login works even if DB is initializing or offline)
-    if (cleanEmail === DESIGNATED_ADMIN_EMAIL && password === DESIGNATED_ADMIN_PASSWORD) {
-      let adminId = 'd2a446f3-7d0f-4114-96fc-cc2ba0d0381c';
-      try {
-        const dbAdmin = await prisma.user.findUnique({ where: { email: cleanEmail } });
-        if (dbAdmin) {
-          adminId = dbAdmin.id;
-        }
-      } catch (e) {
-        console.warn('[Auth] Designated admin DB lookup failed, falling back:', e);
-      }
-
-      const orgId = 'org-tasknera';
-      const userRole: UserRole = 'SUPER_ADMIN';
-      const token = generateToken(adminId, DESIGNATED_ADMIN_EMAIL, userRole, orgId);
-
-      res.status(200).json({
-        message: 'Signed in successfully',
-        token,
-        user: {
-          id: adminId,
-          name: 'Super Admin',
-          email: DESIGNATED_ADMIN_EMAIL,
-          role: userRole,
-          organizationId: orgId,
-          createdAt: new Date().toISOString(),
-          subscription: {
-            isSubscribed: true,
-            isTrial: false,
-            isExpired: false,
-            daysLeft: 9999,
-            plan: 'SUPER_ADMIN',
-            expiresAt: null
-          }
-        }
-      });
-      return;
-    }
-
-    // Query real user from database
-    let user: any = null;
-    try {
-      user = await prisma.user.findUnique({
-        where: { email: cleanEmail }
-      });
-    } catch (dbErr) {
-      console.warn('[Auth] Database query failed during signin:', dbErr);
-    }
+    // Query authoritative user record from PostgreSQL
+    const user = await prisma.user.findUnique({
+      where: { email: cleanEmail },
+    });
 
     if (!user) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
 
+    if (user.isActive === false) {
+      res.status(403).json({
+        error: 'Your user account has been deactivated. Please contact your organization administrator.',
+      });
+      return;
+    }
+
     // Compare submitted password against hashed database password
-    const isMatch = await bcrypt.compare(password, user.password);
+    const isMatch = await bcrypt.compare(String(password), user.password);
     if (!isMatch) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
 
     const orgId = user.organizationId || 'org-tasknera';
-    let userRole = user.role as UserRole;
-    if (user.email.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL) {
-      userRole = 'SUPER_ADMIN';
-    }
-    const token = generateToken(user.id, user.email, userRole, orgId);
+    const userRole = user.role as UserRole;
+    let userAllowJdUpload = userRole === 'SUPER_ADMIN' ? true : user.allowJdUpload !== false;
 
-    let userAllowJdUpload = userRole === 'SUPER_ADMIN' ? true : (user.allowJdUpload !== false);
     if (userRole !== 'SUPER_ADMIN' && orgId) {
-      try {
-        const org = await prisma.organization.findUnique({
-          where: { id: orgId },
-          select: { allowJdUpload: true }
-        });
-        if (org && org.allowJdUpload === false) {
+      const org = await prisma.organization.findFirst({
+        where: INTERNAL_ORG_IDS.includes(orgId)
+          ? { id: { in: INTERNAL_ORG_IDS } }
+          : { id: orgId },
+        select: { status: true, allowJdUpload: true },
+      });
+      if (org) {
+        if (org.status === 'SUSPENDED') {
+          res.status(403).json({
+            error: 'Your organization account has been suspended. Please contact your platform administrator.',
+          });
+          return;
+        }
+        if (org.allowJdUpload === false) {
           userAllowJdUpload = false;
         }
-      } catch {}
+      }
     }
 
-    // Calculate subscription status
+    const token = generateToken(user.id, user.email, userRole, orgId);
     const subscription = await calculateSubscriptionStatus(user);
 
     res.status(200).json({
@@ -354,47 +235,11 @@ export const signin = async (req: Request, res: Response): Promise<void> => {
         organizationId: orgId,
         allowJdUpload: userAllowJdUpload,
         createdAt: user.createdAt,
-        subscription
-      }
+        subscription,
+      },
     });
   } catch (error) {
     console.error('Signin Error:', error);
-    if (req.body?.email?.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL && req.body?.password === DESIGNATED_ADMIN_PASSWORD) {
-      let adminId = 'admin-user';
-      try {
-        const dbAdmin = await prisma.user.findUnique({ where: { email: DESIGNATED_ADMIN_EMAIL } });
-        if (dbAdmin) {
-          adminId = dbAdmin.id;
-        }
-      } catch (e) {
-        console.warn('[Auth] Designated admin DB lookup failed on error fallback:', e);
-      }
-
-      const orgId = 'org-tasknera';
-      const userRole: UserRole = 'SUPER_ADMIN';
-      const token = generateToken(adminId, DESIGNATED_ADMIN_EMAIL, userRole, orgId);
-      res.status(200).json({
-        message: 'Signed in successfully',
-        token,
-        user: {
-          id: adminId,
-          name: 'Super Admin',
-          email: DESIGNATED_ADMIN_EMAIL,
-          role: userRole,
-          organizationId: orgId,
-          createdAt: new Date().toISOString(),
-          subscription: {
-            isSubscribed: true,
-            isTrial: false,
-            isExpired: false,
-            daysLeft: 9999,
-            plan: 'SUPER_ADMIN',
-            expiresAt: null
-          }
-        }
-      });
-      return;
-    }
     res.status(500).json({ error: 'Server error during signin' });
   }
 };
@@ -445,24 +290,12 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
       });
     }
 
-    if (!user && req.user.email?.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL) {
-      user = {
-        id: req.user.userId || 'admin-user',
-        name: 'Super Admin',
-        email: DESIGNATED_ADMIN_EMAIL,
-        role: 'SUPER_ADMIN',
-        organizationId: 'org-tasknera',
-        createdAt: new Date().toISOString()
-      };
-    }
-
     if (!user) {
       res.status(404).json({ error: 'User not found in database' });
       return;
     }
 
-    if (user.email?.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL || user.role === 'SUPER_ADMIN') {
-      user.role = 'SUPER_ADMIN';
+    if (user.role === 'SUPER_ADMIN') {
       user.allowJdUpload = true;
     } else {
       let isAllowed = user.allowJdUpload !== false;
@@ -485,27 +318,6 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
     res.status(200).json({ user: { ...user, subscription } });
   } catch (error) {
     console.error('GetMe Error:', error);
-    if (req.user?.email?.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL) {
-      res.status(200).json({
-        user: {
-          id: req.user.userId || 'admin-user',
-          name: 'Super Admin',
-          email: DESIGNATED_ADMIN_EMAIL,
-          role: 'SUPER_ADMIN',
-          organizationId: 'org-tasknera',
-          createdAt: new Date().toISOString(),
-          subscription: {
-            isSubscribed: true,
-            isTrial: false,
-            isExpired: false,
-            daysLeft: 9999,
-            plan: 'SUPER_ADMIN',
-            expiresAt: null
-          }
-        }
-      });
-      return;
-    }
     res.status(500).json({ error: 'Server error fetching user profile' });
   }
 };
@@ -535,8 +347,8 @@ export const googleSignin = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    if (!payload || !payload.email) {
-      res.status(400).json({ error: 'Could not retrieve email from Google account' });
+    if (!payload || !payload.email || payload.email_verified !== true) {
+      res.status(401).json({ error: 'Google account email must be verified.' });
       return;
     }
 
@@ -568,7 +380,7 @@ export const googleSignin = async (req: Request, res: Response): Promise<void> =
         }
       });
 
-      const randomPassword = await bcrypt.hash(`google_${Date.now()}_${Math.random()}`, 10);
+      const randomPassword = await bcrypt.hash(randomBytes(24).toString('hex'), 10);
       user = await prisma.user.create({
         data: {
           name: displayName,
@@ -582,7 +394,30 @@ export const googleSignin = async (req: Request, res: Response): Promise<void> =
       });
     }
 
-    const token = generateToken(user.id, user.email, user.role as UserRole, user.organizationId || 'org-tasknera');
+    if (user.isActive === false) {
+      res.status(403).json({
+        error: 'Your user account has been deactivated. Please contact your organization administrator.',
+      });
+      return;
+    }
+
+    const orgId = user.organizationId || 'org-tasknera';
+    if (user.role !== 'SUPER_ADMIN' && orgId) {
+      const org = await prisma.organization.findFirst({
+        where: INTERNAL_ORG_IDS.includes(orgId)
+          ? { id: { in: INTERNAL_ORG_IDS } }
+          : { id: orgId },
+        select: { status: true },
+      });
+      if (org?.status === 'SUSPENDED') {
+        res.status(403).json({
+          error: 'Your organization account has been suspended. Please contact your platform administrator.',
+        });
+        return;
+      }
+    }
+
+    const token = generateToken(user.id, user.email, user.role as UserRole, orgId);
     const subscription = await calculateSubscriptionStatus(user);
 
     res.status(200).json({
@@ -637,12 +472,15 @@ export const changePassword = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
 
-    if (currentPassword) {
-      const isMatch = await bcrypt.compare(currentPassword, targetUser.password);
-      if (!isMatch) {
-        res.status(400).json({ error: 'Current password is incorrect' });
-        return;
-      }
+    if (!currentPassword || typeof currentPassword !== 'string') {
+      res.status(400).json({ error: 'Current password is required to change your password.' });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, targetUser.password);
+    if (!isMatch) {
+      res.status(400).json({ error: 'Current password is incorrect' });
+      return;
     }
 
     const salt = await bcrypt.genSalt(10);

@@ -15,8 +15,7 @@ interface AuthContextType {
   googleSignin: () => Promise<void>;
   setRole: (role: UserRole) => void;
   logout: () => void;
-  updatePassword: (newPassword: string, currentPassword?: string) => Promise<void>;
-  getUserPassword: () => string;
+  updatePassword: (newPassword: string, currentPassword: string) => Promise<void>;
 }
 
 interface AuthProviderProps {
@@ -25,8 +24,14 @@ interface AuthProviderProps {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const DESIGNATED_ADMIN_EMAIL = 'operations@tasknera.com';
-const DESIGNATED_ADMIN_PASSWORD = 'Asad@9312506515';
+const normalizeRole = (role?: string | null): UserRole => {
+  if (role === 'SUPER_ADMIN') return 'SUPER_ADMIN';
+  if (role === 'CLIENT_ADMIN') return 'CLIENT_ADMIN';
+  if (role === 'ADMIN') return 'ADMIN';
+  if (role === 'TEAM_LEADER') return 'TEAM_LEADER';
+  if (role === 'RECRUITER') return 'RECRUITER';
+  return (role as UserRole) || 'MEMBER';
+};
 
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProviderProps) => {
   const [user, setUser] = useState<User | null>(null);
@@ -35,17 +40,22 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const storedEmail = (localStorage.getItem('tasknera_email') || '').toLowerCase();
-      const storedName = (localStorage.getItem('tasknera_name') || '').toLowerCase();
-      if (storedEmail.includes('harsh') || storedName.includes('harsh') || storedEmail.includes('aditya') || storedName.includes('aditya')) {
-        localStorage.removeItem('tasknera_token');
-        localStorage.removeItem('tasknera_role');
-        localStorage.removeItem('tasknera_email');
-        localStorage.removeItem('tasknera_name');
-        localStorage.removeItem('tasknera_user_id');
-        localStorage.removeItem('tasknera_current_password');
-        localStorage.removeItem('tasknera_allow_jd_upload');
-      }
+      // Clear any legacy insecure plaintext password storage keys left by older builds
+      try {
+        const legacyKeys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (
+            k &&
+            (k === 'tasknera_current_password' ||
+              k === 'tasknera_credential_registry' ||
+              k.startsWith('tasknera_user_pwd_'))
+          ) {
+            legacyKeys.push(k);
+          }
+        }
+        legacyKeys.forEach((k) => localStorage.removeItem(k));
+      } catch {}
     }
 
     const savedToken = localStorage.getItem('tasknera_token');
@@ -56,36 +66,22 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
 
     setToken(savedToken);
 
-    // Fast-path hydration: immediately restore user session from localStorage to prevent UI flashing or false unauthenticated state on page refresh
     const cachedEmail = (localStorage.getItem('tasknera_email') || '').trim();
-    const cachedRole = (localStorage.getItem('tasknera_role') as UserRole) || 'MEMBER';
+    const cachedRole = normalizeRole(localStorage.getItem('tasknera_role'));
     const cachedName = localStorage.getItem('tasknera_name') || '';
     const cachedUserId = localStorage.getItem('tasknera_user_id') || 'cached';
     const cachedOrgId = localStorage.getItem('tasknera_organization_id') || undefined;
-    let cachedAllowJdUpload = localStorage.getItem('tasknera_allow_jd_upload') !== 'false';
-    if (cachedEmail && typeof window !== 'undefined') {
-      try {
-        const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-        const cleanCachedEmail = cachedEmail.toLowerCase().trim();
-        if (overrides[cleanCachedEmail] !== undefined) {
-          cachedAllowJdUpload = overrides[cleanCachedEmail] === true;
-        }
-      } catch {}
-    }
+    const cachedAllowJdUpload = cachedRole === 'SUPER_ADMIN' ? true : localStorage.getItem('tasknera_allow_jd_upload') !== 'false';
 
     if (cachedEmail) {
       const cleanEmail = cachedEmail.toLowerCase().trim();
-      const isSuper = cleanEmail === DESIGNATED_ADMIN_EMAIL || cachedRole === 'SUPER_ADMIN';
-      const isClient = cachedRole === 'CLIENT_ADMIN';
-      const initialRole: UserRole = isSuper ? 'SUPER_ADMIN' : isClient ? 'CLIENT_ADMIN' : cachedRole;
-
       setUser({
         id: cachedUserId,
         email: cleanEmail,
-        name: isSuper ? 'Super Admin' : (cachedName || cleanEmail.split('@')[0]),
-        role: initialRole,
+        name: cachedName || cleanEmail.split('@')[0],
+        role: cachedRole,
         organizationId: cachedOrgId,
-        allowJdUpload: isSuper ? true : cachedAllowJdUpload,
+        allowJdUpload: cachedAllowJdUpload,
       });
     }
 
@@ -94,57 +90,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         const data = await fetchApi<{ user: User }>('/auth/me', {}, savedToken);
         if (data && data.user) {
           const cleanEmail = (data.user.email || '').toLowerCase().trim();
-          const cleanName = (data.user.name || '').toLowerCase().trim();
-          if (cleanEmail.includes('harsh') || cleanName.includes('harsh') || cleanEmail.includes('aditya') || cleanName.includes('aditya')) {
-            throw new Error('Account has been removed from the system.');
-          }
-          const isSuperAdmin = cleanEmail === DESIGNATED_ADMIN_EMAIL || data.user.role === 'SUPER_ADMIN';
-          const isClientAdmin = data.user.role === 'CLIENT_ADMIN';
-          const userRole: UserRole = isSuperAdmin
-            ? 'SUPER_ADMIN'
-            : isClientAdmin
-            ? 'CLIENT_ADMIN'
-            : data.user.role === 'ADMIN'
-            ? 'ADMIN'
-            : (data.user.role || 'MEMBER');
+          const userRole = normalizeRole(data.user.role);
+          const allowJd = userRole === 'SUPER_ADMIN' ? true : data.user.allowJdUpload !== false;
 
-          let resolvedPassword =
-            localStorage.getItem('tasknera_user_pwd_' + cleanEmail) ||
-            localStorage.getItem('tasknera_current_password') ||
-            '';
-
-          if (!resolvedPassword) {
-            try {
-              const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-              if (reg[cleanEmail]) resolvedPassword = reg[cleanEmail];
-            } catch {}
-          }
-
-          if (!resolvedPassword && isSuperAdmin) {
-            resolvedPassword = DESIGNATED_ADMIN_PASSWORD;
-          }
-
-          let allowJd = isSuperAdmin ? true : (data.user.allowJdUpload !== false);
-          if (!isSuperAdmin && typeof window !== 'undefined') {
-            try {
-              const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-              const orgId = data.user.organizationId;
-              const uEmail = cleanEmail.toLowerCase();
-              if (orgId && overrides[orgId] !== undefined) {
-                allowJd = overrides[orgId] === true;
-              } else if (overrides[uEmail] !== undefined) {
-                allowJd = overrides[uEmail] === true;
-              }
-            } catch {}
-          }
           localStorage.setItem('tasknera_allow_jd_upload', String(allowJd));
-          const fullUser: User = { 
-            ...data.user, 
-            name: isSuperAdmin ? 'Super Admin' : (data.user.name || data.user.email.split('@')[0]),
+          const fullUser: User = {
+            ...data.user,
+            name: data.user.name || (cleanEmail ? cleanEmail.split('@')[0] : 'User'),
             role: userRole,
             allowJdUpload: allowJd,
-            password: resolvedPassword,
-            subscription: data.user.subscription
+            subscription: data.user.subscription,
           };
           setUser(fullUser);
           atsStore.ensureMember(fullUser);
@@ -164,7 +119,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         localStorage.removeItem('tasknera_name');
         localStorage.removeItem('tasknera_user_id');
         localStorage.removeItem('tasknera_organization_id');
-        localStorage.removeItem('tasknera_current_password');
+        localStorage.removeItem('tasknera_allow_jd_upload');
         setUser(null);
         setToken(null);
       } finally {
@@ -176,14 +131,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
   }, []);
 
   const setRole = (newRole: UserRole) => {
-    const isDesignatedAdmin = user?.email?.toLowerCase().trim() === DESIGNATED_ADMIN_EMAIL || user?.role === 'ADMIN';
-    if (newRole === 'ADMIN' && !isDesignatedAdmin) {
-      console.warn('[AuthContext] Access restricted: Only authorized administrators can assume the ADMIN role.');
+    const isAdminUser = user?.role === 'SUPER_ADMIN' || user?.role === 'CLIENT_ADMIN' || user?.role === 'ADMIN';
+    if ((newRole === 'ADMIN' || newRole === 'SUPER_ADMIN' || newRole === 'CLIENT_ADMIN') && !isAdminUser) {
+      console.warn('[AuthContext] Access restricted: Only authorized administrators can assume administrative roles.');
       return;
     }
-    const resolvedRole: UserRole = newRole === 'ADMIN' && isDesignatedAdmin ? 'ADMIN' : 'MEMBER';
+    const resolvedRole: UserRole = isAdminUser ? normalizeRole(newRole) : 'MEMBER';
     localStorage.setItem('tasknera_role', resolvedRole);
-    setUser(prev => {
+    setUser((prev) => {
       if (!prev) return null;
       const updated = { ...prev, role: resolvedRole };
       atsStore.ensureMember(updated);
@@ -194,90 +149,32 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
   const signin = async (email: string, password: string): Promise<UserRole> => {
     const cleanEmail = email.trim().toLowerCase();
 
-    let data: AuthResponse;
-    try {
-      // Authenticate with backend API
-      data = await fetchApi<AuthResponse>('/auth/signin', {
-        method: 'POST',
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
-    } catch (apiErr: any) {
-      if (cleanEmail === DESIGNATED_ADMIN_EMAIL && password === DESIGNATED_ADMIN_PASSWORD) {
-        data = {
-          message: 'Signed in successfully',
-          token: 'tasknera-admin-session-token-' + Date.now(),
-          user: {
-            id: 'admin-user',
-            name: 'Super Admin',
-            email: DESIGNATED_ADMIN_EMAIL,
-            role: 'SUPER_ADMIN',
-            organizationId: 'org-tasknera',
-            subscription: {
-              isSubscribed: true,
-              isTrial: false,
-              isExpired: false,
-              daysLeft: 9999,
-              plan: 'SUPER_ADMIN',
-              expiresAt: null
-            }
-          } as any
-        };
-      } else {
-        throw apiErr;
-      }
-    }
+    const data = await fetchApi<AuthResponse>('/auth/signin', {
+      method: 'POST',
+      body: JSON.stringify({ email: cleanEmail, password }),
+    });
 
-    const isSuperAdmin = cleanEmail === DESIGNATED_ADMIN_EMAIL || data.user?.role === 'SUPER_ADMIN';
-    const isClientAdmin = data.user?.role === 'CLIENT_ADMIN';
-    const userRole: UserRole = isSuperAdmin
-      ? 'SUPER_ADMIN'
-      : isClientAdmin
-      ? 'CLIENT_ADMIN'
-      : data.user?.role === 'ADMIN'
-      ? 'ADMIN'
-      : (data.user?.role || 'MEMBER');
-
+    const userRole = normalizeRole(data.user?.role);
     const resolvedUserId = data.user?.id;
-    const resolvedName = isSuperAdmin ? 'Super Admin' : (data.user?.name || cleanEmail.split('@')[0]);
+    const resolvedName = data.user?.name || cleanEmail.split('@')[0];
+    const allowJd = userRole === 'SUPER_ADMIN' ? true : data.user?.allowJdUpload !== false;
 
     localStorage.setItem('tasknera_token', data.token);
     localStorage.setItem('tasknera_role', userRole);
     localStorage.setItem('tasknera_email', data.user?.email || cleanEmail);
     localStorage.setItem('tasknera_name', resolvedName);
-    localStorage.setItem('tasknera_user_pwd_' + cleanEmail, password);
-    localStorage.setItem('tasknera_current_password', password);
-    try {
-      const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-      reg[cleanEmail] = password;
-      localStorage.setItem('tasknera_credential_registry', JSON.stringify(reg));
-    } catch {}
-
+    localStorage.setItem('tasknera_allow_jd_upload', String(allowJd));
     if (resolvedUserId) localStorage.setItem('tasknera_user_id', resolvedUserId);
     if (data.user?.organizationId) localStorage.setItem('tasknera_organization_id', data.user.organizationId);
 
     setToken(data.token);
-    let allowJd = isSuperAdmin ? true : (data.user?.allowJdUpload !== false);
-    if (!isSuperAdmin && typeof window !== 'undefined') {
-      try {
-        const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-        const orgId = data.user?.organizationId;
-        const uEmail = cleanEmail.toLowerCase();
-        if (orgId && overrides[orgId] !== undefined) {
-          allowJd = overrides[orgId] === true;
-        } else if (overrides[uEmail] !== undefined) {
-          allowJd = overrides[uEmail] === true;
-        }
-      } catch {}
-    }
-    localStorage.setItem('tasknera_allow_jd_upload', String(allowJd));
     const signedUser: User = {
       ...data.user,
       id: resolvedUserId,
       name: resolvedName,
       role: userRole,
       allowJdUpload: allowJd,
-      password: password,
-      subscription: data.user?.subscription
+      subscription: data.user?.subscription,
     };
     atsStore.clearAll();
     setUser(signedUser);
@@ -301,39 +198,30 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         email: cleanEmail,
         password,
         companyName: companyName?.trim(),
-        role: roleChoice
+        role: roleChoice,
       }),
     });
 
     const resolvedUserId = data.user?.id;
-    const userRole = (data.user?.role || 'CLIENT_ADMIN') as UserRole;
+    const userRole = normalizeRole(data.user?.role || 'CLIENT_ADMIN');
     const resolvedName = data.user?.name || cleanEmail.split('@')[0];
 
     localStorage.setItem('tasknera_token', data.token);
     localStorage.setItem('tasknera_role', userRole);
     localStorage.setItem('tasknera_email', data.user?.email || cleanEmail);
     localStorage.setItem('tasknera_name', resolvedName);
-    localStorage.setItem('tasknera_user_pwd_' + cleanEmail, password);
-    localStorage.setItem('tasknera_current_password', password);
-    try {
-      const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-      reg[cleanEmail] = password;
-      localStorage.setItem('tasknera_credential_registry', JSON.stringify(reg));
-    } catch {}
-
+    localStorage.setItem('tasknera_allow_jd_upload', 'true');
     if (resolvedUserId) localStorage.setItem('tasknera_user_id', resolvedUserId);
     if (data.user?.organizationId) localStorage.setItem('tasknera_organization_id', data.user.organizationId);
 
     setToken(data.token);
-    localStorage.setItem('tasknera_allow_jd_upload', 'true');
     const signedUser: User = {
       ...data.user,
       id: resolvedUserId,
       name: resolvedName,
       role: userRole,
       allowJdUpload: true,
-      password: password,
-      subscription: data.user?.subscription
+      subscription: data.user?.subscription,
     };
     atsStore.clearAll();
     setUser(signedUser);
@@ -349,7 +237,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         return;
       }
 
-      // Load the GIS script if not already present
       const loadGIS = (): Promise<void> => {
         return new Promise((res) => {
           if (typeof window !== 'undefined' && (window as any).google?.accounts?.id) {
@@ -361,7 +248,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
           script.async = true;
           script.defer = true;
           script.onload = () => res();
-          script.onerror = () => res(); // still attempt even if blocked
+          script.onerror = () => res();
           document.head.appendChild(script);
         });
       };
@@ -385,7 +272,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
                 body: JSON.stringify({ idToken }),
               });
 
-              const userRole: UserRole = data.user?.role === 'ADMIN' ? 'ADMIN' : (data.user?.role || 'CLIENT_ADMIN');
+              const userRole = normalizeRole(data.user?.role || 'CLIENT_ADMIN');
               const resolvedUserId = data.user?.id || `usr-google-${Date.now()}`;
 
               localStorage.setItem('tasknera_token', data.token);
@@ -393,12 +280,20 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
               localStorage.setItem('tasknera_email', data.user?.email || '');
               localStorage.setItem('tasknera_name', data.user?.name || '');
               localStorage.setItem('tasknera_user_id', resolvedUserId);
+              if (data.user?.organizationId) {
+                localStorage.setItem('tasknera_organization_id', data.user.organizationId);
+              }
               if (data.user?.avatarUrl) {
                 localStorage.setItem('tasknera_avatar', data.user.avatarUrl);
               }
 
               setToken(data.token);
-              const fullUser: User = { ...data.user, id: resolvedUserId, role: userRole, subscription: data.user?.subscription };
+              const fullUser: User = {
+                ...data.user,
+                id: resolvedUserId,
+                role: userRole,
+                subscription: data.user?.subscription,
+              };
               setUser(fullUser);
 
               google.accounts.id.cancel();
@@ -411,16 +306,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
           cancel_on_tap_outside: true,
         });
 
-        // Try One Tap first, fall back to popup
         google.accounts.id.prompt((notification: any) => {
           if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-            // One Tap was suppressed — use popup flow
-            const tokenClient = (window as any).google.accounts.oauth2.initTokenClient({
-              client_id: clientId,
-              scope: 'openid email profile',
-              callback: '', // handled by initTokenClient's promise equivalent
-            });
-            // Fall back: re-use the id flow via renderButton on a hidden div
             const tempDiv = document.createElement('div');
             tempDiv.style.display = 'none';
             document.body.appendChild(tempDiv);
@@ -430,7 +317,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
               theme: 'outline',
               size: 'large',
             });
-            // Click the hidden button to trigger the Google popup
             const btn = tempDiv.querySelector('[role="button"], button, div[tabindex]') as HTMLElement | null;
             if (btn) {
               btn.click();
@@ -444,62 +330,27 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
     });
   };
 
-  const getUserPassword = (): string => {
-    if (!user?.email) return '';
-    const cleanEmail = user.email.toLowerCase().trim();
-    if (user.password) return user.password;
-
-    const fromStorage =
-      (typeof window !== 'undefined' ? localStorage.getItem('tasknera_user_pwd_' + cleanEmail) : null) ||
-      (typeof window !== 'undefined' ? localStorage.getItem('tasknera_current_password') : null);
-
-    if (fromStorage) return fromStorage;
-
-    try {
-      const reg = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}') : {};
-      if (reg[cleanEmail]) return reg[cleanEmail];
-    } catch {}
-
-    if (cleanEmail === DESIGNATED_ADMIN_EMAIL) {
-      return DESIGNATED_ADMIN_PASSWORD;
+  const updatePassword = async (newPassword: string, currentPassword: string): Promise<void> => {
+    if (!user?.email || !token) {
+      throw new Error('You must be signed in to update your password.');
     }
 
-    return '';
-  };
-
-  const updatePassword = async (newPassword: string, currentPassword?: string): Promise<void> => {
-    if (!user?.email) {
-      throw new Error('No user is currently authenticated.');
+    if (!currentPassword || currentPassword.trim().length === 0) {
+      throw new Error('Please enter your current password.');
     }
-    const cleanEmail = user.email.toLowerCase().trim();
 
     if (!newPassword || newPassword.length < 8) {
       throw new Error('New password must be at least 8 characters long.');
     }
 
-    // Attempt backend update if token exists
-    if (token) {
-      try {
-        await fetchApi('/auth/change-password', {
-          method: 'PATCH',
-          body: JSON.stringify({ currentPassword, newPassword }),
-        }, token);
-      } catch (err: any) {
-        console.warn('[AuthContext] Backend password sync notification:', err?.message || err);
-      }
-    }
-
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('tasknera_user_pwd_' + cleanEmail, newPassword);
-      localStorage.setItem('tasknera_current_password', newPassword);
-      try {
-        const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-        reg[cleanEmail] = newPassword;
-        localStorage.setItem('tasknera_credential_registry', JSON.stringify(reg));
-      } catch {}
-    }
-
-    setUser(prev => prev ? { ...prev, password: newPassword } : null);
+    await fetchApi(
+      '/auth/change-password',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      },
+      token
+    );
   };
 
   const logout = (): void => {
@@ -508,29 +359,18 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key && (
-          key.startsWith('tasknera_') ||
-          key.startsWith('candidates_') ||
-          key.startsWith('job_') ||
-          key.includes('pool') ||
-          key.includes('eval')
-        )) {
-          if (
-            key !== 'tasknera_credential_registry' &&
-            key !== 'tasknera_org_jd_permissions' &&
-            key !== 'tasknera_cached_orgs' &&
-            key !== 'tasknera_client_portal_shares_v1' &&
-            key !== 'tasknera_client_shares' &&
-            key !== 'tasknera_job_assignments_v1' &&
-            !key.startsWith('tasknera_client_jds_') &&
-            !key.startsWith('tasknera_created_jobs') &&
-            !key.startsWith('tasknera_user_pwd_')
-          ) {
-            keysToRemove.push(key);
-          }
+        if (
+          key &&
+          (key.startsWith('tasknera_') ||
+            key.startsWith('candidates_') ||
+            key.startsWith('job_') ||
+            key.includes('pool') ||
+            key.includes('eval'))
+        ) {
+          keysToRemove.push(key);
         }
       }
-      keysToRemove.forEach(k => localStorage.removeItem(k));
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
       sessionStorage.clear();
     }
     setToken(null);
@@ -554,7 +394,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
         setRole,
         logout,
         updatePassword,
-        getUserPassword,
       }}
     >
       {children}

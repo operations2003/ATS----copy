@@ -22,6 +22,7 @@ import { calculateCentralizedATSScore } from '../services/centralizedATSScoringS
 import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluationController';
 import { getJobFromStoreOrDb, GLOBAL_JOB_STORE } from './jobController';
 import { getEffectiveSkills, deduplicateRequirements } from '../utils/requirementUtils';
+import { isSameOrg } from '../utils/orgUtils';
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -139,8 +140,9 @@ export const deleteCandidateFromPersistentPool = (
   additionalIds: string[] = []
 ): void => {
   try {
-    if (fs.existsSync(POOL_STORAGE_FILE)) {
-      const existingList: CandidateRecord[] = JSON.parse(fs.readFileSync(POOL_STORAGE_FILE, 'utf-8'));
+    const targetFile = getPoolStorageFile();
+    if (fs.existsSync(targetFile)) {
+      const existingList: CandidateRecord[] = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
       const cleanEmail = email && email.includes('@') ? email.toLowerCase().trim() : '';
       const cleanFileName = fileName ? fileName.toLowerCase().trim() : '';
       const filtered = existingList.filter(c => {
@@ -151,7 +153,7 @@ export const deleteCandidateFromPersistentPool = (
         if (cleanFileName && c.fileName && c.fileName.toLowerCase().trim() === cleanFileName) return false;
         return true;
       });
-      fs.writeFileSync(POOL_STORAGE_FILE, JSON.stringify(filtered, null, 2), 'utf-8');
+      fs.writeFileSync(targetFile, JSON.stringify(filtered, null, 2), 'utf-8');
     }
   } catch (err) {
     console.warn('[Pool Delete File Warning]:', err);
@@ -1507,18 +1509,12 @@ export async function evaluateAndEnrichCandidateRecord(
   return candidateRecord;
 }
 
-const RESUME_STORAGE_DIR = path.resolve(process.cwd(), 'uploads', 'resumes');
-if (!fs.existsSync(RESUME_STORAGE_DIR)) {
-  try {
-    fs.mkdirSync(RESUME_STORAGE_DIR, { recursive: true });
-  } catch (err) {
-    console.warn('[Resume Storage Init Notice]:', err);
-  }
-}
+const RESUME_STORAGE_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', 'uploads', 'resumes')
+  : path.resolve(process.cwd(), 'uploads', 'resumes');
 
 /**
- * Persists the exact uploaded file buffer so that downloading always yields
- * the original document uploaded to the ATS.
+ * Persists the exact uploaded file buffer lazily without top-level FS writes on cold start.
  */
 const persistOriginalResumeFile = (buffer: Buffer, fileName: string, candidateId?: string, fileHash?: string) => {
   if (!buffer || buffer.length === 0) return;
@@ -1527,17 +1523,13 @@ const persistOriginalResumeFile = (buffer: Buffer, fileName: string, candidateId
       fs.mkdirSync(RESUME_STORAGE_DIR, { recursive: true });
     }
     const ext = (path.extname(fileName) || '.pdf').toLowerCase();
-    const baseName = path.basename(fileName);
+    const baseName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
 
-    // 1. By exact original filename
-    fs.writeFileSync(path.join(RESUME_STORAGE_DIR, baseName), buffer);
-
-    // 2. By file hash
+    // Key solely by unique fileHash / candidateId to prevent cross-tenant filename collisions
     if (fileHash) {
       fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`), buffer);
     }
 
-    // 3. By candidate ID
     if (candidateId) {
       fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${candidateId}${ext}`), buffer);
       fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${candidateId}_${baseName}`), buffer);
@@ -1555,7 +1547,7 @@ const persistOriginalResumeFile = (buffer: Buffer, fileName: string, candidateId
 export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const callerRole = req.user?.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
     const currentUserId = req.user?.userId || req.user?.id || null;
@@ -1869,11 +1861,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                 stage: 'PARSED',
                 status: 'active'
               }
-            }).catch(() => null);
-
-            await prisma.candidate.update({
-              where: { id: existingCandId },
-              data: { job_id: jobId }
             }).catch(() => null);
 
             await ensureInitialHiringActivity(jobId, existingCandId, userOrgId, req.user);
@@ -2636,31 +2623,44 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
     const candidateId = String(req.params.candidateId || '');
     const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const internalOrgSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
+    const sameOrg = (a?: string | null, b?: string | null) => {
+      const ca = String(a || 'org-tasknera').trim();
+      const cb = String(b || 'org-tasknera').trim();
+      return ca === cb || (internalOrgSet.has(ca) && internalOrgSet.has(cb));
+    };
 
     // Verify job belongs to organization if jobId provided
     if (jobId && !isSuperAdmin) {
       const job = await getJobFromStoreOrDb(jobId);
-      if (job && (job.organizationId || 'org-tasknera') !== userOrgId) {
+      if (job && !sameOrg(job.organizationId, userOrgId)) {
         res.status(403).json({ error: 'Unauthorized: Cannot access job from another organization' });
         return;
       }
     }
 
     const candidates = CANDIDATE_STORE.get(jobId);
-    if (!candidates) {
-      res.status(404).json({ error: 'Job candidate list not found' });
-      return;
+    let candidate: CandidateRecord | undefined = candidates?.find(c => c.id === candidateId);
+
+    const isCandUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateId);
+    let dbCandidate: any = null;
+    if (!candidate && isCandUuid) {
+      dbCandidate = await prisma.candidate.findUnique({
+        where: { id: candidateId },
+        include: { skills: true, experiences: true, education: true, user: true },
+      }).catch(() => null);
+      if (dbCandidate) {
+        candidate = mapDbCandidateToRecord(dbCandidate, jobId);
+      }
     }
 
-    const candidate = candidates.find(c => c.id === candidateId);
     if (!candidate) {
       res.status(404).json({ error: 'Candidate profile not found' });
       return;
     }
 
     // Verify candidate belongs to organization
-    const candOrgId = candidate.organizationId || 'org-tasknera';
-    if (!isSuperAdmin && candOrgId !== userOrgId) {
+    if (!isSuperAdmin && !sameOrg(candidate.organizationId, userOrgId)) {
       res.status(403).json({ error: 'Unauthorized: Cannot access candidate from another organization' });
       return;
     }
@@ -2671,8 +2671,8 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
     }
 
     const recovered = extractStructuredCandidateFromText(candidate.rawText, candidate.fileName, {
-      fileType: candidate.parsingMetadata.fileType || 'application/pdf',
-      pageCount: Math.max(1, candidate.parsingMetadata.pageCount || 1),
+      fileType: candidate.parsingMetadata?.fileType || 'application/pdf',
+      pageCount: Math.max(1, candidate.parsingMetadata?.pageCount || 1),
       extractionMethod: 'retry-recovered',
       ocrUsed: true,
       characterCount: candidate.rawText.length,
@@ -2683,6 +2683,24 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
       ...recovered,
       errorMessage: undefined,
     });
+
+    if (isCandUuid) {
+      await prisma.candidate.update({
+        where: { id: candidateId },
+        data: {
+          name: candidate.name || undefined,
+          email: candidate.email || undefined,
+          phone: candidate.phone || undefined,
+          location: candidate.location || undefined,
+          total_experience: candidate.totalExperience || undefined,
+          current_title: candidate.currentTitle || undefined,
+          current_company: candidate.currentCompany || undefined,
+          summary: candidate.summary || undefined,
+          parsing_status: 'PARSED',
+          error_message: null,
+        },
+      }).catch(() => null);
+    }
 
     res.json({
       success: true,
@@ -2704,7 +2722,7 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     const candidateId = String(req.params.candidateId || '');
     const jobId = String(req.params.jobId || '');
     const callerRole = req.user?.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
@@ -2750,7 +2768,7 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     // If candidate exists, verify ownership
     if (existingCandidate && !isSuperAdmin) {
       const candOrgId = existingCandidate.organizationId || existingCandidate.user?.organizationId || 'org-tasknera';
-      if (candOrgId !== userOrgId) {
+      if (!isSameOrg(candOrgId, userOrgId)) {
         res.status(403).json({ error: 'Unauthorized: Cannot delete candidate from another organization' });
         return;
       }
@@ -3064,15 +3082,18 @@ export async function findCandidateRecord(candidateId: string, jobId?: string, t
     }
   }
 
-  // 5. Check persistent pool if candidate was not in memory or DB
+  // 5. Check persistent pool if candidate was not in memory or DB (strict org isolation)
   try {
     const pool = loadPersistentPool();
     const foundInPool = pool.find(c => c.id === candidateId);
     if (foundInPool) {
-      const isSharedSample =
-        foundInPool.organizationId === '022233f7-e2ce-44b7-910a-f336bb8aa67c' ||
-        (foundInPool.organizationId || 'org-tasknera') === 'org-tasknera';
-      if (!targetOrgId || isSharedSample || (foundInPool.organizationId || 'org-tasknera') === targetOrgId) {
+      const foundOrg = String(foundInPool.organizationId || 'org-tasknera').trim();
+      const internalOrgSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
+      const matchesOrg =
+        !targetOrgId ||
+        foundOrg === targetOrgId ||
+        (internalOrgSet.has(foundOrg) && internalOrgSet.has(targetOrgId));
+      if (matchesOrg) {
         return foundInPool;
       }
     }

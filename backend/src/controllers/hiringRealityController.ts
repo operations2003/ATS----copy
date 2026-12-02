@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../middleware/authMiddleware';
 import prisma from '../config/prisma';
+import { isSameOrg, isSuperAdminUser } from '../utils/orgUtils';
 import { analyzeHiringReality, HiringRealityInput } from '../services/hiringRealityService';
 
 /**
@@ -36,6 +37,11 @@ export const getJobHiringRealityController = async (req: AuthRequest, res: Respo
 
     if (!job) {
       res.status(404).json({ error: 'Job requisition not found.' });
+      return;
+    }
+
+    if (!isSuperAdminUser(req.user) && job.organizationId && !isSameOrg(job.organizationId, req.user?.organizationId)) {
+      res.status(403).json({ error: 'Forbidden: You do not have access to this job requisition.' });
       return;
     }
 

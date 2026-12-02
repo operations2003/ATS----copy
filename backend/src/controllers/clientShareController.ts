@@ -2,6 +2,7 @@ import { Response } from 'express';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
+import { isUuid, buildOrgFilter } from '../utils/orgUtils';
 
 /**
  * Helper to compute SHA-256 hash of sharing token
@@ -25,8 +26,8 @@ export const createClientShare = async (req: AuthRequest, res: Response): Promis
     const jobId = String(req.params.jobId || '');
     const { candidateIds, clientName, expiresInDays } = req.body;
 
-    if (!jobId) {
-      res.status(400).json({ error: 'Job ID is required' });
+    if (!jobId || !isUuid(jobId)) {
+      res.status(400).json({ error: 'Valid Job ID UUID is required' });
       return;
     }
 
@@ -42,7 +43,7 @@ export const createClientShare = async (req: AuthRequest, res: Response): Promis
     const job = await prisma.job.findFirst({
       where: {
         id: jobId,
-        ...(isSuperAdmin ? {} : { organizationId: orgId }),
+        ...(isSuperAdmin ? {} : { organizationId: buildOrgFilter(orgId) }),
       },
     });
 
@@ -133,9 +134,10 @@ export const createClientShare = async (req: AuthRequest, res: Response): Promis
       )
     );
 
+    const { tokenHash: _omitHash, ...safeShare } = newShare;
     res.status(201).json({
       success: true,
-      share: newShare,
+      share: safeShare,
       token: rawToken,
       shareUrl: `/share/${rawToken}`,
     });
@@ -143,7 +145,6 @@ export const createClientShare = async (req: AuthRequest, res: Response): Promis
     console.error('[Create Client Share Error]:', error);
     res.status(500).json({
       error: 'Failed to create client sharing link',
-      details: error?.message || 'Internal error',
     });
   }
 };
@@ -432,6 +433,11 @@ export const addCandidatesToShare = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
+    if (!isUuid(jobId) || !isUuid(shareId)) {
+      res.status(400).json({ error: 'Invalid Job ID or Share ID format' });
+      return;
+    }
+
     const orgId = user.organizationId || 'org-tasknera';
     const isSuperAdmin = user.role === 'SUPER_ADMIN';
 
@@ -439,7 +445,7 @@ export const addCandidatesToShare = async (req: AuthRequest, res: Response): Pro
       where: {
         id: shareId,
         jobId,
-        ...(isSuperAdmin ? {} : { organizationId: orgId }),
+        ...(isSuperAdmin ? {} : { organizationId: buildOrgFilter(orgId) }),
       },
     });
 
@@ -448,9 +454,23 @@ export const addCandidatesToShare = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
+    // Verify candidateIds belong to caller's organization before adding
+    const validCandidates = await prisma.candidate.findMany({
+      where: {
+        id: { in: candidateIds.map(String) },
+        ...(isSuperAdmin ? {} : { organizationId: buildOrgFilter(orgId) }),
+      },
+      select: { id: true },
+    });
+    const verifiedCandidateIds = validCandidates.map((c) => c.id);
+    if (verifiedCandidateIds.length === 0) {
+      res.status(404).json({ error: 'No matching authorized candidates found for this organization.' });
+      return;
+    }
+
     // Upsert candidate items
     await Promise.all(
-      candidateIds.map(candidateId =>
+      verifiedCandidateIds.map(candidateId =>
         prisma.clientCandidateShareItem.upsert({
           where: {
             shareId_candidateId: {
@@ -474,7 +494,7 @@ export const addCandidatesToShare = async (req: AuthRequest, res: Response): Pro
     // Record initial hiring activity for newly added candidates
     const actorName = (user as any).name || user.email || 'Recruiter';
     await Promise.all(
-      candidateIds.map(candidateId =>
+      verifiedCandidateIds.map(candidateId =>
         prisma.candidateHiringActivity.create({
           data: {
             organizationId: orgId,

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { proxyBackendJson } from '@/lib/proxyBackend';
 
 export const dynamic = 'force-dynamic';
 
@@ -6,26 +7,6 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const { id } = await params;
-    const authHeader = req.headers.get('authorization') || '';
-    const searchParams = req.nextUrl.searchParams.toString();
-    const backendUrl = process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:5000/api';
-
-    const url = `${backendUrl}/jobs/${id}/candidate-activities${searchParams ? `?${searchParams}` : ''}`;
-    const res = await fetch(url, {
-      headers: {
-        ...(authHeader ? { Authorization: authHeader } : {}),
-      },
-      cache: 'no-store',
-    });
-
-    const data = await res.json();
-    return NextResponse.json(data, { status: res.status });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error.message || 'Failed to fetch candidate activities' },
-      { status: 500 }
-    );
-  }
+  const { id } = await params;
+  return proxyBackendJson(req, `/jobs/${encodeURIComponent(id)}/candidate-activities`);
 }

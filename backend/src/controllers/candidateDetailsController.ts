@@ -1,38 +1,18 @@
 import { Response } from 'express';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
+import { isUuid, isSameOrg as orgsMatch, resolveAuditOrgId } from '../utils/orgUtils';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
 const TARGET_TYPE = 'CANDIDATE_SUBMISSION_DETAILS';
-
-const isUuid = (val?: string | null): boolean => Boolean(val && UUID_REGEX.test(val.trim()));
-
-const orgsMatch = (orgA?: string | null, orgB?: string | null): boolean => {
-  const a = String(orgA || 'org-tasknera').trim();
-  const b = String(orgB || 'org-tasknera').trim();
-  if (a === b) return true;
-  return INTERNAL_ORG_IDS.includes(a) && INTERNAL_ORG_IDS.includes(b);
-};
 
 const isAdminRole = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
   const role = String(user.role || '').toUpperCase().trim();
-  const email = String(user.email || '').toLowerCase().trim();
-  return (
-    ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN', 'TEAM_LEADER'].includes(role) ||
-    email === 'operations@tasknera.com' ||
-    email === 'admin@gmail.com'
-  );
+  return ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN', 'TEAM_LEADER'].includes(role);
 };
 
 const resolveValidAuditOrgId = async (orgId?: string | null): Promise<string | null> => {
-  if (orgId && isUuid(orgId)) {
-    const found = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true } }).catch(() => null);
-    if (found) return found.id;
-  }
-  const fallback = await prisma.organization.findFirst({ select: { id: true } }).catch(() => null);
-  return fallback?.id || null;
+  return resolveAuditOrgId(prisma, orgId);
 };
 
 export interface CandidateSubmissionDetailsPayload {
@@ -127,18 +107,36 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
     }
 
     const userOrgId = req.user.organizationId || 'org-tasknera';
+    const isSuperAdminCaller = String(req.user.role || '').toUpperCase() === 'SUPER_ADMIN';
+    let targetCandidate: { id: string; organizationId: string | null } | null = null;
+    if (isUuid(candidateId)) {
+      targetCandidate = await prisma.candidate.findUnique({
+        where: { id: candidateId },
+        select: { id: true, organizationId: true },
+      }).catch(() => null);
+      if (targetCandidate && !isSuperAdminCaller && !orgsMatch(targetCandidate.organizationId, userOrgId)) {
+        res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
+        return;
+      }
+    }
+
     const validOrgId = await resolveValidAuditOrgId(userOrgId);
     const submitterUser = isUuid(req.user.userId)
       ? await prisma.user.findUnique({ where: { id: req.user.userId }, select: { id: true, name: true, email: true } }).catch(() => null)
       : null;
 
     const targetId = buildTargetKey(candidateId, jobId);
-    const existingLog = await prisma.auditLog.findFirst({
+    const candidateLogs = await prisma.auditLog.findMany({
       where: {
         targetType: TARGET_TYPE,
         OR: [{ targetId }, { targetId: candidateId }],
       },
       orderBy: { createdAt: 'desc' },
+    });
+    const existingLog = candidateLogs.find((l) => {
+      const det: any = l.details;
+      const logOrg = det?.organizationId;
+      return isSuperAdminCaller || !logOrg || orgsMatch(logOrg, userOrgId);
     });
 
     const existingDetails: any = existingLog?.details && typeof existingLog.details === 'object' ? existingLog.details : {};
@@ -199,7 +197,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
     }
 
     // Keep core Candidate & Evaluation rows synchronized when candidateId is a database UUID
-    if (isUuid(candidateId)) {
+    if (isUuid(candidateId) && targetCandidate) {
       await prisma.candidate.update({
         where: { id: candidateId },
         data: {
@@ -209,7 +207,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
           ...(record.currentLocation ? { location: record.currentLocation } : {}),
           ...(record.experience ? { total_experience: record.experience } : {}),
         },
-      }).catch(() => null);
+      });
 
       const evalWhere: any = { candidateId };
       if (jobId) {
@@ -218,13 +216,13 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       await prisma.evaluation.updateMany({
         where: evalWhere,
         data: { decision: 'SUBMIT', updatedAt: new Date() },
-      }).catch(() => null);
+      });
 
       if (jobId && isUuid(jobId)) {
         await prisma.candidateApplication.updateMany({
           where: { candidate_id: candidateId, job_id: jobId },
           data: { stage: 'SHORTLISTED', status: 'active' },
-        }).catch(() => null);
+        });
       }
     }
 
@@ -340,6 +338,9 @@ export const getCandidateSubmissionDetailById = async (req: AuthRequest, res: Re
       const parsed = sanitizeRecord(log.details, callerOrg);
       if (!parsed) continue;
       if (!isSuperAdmin && !orgsMatch(parsed.organizationId, callerOrg)) continue;
+      if (!isAdminRole(req.user) && parsed.submittedByUserId && parsed.submittedByUserId !== req.user.userId) {
+        continue;
+      }
       res.status(200).json({ success: true, detail: parsed });
       return;
     }
@@ -380,9 +381,15 @@ export const deleteCandidateSubmissionDetail = async (req: AuthRequest, res: Res
     const callerOrg = req.user.organizationId || 'org-tasknera';
     const parsed = sanitizeRecord(existing.details, callerOrg);
     const isSuperAdmin = String(req.user.role || '').toUpperCase() === 'SUPER_ADMIN';
-    if (parsed && !isSuperAdmin && !orgsMatch(parsed.organizationId, callerOrg)) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
+    if (parsed && !isSuperAdmin) {
+      if (!orgsMatch(parsed.organizationId, callerOrg)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!isAdminRole(req.user) && parsed.submittedByUserId !== req.user.userId) {
+        res.status(403).json({ error: 'Forbidden: Only administrators or the submitter can delete this record.' });
+        return;
+      }
     }
 
     await prisma.auditLog.deleteMany({

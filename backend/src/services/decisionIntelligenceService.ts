@@ -7,6 +7,7 @@
  */
 
 import prisma from "../config/prisma";
+import { isSameOrg } from "../utils/orgUtils";
 import { getStandardRequirementsForPosition } from "../controllers/evaluationController";
 import {
   calculateNonOverlappingExperienceMonths,
@@ -414,15 +415,10 @@ export async function buildDecisionIntelligencePayload(
 
   if (!candidate) return null;
 
-  // Organization isolation check - permit super admin, sample/demo candidate IDs, or matching org
+  // Strict organization isolation check
   if (!isSuperAdmin && userOrgId) {
     const candidateOrg = candidate.organizationId || "org-tasknera";
-    const isSharedSample =
-      candidateOrg === "022233f7-e2ce-44b7-910a-f336bb8aa67c" ||
-      candidateOrg === "org-tasknera" ||
-      candidate.id === "4ea8ad73-5f72-4878-b6cb-8b4ccdf6f045" ||
-      (candidate.name && candidate.name.toLowerCase().includes("fictional"));
-    if (!isSharedSample && candidateOrg !== userOrgId) {
+    if (!isSameOrg(candidateOrg, userOrgId)) {
       return null;
     }
   }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
+import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,9 +37,29 @@ export interface UploadedFileResult {
 }
 
 
-// POST - Multi-file Upload for CVs or JDs
+// POST - Multi-file Upload for CVs or JDs (Authenticated)
 export async function POST(request: NextRequest) {
   try {
+    const authHeader = request.headers.get('authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return NextResponse.json(
+        { success: false, error: 'Authentication required' },
+        { status: 401 }
+      );
+    }
+
+    // Verify JWT against authoritative backend before accepting uploads
+    const authRes = await fetch(`${getBackendBaseUrl()}/auth/me`, {
+      headers: { Authorization: authHeader },
+      cache: 'no-store',
+    }).catch(() => null);
+    if (!authRes || !authRes.ok) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid or expired authentication session' },
+        { status: 401 }
+      );
+    }
+
     const formData = await request.formData();
     const type = (formData.get('type') as string) || 'cv'; // 'cv' or 'jd'
     const jobId = (formData.get('jobId') as string) || request.nextUrl.searchParams.get('jobId') || undefined;
@@ -71,9 +92,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Create target upload directory if it doesn't exist
+    // Create private non-public upload directory (serverless-safe /tmp on Vercel)
     const uploadSubDir = type === 'cv' ? 'cv' : type === 'jd' ? 'jd' : 'files';
-    const uploadDir = path.join(process.cwd(), 'public', 'uploads', uploadSubDir);
+    const baseUploadRoot = process.env.VERCEL
+      ? path.join('/tmp', 'uploads')
+      : path.resolve(process.cwd(), 'uploads');
+    const uploadDir = path.join(baseUploadRoot, uploadSubDir);
     if (!existsSync(uploadDir)) {
       await mkdir(uploadDir, { recursive: true });
     }
@@ -85,9 +109,9 @@ export async function POST(request: NextRequest) {
     for (const file of fileEntries) {
       const ext = '.' + file.name.split('.').pop()?.toLowerCase();
       const isValidExt = ALLOWED_EXTENSIONS.includes(ext);
-      const isValidType = !file.type || ALLOWED_TYPES.includes(file.type) || file.type.startsWith('text/');
+      const isValidType = !file.type || ALLOWED_TYPES.includes(file.type) || (file.type === 'text/plain');
 
-      if (!isValidExt && !isValidType) {
+      if (!isValidExt || !isValidType) {
         results.push({
           id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
           filename: file.name,

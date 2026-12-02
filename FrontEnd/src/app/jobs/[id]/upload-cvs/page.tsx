@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import CandidateSubmitDetailsModal from '@/components/evaluation/CandidateSubmitDetailsModal';
 
 // ── Types & Interfaces ────────────────────────────────────────────────────────
@@ -131,7 +132,7 @@ export default function BatchCVUploadPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  const backendUrl = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? '/api' : 'http://localhost:5000/api');
+  const backendUrl = getResolvedBackendUrl();
 
   // ── Fetch Job Details ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -392,7 +393,7 @@ export default function BatchCVUploadPage() {
 
         if (isStillProcessing) {
           pollTimerRef.current = setTimeout(() => pollBatchStatus(batchId), 2500);
-        } else if (data.metrics && (data.metrics.parsedCount > 0 || data.metrics.completedCount > 0)) {
+        } else if (data.metrics && (data.metrics.parsedCount > 0 || data.metrics.scoredCount > 0 || data.metrics.completedCount > 0)) {
           setValidationAlert({
             message: 'CV evaluation completed! Use Submit or Reject on each evaluated candidate below, or click View Candidates.',
             type: 'info',

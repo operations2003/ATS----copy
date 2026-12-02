@@ -7,7 +7,7 @@ import {
 } from '../controllers/bulkUploadController';
 
 import { Router } from 'express';
-import multer from 'multer';
+import { createDocumentUpload } from '../middleware/securityMiddleware';
 import {
   getAllCandidates,
   getCandidateById,
@@ -32,10 +32,7 @@ import {
 
 import { protect, optionalProtect } from '../middleware/authMiddleware';
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 } // 25MB limit per file
-});
+const upload = createDocumentUpload({ maxFileSizeMb: 25, maxFiles: 50 });
 
 const router = Router();
 

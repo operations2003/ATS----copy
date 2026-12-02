@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,18 +9,22 @@ export async function GET(
 ) {
   try {
     const { token, candidateId } = await params;
-    const backendUrl = process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:5000/api';
+    const backendUrl = getBackendBaseUrl();
     const search = req.nextUrl.search || '';
 
-    const res = await fetch(`${backendUrl}/public/client-shares/${token}/candidates/${candidateId}/cv${search}`);
+    const res = await fetch(
+      `${backendUrl}/public/client-shares/${encodeURIComponent(token)}/candidates/${encodeURIComponent(candidateId)}/cv${search}`,
+      { cache: 'no-store' }
+    );
 
     if (!res.ok) {
       const errText = await res.text();
       return new NextResponse(errText, { status: res.status });
     }
 
-    const contentType = res.headers.get('content-type') || 'application/pdf';
-    const contentDisposition = res.headers.get('content-disposition') || 'attachment; filename="Candidate_CV.pdf"';
+    const contentType = res.headers.get('content-type') || 'application/octet-stream';
+    const contentDisposition =
+      res.headers.get('content-disposition') || 'attachment; filename="Candidate_CV.pdf"';
 
     const arrayBuffer = await res.arrayBuffer();
 
@@ -28,12 +33,13 @@ export async function GET(
       headers: {
         'Content-Type': contentType,
         'Content-Disposition': contentDisposition,
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   } catch (error: any) {
     return NextResponse.json(
-      { success: false, error: error.message || 'Failed to download candidate CV' },
-      { status: 500 }
+      { success: false, error: error?.message || 'Failed to download candidate CV' },
+      { status: 503 }
     );
   }
 }

@@ -5,7 +5,8 @@ export const dynamic = 'force-dynamic';
 
 async function handle(req: NextRequest, params: Promise<{ path: string[] }>) {
   const { path } = await params;
-  const pathStr = Array.isArray(path) ? path.join('/') : (path || '');
+  const segments = (Array.isArray(path) ? path : [path]).filter(Boolean);
+  const pathStr = segments.map((s) => encodeURIComponent(s)).join('/');
   return proxyBackendJson(req, `/users/${pathStr}`);
 }
 

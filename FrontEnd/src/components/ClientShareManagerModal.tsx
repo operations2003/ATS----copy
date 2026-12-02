@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 interface ClientShareManagerModalProps {
   jobId: string;
@@ -30,7 +31,7 @@ export default function ClientShareManagerModal({
     try {
       setIsLoading(true);
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
 
       const [sharesRes, actRes] = await Promise.all([
         fetch(`${backendUrl}/jobs/${jobId}/client-shares`, {
@@ -82,7 +83,7 @@ export default function ClientShareManagerModal({
   const handleToggleRevoke = async (share: any) => {
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const newStatus = share.status === 'active' ? 'revoked' : 'active';
 
       const res = await fetch(`${backendUrl}/jobs/${jobId}/client-shares/${share.id}/status`, {
@@ -110,7 +111,7 @@ export default function ClientShareManagerModal({
     if (!confirm('Regenerating this link will invalidate the existing URL. Proceed?')) return;
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
 
       const res = await fetch(`${backendUrl}/jobs/${jobId}/client-shares/${share.id}/regenerate`, {
         method: 'POST',
@@ -136,7 +137,7 @@ export default function ClientShareManagerModal({
     if (!confirm('Remove this candidate from the client sharing link? The client will immediately lose access.')) return;
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
 
       const res = await fetch(`${backendUrl}/jobs/${jobId}/client-shares/${shareId}/candidates/${candidateId}`, {
         method: 'DELETE',

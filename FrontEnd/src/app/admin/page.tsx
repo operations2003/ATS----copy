@@ -163,20 +163,14 @@ export default function AdminPage() {
     setTargetFeedback(`${metricLabel} target set for ${member.name}.`);
     const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
     if (activeToken) {
-      fetchApi('/users/targets', { method: 'POST', body: JSON.stringify(target) }, activeToken).catch(err =>
-        console.warn('[Admin] Failed to persist target to DB:', err)
-      );
+      fetchApi('/users/targets', { method: 'POST', body: JSON.stringify(target) }, activeToken).catch(err => {
+        console.warn('[Admin] Failed to persist target to DB:', err);
+        setTargetFeedback('Target updated locally, but failed to save to database.');
+      });
     }
   };
 
-  const isPurgedMember = (email?: string, name?: string): boolean => {
-    const e = String(email || '').toLowerCase().trim();
-    const n = String(name || '').toLowerCase().trim();
-    if (e === 'operations@tasknera.com' || e === 'admin@gmail.com' || e === 'admin@tasknera.com') return true;
-    if (e.includes('harsh') || n.includes('harsh')) return true;
-    if (e.includes('aditya') || n.includes('aditya')) return true;
-    return false;
-  };
+  const isPurgedMember = (_email?: string, _name?: string): boolean => false;
 
   const syncData = () => {
     setRecruiters(atsStore.getRecruiters().filter(r => !isPurgedMember(r.email, r.name) && r.role !== 'ADMIN' && (r as any).role !== 'CLIENT_ADMIN' && (r as any).role !== 'SUPER_ADMIN'));
@@ -281,18 +275,7 @@ export default function AdminPage() {
         : ''
     );
 
-    let existingPassword = '';
-    if (typeof window !== 'undefined' && member.email) {
-      const cleanEmail = member.email.toLowerCase().trim();
-      existingPassword = localStorage.getItem('tasknera_user_pwd_' + cleanEmail) || '';
-      if (!existingPassword) {
-        try {
-          const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-          existingPassword = reg[cleanEmail] || '';
-        } catch {}
-      }
-    }
-    setEditMemberPassword(existingPassword);
+    setEditMemberPassword('');
     setShowEditMemberPassword(false);
     setEditMemberError('');
     setEditMemberSuccess('');
@@ -350,28 +333,10 @@ export default function AdminPage() {
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
-          if (res.status === 400 && data.error) {
-            throw new Error(data.error);
-          }
+          throw new Error(data.error || `Failed to update member (HTTP ${res.status})`);
         }
       } catch (backendErr: any) {
-        if (backendErr?.message && !backendErr.message.includes('fetch')) {
-          throw backendErr;
-        }
-        console.warn('Backend update server non-critical error or offline:', backendErr);
-      }
-
-      // Update password in local credential registry
-      if (editMemberPassword.trim() && typeof window !== 'undefined') {
-        localStorage.setItem('tasknera_user_pwd_' + cleanNewEmail, editMemberPassword.trim());
-        try {
-          const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-          if (cleanOldEmail !== cleanNewEmail) {
-            delete reg[cleanOldEmail];
-          }
-          reg[cleanNewEmail] = editMemberPassword.trim();
-          localStorage.setItem('tasknera_credential_registry', JSON.stringify(reg));
-        } catch {}
+        throw backendErr;
       }
 
       const skillsArray = editMemberSkills
@@ -565,23 +530,19 @@ export default function AdminPage() {
     return Math.round((sum / validScores.length) * 10) / 10;
   }, [allCandidateEvaluations, overviewStats]);
 
-  // Aggregate stats across team members and organization so client admin always sees real data
+  // Aggregate stats from database overview when available
   const teamTotalResumes = recruiters.reduce((sum, r) => sum + (r.resumesSeen || 0), 0);
   const teamTotalShortlisted = recruiters.reduce((sum, r) => sum + (r.tlApprovedCount || 0), 0);
 
-  const effectiveTotalResumes = Math.max(
-    overviewStats?.totalResumesSeen || 0,
-    teamTotalResumes,
-    stats.totalResumesSeen,
-    allCandidateEvaluations.length
-  );
+  const effectiveTotalResumes =
+    overviewStats?.totalResumesSeen !== undefined
+      ? overviewStats.totalResumesSeen
+      : Math.max(teamTotalResumes, allCandidateEvaluations.length);
 
-  const effectiveTotalSubmitted = Math.max(
-    overviewStats?.totalShortlisted || 0,
-    teamTotalShortlisted,
-    stats.totalShortlisted,
-    passedCandidatesCount
-  );
+  const effectiveTotalSubmitted =
+    overviewStats?.totalShortlisted !== undefined
+      ? overviewStats.totalShortlisted
+      : Math.max(teamTotalShortlisted, passedCandidatesCount);
 
   const effectiveConversionRate = effectiveTotalResumes > 0
     ? Math.round((effectiveTotalSubmitted / effectiveTotalResumes) * 100)
@@ -662,17 +623,6 @@ export default function AdminPage() {
         throw new Error(data.error || 'Failed to create member account.');
       }
 
-      // Persist provisioned credentials so member can view them in My Profile
-      const cleanMemberEmail = newMemberEmail.trim().toLowerCase();
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('tasknera_user_pwd_' + cleanMemberEmail, newMemberPassword);
-        try {
-          const reg = JSON.parse(localStorage.getItem('tasknera_credential_registry') || '{}');
-          reg[cleanMemberEmail] = newMemberPassword;
-          localStorage.setItem('tasknera_credential_registry', JSON.stringify(reg));
-        } catch {}
-      }
-
       // Refresh member list from database
       await fetchLiveTAMembers();
       await fetchQuota();
@@ -731,11 +681,6 @@ export default function AdminPage() {
         setNewMemberCustomRole('');
         setAddMemberSuccess('');
       }, 1200);
-      setNewMemberSkills('');
-      setTimeout(() => {
-        setShowAddMemberModal(false);
-        setAddMemberSuccess('');
-      }, 1200);
     } catch (err: any) {
       setAddMemberError(err?.message || 'Failed to create member account');
     } finally {
@@ -745,30 +690,21 @@ export default function AdminPage() {
 
   // Check authorization from both user context and cached localStorage for zero-flicker reload
   const cachedRole = typeof window !== 'undefined' ? (localStorage.getItem('tasknera_role') as UserRole) : null;
-  const cachedEmail = typeof window !== 'undefined' ? localStorage.getItem('tasknera_email') : null;
   const currentRole = user?.role || cachedRole;
-  const currentEmail = (user?.email || cachedEmail || '').toLowerCase().trim();
 
   const isAuthorizedAdmin =
     currentRole === 'SUPER_ADMIN' ||
     currentRole === 'CLIENT_ADMIN' ||
-    currentRole === 'ADMIN' ||
-    currentEmail === 'operations@tasknera.com' ||
-    currentEmail === 'admin@gmail.com' ||
-    currentEmail === 'admin@tasknera.com' ||
-    currentEmail === 'demo@gmail.com';
+    currentRole === 'ADMIN';
 
-  const isSuperAdmin =
-    currentRole === 'SUPER_ADMIN' ||
-    currentEmail === 'operations@tasknera.com' ||
-    currentEmail === 'admin@gmail.com';
+  const isSuperAdmin = currentRole === 'SUPER_ADMIN';
 
   // Smooth redirection for recruiters or unauthenticated visitors without showing any unauthorized login card
   useEffect(() => {
     if (mounted && !authLoading) {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       if (!token) {
-        router.replace('/login');
+        router.replace('/signin');
       } else if (!isAuthorizedAdmin) {
         router.replace('/dashboard');
       }

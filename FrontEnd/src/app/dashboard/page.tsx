@@ -111,7 +111,7 @@ function formatCleanPositionTitle(raw?: string | null): string {
 
 export default function DashboardPage() {
   const { user, token } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [recentEvaluations, setRecentEvaluations] = useState<CandidateEvaluationItem[]>([]);

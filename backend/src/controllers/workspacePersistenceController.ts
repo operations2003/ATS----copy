@@ -1,20 +1,11 @@
 import { Response } from 'express';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isUuid = (val?: string | null): boolean => Boolean(val && UUID_REGEX.test(val.trim()));
+import { isUuid, isSameOrg as isSameLogicalOrg, buildOrgFilter, resolveAuditOrgId } from '../utils/orgUtils';
 
 const isSuperAdminUser = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
-  const role = String(user.role || '').toUpperCase().trim();
-  const email = String(user.email || '').toLowerCase().trim();
-  return (
-    role === 'SUPER_ADMIN' ||
-    email === 'operations@tasknera.com' ||
-    email === 'admin@gmail.com' ||
-    email === 'demo@gmail.com'
-  );
+  return String(user.role || '').toUpperCase().trim() === 'SUPER_ADMIN';
 };
 
 const isAdminUser = (user?: AuthRequest['user']): boolean => {
@@ -27,27 +18,8 @@ const getCallerOrgId = (user?: AuthRequest['user']): string => {
   return String(user?.organizationId || 'org-tasknera').trim() || 'org-tasknera';
 };
 
-const isSameLogicalOrg = (recordOrg?: string | null, callerOrg?: string | null): boolean => {
-  const a = String(recordOrg || 'org-tasknera').trim();
-  const b = String(callerOrg || 'org-tasknera').trim();
-  if (a === b) return true;
-  const internalSet = new Set(['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c']);
-  return internalSet.has(a) && internalSet.has(b);
-};
-
-/**
- * Resolves an organizationId that satisfies audit_logs_organization_id_fkey
- * while preserving the exact logical tenant orgId inside `details.logicalOrgId`.
- */
 const resolveAuditFkOrgId = async (logicalOrgId?: string | null): Promise<string | null> => {
-  if (logicalOrgId && logicalOrgId.trim()) {
-    const found = await prisma.organization
-      .findUnique({ where: { id: logicalOrgId.trim() }, select: { id: true } })
-      .catch(() => null);
-    if (found) return found.id;
-  }
-  const fallback = await prisma.organization.findFirst({ select: { id: true } }).catch(() => null);
-  return fallback?.id || null;
+  return resolveAuditOrgId(prisma, logicalOrgId);
 };
 
 /**
@@ -166,8 +138,8 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
     const jobWhere: any = {};
     const candWhere: any = {};
     if (!isSuper) {
-      jobWhere.organizationId = callerOrg;
-      candWhere.organizationId = callerOrg;
+      jobWhere.organizationId = buildOrgFilter(callerOrg);
+      candWhere.organizationId = buildOrgFilter(callerOrg);
       if (!isAdmin) {
         jobWhere.OR = [
           { created_by: callerUserId },
@@ -436,10 +408,46 @@ export const saveInterviewController = async (req: AuthRequest, res: Response): 
     }
 
     const body = req.body || {};
+    const callerOrg = getCallerOrgId(req.user);
+    const isSuper = isSuperAdminUser(req.user);
+
+    if (isUuid(body.candidateId)) {
+      const candCheck = await prisma.candidate.findUnique({
+        where: { id: body.candidateId },
+        select: { organizationId: true },
+      }).catch(() => null);
+      if (candCheck && !isSuper && !isSameLogicalOrg(candCheck.organizationId, callerOrg)) {
+        res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
+        return;
+      }
+    }
+    if (isUuid(body.requisitionId)) {
+      const jobCheck = await prisma.job.findUnique({
+        where: { id: body.requisitionId },
+        select: { organizationId: true },
+      }).catch(() => null);
+      if (jobCheck && !isSuper && !isSameLogicalOrg(jobCheck.organizationId, callerOrg)) {
+        res.status(403).json({ error: 'Forbidden: Requisition belongs to another organization.' });
+        return;
+      }
+    }
+
     const interviewId = String(body.id || `interview-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     const entry = {
-      ...body,
       id: interviewId,
+      candidateId: body.candidateId ? String(body.candidateId) : undefined,
+      candidateName: body.candidateName ? String(body.candidateName) : undefined,
+      requisitionId: body.requisitionId ? String(body.requisitionId) : undefined,
+      requisitionTitle: body.requisitionTitle ? String(body.requisitionTitle) : undefined,
+      clientName: body.clientName ? String(body.clientName) : undefined,
+      round: body.round ? String(body.round) : undefined,
+      interviewer: body.interviewer ? String(body.interviewer) : undefined,
+      interviewerEmail: body.interviewerEmail ? String(body.interviewerEmail) : undefined,
+      startAt: body.startAt || undefined,
+      endAt: body.endAt || undefined,
+      meetingLink: body.meetingLink ? String(body.meetingLink) : undefined,
+      location: body.location ? String(body.location) : undefined,
+      notes: body.notes ? String(body.notes) : undefined,
       status: body.status || 'scheduled',
       createdBy: req.user.userId,
     };
@@ -626,8 +634,8 @@ export const getReportsSummaryController = async (req: AuthRequest, res: Respons
     const jobWhere: any = {};
     const candWhere: any = {};
     if (!isSuper) {
-      jobWhere.organizationId = callerOrg;
-      candWhere.organizationId = callerOrg;
+      jobWhere.organizationId = buildOrgFilter(callerOrg);
+      candWhere.organizationId = buildOrgFilter(callerOrg);
       if (!isAdmin) {
         jobWhere.OR = [
           { created_by: callerUserId },
@@ -720,7 +728,7 @@ export const getOrgSettingsController = async (req: AuthRequest, res: Response):
     }
     const callerOrg = getCallerOrgId(req.user);
     const logs = await listScopedJsonStates('ORG_SETTINGS', req.user);
-    const matched = logs.find((l) => l.targetId === callerOrg) || logs[0];
+    const matched = logs.find((l) => isSameLogicalOrg(l.targetId, callerOrg));
     res.status(200).json({
       success: true,
       settings: matched ? matched.details : null,
@@ -738,12 +746,17 @@ export const saveOrgSettingsController = async (req: AuthRequest, res: Response)
       return;
     }
     const callerOrg = getCallerOrgId(req.user);
+    const body = req.body || {};
+    const sanitizedSettings = {
+      ...(body.scoring !== undefined ? { scoring: body.scoring } : {}),
+      ...(body.alerts !== undefined ? { alerts: body.alerts } : {}),
+    };
     const saved = await upsertScopedJsonState({
       targetType: 'ORG_SETTINGS',
       targetId: callerOrg,
       action: 'ORG_SETTINGS_SAVED',
       user: req.user,
-      payload: req.body || {},
+      payload: sanitizedSettings,
     });
     res.status(200).json({ success: true, settings: saved.details });
   } catch (err: any) {

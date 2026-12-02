@@ -684,10 +684,12 @@ export const updateUserRole = async (req: AuthRequest, res: Response): Promise<v
   try {
     const id = String(req.params.id);
     const { role } = req.body;
+    const requestedRole = String(role || '').toUpperCase().trim();
+    const ALLOWED_ROLES = ['ADMIN', 'CLIENT_ADMIN', 'RECRUITER', 'TEAM_LEADER', 'MEMBER'];
 
-    if (!role || !['ADMIN', 'MEMBER'].includes(role.toUpperCase())) {
+    if (!requestedRole || !ALLOWED_ROLES.includes(requestedRole)) {
       res.status(400).json({
-        error: 'Invalid role provided. Role must be one of: "ADMIN", "MEMBER"'
+        error: `Invalid role provided. Role must be one of: ${ALLOWED_ROLES.join(', ')}`
       });
       return;
     }
@@ -698,18 +700,41 @@ export const updateUserRole = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
 
-    // Prevent removing the last admin
-    if (targetUser.role === 'ADMIN' && role.toUpperCase() !== 'ADMIN') {
-      const adminCount = await prisma.user.count({ where: { role: 'ADMIN' } });
+    const callerIsSuperAdmin = req.user?.role === 'SUPER_ADMIN';
+    const targetOrg = targetUser.organizationId || 'org-tasknera';
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+    const internalIds = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const sameOrg =
+      targetOrg === callerOrg ||
+      (internalIds.includes(targetOrg) && internalIds.includes(callerOrg));
+
+    if (!callerIsSuperAdmin && !sameOrg) {
+      res.status(403).json({ error: 'Forbidden: You cannot modify users belonging to another organization.' });
+      return;
+    }
+
+    if ((targetUser.role as string) === 'SUPER_ADMIN' && !callerIsSuperAdmin) {
+      res.status(403).json({ error: 'Forbidden: Only Super Admin can alter a Super Admin account.' });
+      return;
+    }
+
+    // Prevent removing the last admin in this organization
+    if ((targetUser.role === 'ADMIN' || targetUser.role === 'CLIENT_ADMIN') && requestedRole !== 'ADMIN' && requestedRole !== 'CLIENT_ADMIN') {
+      const adminCount = await prisma.user.count({
+        where: {
+          role: { in: ['ADMIN', 'CLIENT_ADMIN'] },
+          organizationId: internalIds.includes(targetOrg) ? { in: internalIds } : targetOrg,
+        }
+      });
       if (adminCount <= 1) {
-        res.status(400).json({ error: 'Cannot demote the sole Administrator in the system' });
+        res.status(400).json({ error: 'Cannot demote the sole Administrator in this organization' });
         return;
       }
     }
 
     const updatedUser = await prisma.user.update({
       where: { id },
-      data: { role: role.toUpperCase() as any } as any,
+      data: { role: requestedRole as any } as any,
       select: {
         id: true,
         name: true,
@@ -727,7 +752,7 @@ export const updateUserRole = async (req: AuthRequest, res: Response): Promise<v
     });
   } catch (error: any) {
     console.error('[User Controller] Error updating user role:', error);
-    res.status(500).json({ error: error.message || 'Failed to update user role' });
+    res.status(500).json({ error: 'Failed to update user role' });
   }
 };
 
@@ -742,6 +767,19 @@ export const assignUserTeam = async (req: AuthRequest, res: Response): Promise<v
     const targetUser = await prisma.user.findUnique({ where: { id } });
     if (!targetUser) {
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const callerIsSuperAdmin = req.user?.role === 'SUPER_ADMIN';
+    const targetOrg = targetUser.organizationId || 'org-tasknera';
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+    const internalIds = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const sameOrg =
+      targetOrg === callerOrg ||
+      (internalIds.includes(targetOrg) && internalIds.includes(callerOrg));
+
+    if (!callerIsSuperAdmin && !sameOrg) {
+      res.status(403).json({ error: 'Forbidden: You cannot modify users belonging to another organization.' });
       return;
     }
 
@@ -765,7 +803,7 @@ export const assignUserTeam = async (req: AuthRequest, res: Response): Promise<v
     });
   } catch (error: any) {
     console.error('[User Controller] Error updating user team:', error);
-    res.status(500).json({ error: error.message || 'Failed to update user team' });
+    res.status(500).json({ error: 'Failed to update user team' });
   }
 };
 
@@ -781,7 +819,7 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
     }
 
     const callerRole = req.user.role || 'MEMBER';
-    const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user.email?.toLowerCase().trim() === 'admin@gmail.com';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
 
     if (!isSuperAdmin && !isClientAdmin) {
@@ -808,24 +846,27 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
     });
 
     if (!targetUser) {
-      res.status(200).json({
-        success: true,
-        message: 'Member account updated locally (no database match found)'
+      res.status(404).json({
+        success: false,
+        error: 'Member account not found in database.'
       });
       return;
     }
 
+    const internalIds = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const targetOrg = targetUser.organizationId || 'org-tasknera';
+    const callerOrg = req.user.organizationId || 'org-tasknera';
+    const sameOrg = targetOrg === callerOrg || (internalIds.includes(targetOrg) && internalIds.includes(callerOrg));
+
     // Multi-tenant security check: Client Admins can only edit members within their organization
-    if (!isSuperAdmin && targetUser.organizationId !== req.user.organizationId) {
+    if (!isSuperAdmin && !sameOrg) {
       res.status(403).json({ error: 'Forbidden: You cannot modify user accounts belonging to another organization.' });
       return;
     }
 
-    if (targetUser.email?.toLowerCase().trim() === 'operations@tasknera.com' || targetUser.email?.toLowerCase().trim() === 'admin@gmail.com' || (targetUser.role as string) === 'SUPER_ADMIN') {
-      if (role && role !== 'SUPER_ADMIN') {
-        res.status(403).json({ error: 'Cannot demote or alter primary administrator role' });
-        return;
-      }
+    if ((targetUser.role as string) === 'SUPER_ADMIN' && !isSuperAdmin) {
+      res.status(403).json({ error: 'Cannot alter a Super Administrator account.' });
+      return;
     }
 
     const updateData: any = {};
@@ -959,20 +1000,30 @@ export const deleteUser = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     if (!targetUser) {
-      res.status(200).json({
-        success: true,
-        message: 'Member account not found in database or already removed'
+      res.status(404).json({
+        success: false,
+        error: 'Member account not found in database.'
       });
       return;
     }
 
+    if (targetUser.id === req.user.userId) {
+      res.status(400).json({ error: 'You cannot delete your own administrator account' });
+      return;
+    }
+
+    const internalIdsDel = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+    const delTargetOrg = targetUser.organizationId || 'org-tasknera';
+    const delCallerOrg = req.user.organizationId || 'org-tasknera';
+    const delSameOrg = delTargetOrg === delCallerOrg || (internalIdsDel.includes(delTargetOrg) && internalIdsDel.includes(delCallerOrg));
+
     // Multi-tenant check: non-super-admins cannot delete users from other organizations
-    if (!isSuperAdmin && targetUser.organizationId !== req.user.organizationId) {
+    if (!isSuperAdmin && !delSameOrg) {
       res.status(403).json({ error: 'Forbidden: You cannot delete user accounts belonging to another organization.' });
       return;
     }
 
-    if (targetUser.email?.toLowerCase().trim() === 'operations@tasknera.com' || targetUser.email?.toLowerCase().trim() === 'admin@gmail.com' || (targetUser.role as string) === 'SUPER_ADMIN') {
+    if ((targetUser.role as string) === 'SUPER_ADMIN') {
       res.status(403).json({ error: 'Super Administrator accounts cannot be deleted' });
       return;
     }

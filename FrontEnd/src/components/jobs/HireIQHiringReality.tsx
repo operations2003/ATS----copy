@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export interface ConstraintImpact {
   id: string;
@@ -73,25 +74,25 @@ export default function HireIQHiringReality({
   const [copiedNote, setCopiedNote] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+  const backendUrl = getResolvedBackendUrl();
 
-  const fetchRealityAnalysis = useCallback(async (adjustmentsSet: Set<string> = activeAdjustments) => {
+  const fetchRealityAnalysis = useCallback(async (adjustmentsSet: Set<string>) => {
     setIsLoading(true);
     setError(null);
     try {
       let res: Response;
       const adjustmentsList = Array.from(adjustmentsSet);
 
-      if (jobId) {
+      if (jobId && adjustmentsList.length === 0) {
         // Fetch saved job reality analysis
-        res = await fetch(`${backendUrl}/jobs/${jobId}/hiring-reality`, {
+        res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/hiring-reality`, {
           headers: {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {})
           }
         });
       } else {
-        // Simulate on-the-fly for parsed/draft JD
+        // Simulate on-the-fly for draft JD or constraint relaxation
         res = await fetch(`${backendUrl}/jobs/hiring-reality/simulate`, {
           method: 'POST',
           headers: {
@@ -125,21 +126,22 @@ export default function HireIQHiringReality({
     } finally {
       setIsLoading(false);
     }
-  }, [backendUrl, jobId, jobTitle, client, location, workMode, salary, jdText, requirements, token, activeAdjustments]);
+  }, [backendUrl, jobId, jobTitle, client, location, workMode, salary, jdText, requirements, token]);
 
   useEffect(() => {
-    fetchRealityAnalysis();
-  }, [fetchRealityAnalysis]);
+    fetchRealityAnalysis(activeAdjustments);
+  }, [fetchRealityAnalysis, activeAdjustments]);
 
   const toggleAdjustment = (constraintId: string) => {
-    const nextSet = new Set(activeAdjustments);
-    if (nextSet.has(constraintId)) {
-      nextSet.delete(constraintId);
-    } else {
-      nextSet.add(constraintId);
-    }
-    setActiveAdjustments(nextSet);
-    fetchRealityAnalysis(nextSet);
+    setActiveAdjustments((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(constraintId)) {
+        nextSet.delete(constraintId);
+      } else {
+        nextSet.add(constraintId);
+      }
+      return nextSet;
+    });
   };
 
   const handleCopyNote = () => {

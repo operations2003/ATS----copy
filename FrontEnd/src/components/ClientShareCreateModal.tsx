@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export interface SelectedCandidateSummary {
   id: string;
@@ -51,7 +52,7 @@ export default function ClientShareCreateModal({
       setErrorMsg('');
 
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
 
       const res = await fetch(`${backendUrl}/jobs/${job.id}/client-shares`, {
         method: 'POST',
