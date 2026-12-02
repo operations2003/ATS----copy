@@ -174,6 +174,7 @@ export default function ClientsPage() {
   const [clients, setClients] = useState<ClientAccount[]>([]);
   const [isLoadingClients, setIsLoadingClients] = useState(true);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [showApplicantCvs, setShowApplicantCvs] = useState(false);
   const [selectedJdId, setSelectedJdId] = useState<string | null>(null);
 
   // Candidates for active JD
@@ -281,7 +282,7 @@ export default function ClientsPage() {
           }
           keysToRemove.forEach((k) => localStorage.removeItem(k));
           localStorage.setItem(RESET_KEY, 'true');
-        } catch {}
+        } catch { }
       }
     }
   }, []);
@@ -439,7 +440,7 @@ export default function ClientsPage() {
               if (k && !seen.has(k)) submittedDetailsList.push(ld);
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (res.ok) {
@@ -629,15 +630,15 @@ export default function ClientsPage() {
                           .map((d: any) => String(d.candidateId || ''))
                       );
                     }
-                  } catch {}
+                  } catch { }
                 }
                 serverList = jobCands.map((c: any) => {
                   const localDec =
                     typeof window !== 'undefined'
                       ? (localStorage.getItem(`tasknera_decision_${lookupJobId}_${c.id}`) ||
-                         localStorage.getItem(`tasknera_decision_${jdId}_${c.id}`) ||
-                         localStorage.getItem(`tasknera_decision_${c.id}`) ||
-                         '')
+                        localStorage.getItem(`tasknera_decision_${jdId}_${c.id}`) ||
+                        localStorage.getItem(`tasknera_decision_${c.id}`) ||
+                        '')
                       : '';
                   const rawDec = String(localDec || c.decision || '').toUpperCase().trim();
                   let wfStatus: WorkflowStatus = 'PENDING_REVIEW';
@@ -677,7 +678,7 @@ export default function ClientsPage() {
                 serverStats = computeSubmissionStats(serverList);
               }
             }
-          } catch {}
+          } catch { }
         }
 
         if (isFallbackResponse || serverList.length === 0) {
@@ -745,8 +746,8 @@ export default function ClientsPage() {
       const matchesEmail = Boolean(currentEmail && c.uploadedBy?.email?.toLowerCase() === currentEmail);
       const matchesName = Boolean(
         !c.uploadedBy?.email &&
-          currentUserName &&
-          c.uploadedBy?.name?.toLowerCase().trim() === currentUserName.toLowerCase().trim()
+        currentUserName &&
+        c.uploadedBy?.name?.toLowerCase().trim() === currentUserName.toLowerCase().trim()
       );
       return matchesId || matchesEmail || matchesName;
     },
@@ -902,8 +903,8 @@ export default function ClientsPage() {
     const rawReqs = Array.isArray(data?.requirements)
       ? data.requirements
       : Array.isArray(parsed?.requirements)
-      ? parsed.requirements
-      : [];
+        ? parsed.requirements
+        : [];
     const requirements = rawReqs
       .map((r: any) => {
         const isMand = Boolean(r?.isMandatory ?? r?.mandatory ?? r?.is_mandatory ?? false);
@@ -1053,14 +1054,14 @@ export default function ClientsPage() {
             const next = prev.map((c) =>
               c.id === editingClient.id
                 ? {
-                    ...c,
-                    clientName: cleanName,
-                    targetRole: cleanRole || undefined,
-                    contactName: formContactName.trim() || undefined,
-                    clientEmail: formClientEmail.trim() || undefined,
-                    clientPhone: formClientPhone.trim() || undefined,
-                    welcomeNote: formWelcomeNote.trim() || undefined,
-                  }
+                  ...c,
+                  clientName: cleanName,
+                  targetRole: cleanRole || undefined,
+                  contactName: formContactName.trim() || undefined,
+                  clientEmail: formClientEmail.trim() || undefined,
+                  clientPhone: formClientPhone.trim() || undefined,
+                  welcomeNote: formWelcomeNote.trim() || undefined,
+                }
                 : c
             );
             writeLocalPortals(next);
@@ -1419,8 +1420,8 @@ export default function ClientsPage() {
         const returnedList = Array.isArray(result.candidates)
           ? result.candidates
           : result.candidate
-          ? [result.candidate]
-          : [];
+            ? [result.candidate]
+            : [];
 
         if (returnedList.length === 0) {
           errors.push(`${file.name}: Server returned no parsed candidate record.`);
@@ -1576,17 +1577,17 @@ export default function ClientsPage() {
         const updatedList = candidates.map((c) =>
           c.id === decisionCandidate.id
             ? {
-                ...c,
-                workflowStatus: decisionStatus,
-                interviewRound: payload.interviewRound ?? c.interviewRound,
-                interviewDate: payload.interviewDate ?? c.interviewDate,
-                interviewerName: payload.interviewerName ?? c.interviewerName,
-                feedback: payload.feedback ?? c.feedback,
-                rejectionReason: payload.rejectionReason ?? c.rejectionReason,
-                decisionUpdatedBy: actorName,
-                decisionUpdatedAt: new Date().toISOString(),
-                hiringHistory: [historyItem, ...(c.hiringHistory || [])],
-              }
+              ...c,
+              workflowStatus: decisionStatus,
+              interviewRound: payload.interviewRound ?? c.interviewRound,
+              interviewDate: payload.interviewDate ?? c.interviewDate,
+              interviewerName: payload.interviewerName ?? c.interviewerName,
+              feedback: payload.feedback ?? c.feedback,
+              rejectionReason: payload.rejectionReason ?? c.rejectionReason,
+              decisionUpdatedBy: actorName,
+              decisionUpdatedAt: new Date().toISOString(),
+              hiringHistory: [historyItem, ...(c.hiringHistory || [])],
+            }
             : c
         );
         writeLocalJdCandidates(activeJd.id, updatedList);
@@ -1619,11 +1620,10 @@ export default function ClientsPage() {
           <div>
             <div className="flex items-center gap-2 mb-2">
               <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                  isAdmin
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${isAdmin
                     ? 'bg-[#EFF4FF] border-[#D1E0FF] text-[#3563E9]'
                     : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                }`}
+                  }`}
               >
                 <span className={`w-2 h-2 rounded-full ${isAdmin ? 'bg-[#3563E9]' : 'bg-emerald-500'}`} />
                 {isAdmin ? 'Admin Control Center' : 'Recruiter Sourcing Hub'}
@@ -1734,12 +1734,14 @@ export default function ClientsPage() {
                   return (
                     <div
                       key={client.id}
-                      onClick={() => setSelectedClientId(client.id)}
-                      className={`rounded-2xl p-5 transition-all cursor-pointer border flex flex-col justify-between ${
-                        isSelected
+                      onClick={() => {
+                        setSelectedClientId(client.id);
+                        setShowApplicantCvs(false);
+                      }}
+                      className={`rounded-2xl p-5 transition-all cursor-pointer border flex flex-col justify-between ${isSelected
                           ? 'bg-white border-[#3563E9] ring-2 ring-[#3563E9]/15 shadow-md'
                           : 'bg-white border-[#EAECF0] hover:border-slate-300 shadow-2xs'
-                      }`}
+                        }`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3 mb-3.5">
@@ -1759,8 +1761,8 @@ export default function ClientsPage() {
                                 {client.targetRole
                                   ? `Role: ${client.targetRole}`
                                   : client.contactName
-                                  ? `Contact: ${client.contactName}`
-                                  : 'Client Account'}
+                                    ? `Contact: ${client.contactName}`
+                                    : 'Client Account'}
                               </p>
                             </div>
                           </div>
@@ -1827,10 +1829,17 @@ export default function ClientsPage() {
                       >
                         <button
                           type="button"
-                          onClick={() => setSelectedClientId(client.id)}
+                          onClick={() => {
+                            if (isSelected && showApplicantCvs) {
+                              setShowApplicantCvs(false);
+                            } else {
+                              setSelectedClientId(client.id);
+                              setShowApplicantCvs(true);
+                            }
+                          }}
                           className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          {isSelected ? 'Viewing Applicant CVs ↓' : 'Open JDs & Applicants →'}
+                          {isSelected && showApplicantCvs ? 'Viewing Applicant CVs ↓' : 'View Applicant CVs →'}
                         </button>
 
                         {isAdmin && (
@@ -1850,9 +1859,9 @@ export default function ClientsPage() {
             </div>
 
             {/* ── ACTIVE CLIENT: JDs & APPLICANT CVs ── */}
-            {activeClient && Array.isArray(activeClient.jds) && activeClient.jds.length > 0 && (
-              <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-xs overflow-hidden">
-                <div className="p-6 space-y-6">
+              { showApplicantCvs && activeClient && Array.isArray(activeClient.jds) && activeClient.jds.length > 0 && (
+                <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-xs overflow-hidden">
+                  <div className="p-6 space-y-6">
                     {/* JD Tabs */}
                     <div>
                       <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
@@ -1865,11 +1874,10 @@ export default function ClientsPage() {
                           return (
                             <div
                               key={jd.id}
-                              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 transition-all ${
-                                isJdSelected
+                              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 transition-all ${isJdSelected
                                   ? 'bg-[#3563E9] border-[#3563E9] text-white shadow-sm'
                                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                              }`}
+                                }`}
                             >
                               <button
                                 type="button"
@@ -1883,11 +1891,10 @@ export default function ClientsPage() {
                               >
                                 <span className="truncate max-w-[240px]">{jd.title}</span>
                                 <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap ${
-                                    isJdSelected
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap ${isJdSelected
                                       ? 'bg-white/20 text-white'
                                       : 'bg-white text-slate-700 border border-slate-200'
-                                  }`}
+                                    }`}
                                 >
                                   {count} CV{count === 1 ? '' : 's'}
                                 </span>
@@ -1896,9 +1903,8 @@ export default function ClientsPage() {
                                 <button
                                   type="button"
                                   onClick={() => setDeleteJdTarget({ client: activeClient, jd })}
-                                  className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
-                                    isJdSelected ? 'text-white/80 hover:text-white' : 'text-slate-400 hover:text-rose-600'
-                                  }`}
+                                  className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${isJdSelected ? 'text-white/80 hover:text-white' : 'text-slate-400 hover:text-rose-600'
+                                    }`}
                                   title={`Delete JD ${jd.title}`}
                                 >
                                   ×
@@ -1983,11 +1989,10 @@ export default function ClientsPage() {
                                     key={tab.key}
                                     type="button"
                                     onClick={() => setStatusFilter(tab.key)}
-                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                                      statusFilter === tab.key
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${statusFilter === tab.key
                                         ? 'bg-[#101828] text-white border-[#101828]'
                                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                                    }`}
+                                      }`}
                                   >
                                     {tab.label}
                                   </button>
@@ -2042,20 +2047,20 @@ export default function ClientsPage() {
                                         cand.workflowStatus === 'SENT_FOR_INTERVIEW' || cand.workflowStatus === 'SELECTED'
                                           ? 'Submitted'
                                           : cand.workflowStatus === 'REJECTED' || cand.workflowStatus === 'NOT_SENT'
-                                          ? 'Rejected'
-                                          : 'Not Reviewed';
+                                            ? 'Rejected'
+                                            : 'Not Reviewed';
                                       const statusStyle =
                                         statusLabel === 'Submitted'
                                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                           : statusLabel === 'Rejected'
-                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                          : 'bg-amber-50 text-amber-800 border-amber-200';
+                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200';
                                       const statusDot =
                                         statusLabel === 'Submitted'
                                           ? 'bg-emerald-500'
                                           : statusLabel === 'Rejected'
-                                          ? 'bg-rose-500'
-                                          : 'bg-amber-500';
+                                            ? 'bg-rose-500'
+                                            : 'bg-amber-500';
 
                                       return (
                                         <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">
@@ -2109,18 +2114,16 @@ export default function ClientsPage() {
 
                                           <td className="px-3 py-3.5 text-center whitespace-nowrap">
                                             <span
-                                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border whitespace-nowrap shrink-0 ${
-                                                isHigh
+                                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black font-mono border whitespace-nowrap shrink-0 ${isHigh
                                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                                   : isLow
-                                                  ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                                  : 'bg-amber-50 text-amber-800 border-amber-300'
-                                              }`}
+                                                    ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                                    : 'bg-amber-50 text-amber-800 border-amber-300'
+                                                }`}
                                             >
                                               <span
-                                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                  isHigh ? 'bg-emerald-500' : isLow ? 'bg-rose-500' : 'bg-amber-500'
-                                                }`}
+                                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${isHigh ? 'bg-emerald-500' : isLow ? 'bg-rose-500' : 'bg-amber-500'
+                                                  }`}
                                               />
                                               <span>{cand.atsScore}% Match</span>
                                             </span>
@@ -2153,9 +2156,9 @@ export default function ClientsPage() {
                         </div>
                       </>
                     )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
           </>
         )}
 
@@ -2265,8 +2268,8 @@ export default function ClientsPage() {
                       {isParsingInitialJd
                         ? 'Extracting JD details...'
                         : formInitialJdFile
-                        ? formInitialJdFile.name
-                        : 'Click to upload JD PDF / DOCX (Optional)'}
+                          ? formInitialJdFile.name
+                          : 'Click to upload JD PDF / DOCX (Optional)'}
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#3563E9] shrink-0">
                       {formInitialJdFile ? 'Change' : 'Browse'}
@@ -2727,11 +2730,10 @@ export default function ClientsPage() {
         {/* ── TOAST ── */}
         {toast && (
           <div
-            className={`fixed bottom-6 right-6 z-[360] px-4 py-3 rounded-2xl shadow-xl text-xs font-bold text-white border ${
-              toast.type === 'error'
+            className={`fixed bottom-6 right-6 z-[360] px-4 py-3 rounded-2xl shadow-xl text-xs font-bold text-white border ${toast.type === 'error'
                 ? 'bg-rose-700 border-rose-500'
                 : 'bg-[#101828] border-slate-700'
-            }`}
+              }`}
           >
             {toast.msg}
           </div>
