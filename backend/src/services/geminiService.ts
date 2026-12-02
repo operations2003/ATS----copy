@@ -333,12 +333,9 @@ EXPECTED JSON SCHEMA FORMAT:
 RETURN ONLY VALID JSON conforming to this schema. No conversational text. NEVER invent random data for fields that are not in the JD; return null or empty arrays.`;
 
 /**
- * Calls Gemini to analyze and normalize a Job Description.
- * Returns null if the API is unavailable, times out, or returns malformed data.
+ * Shared Gemini generateContent request runner with model fallback and exponential backoff.
  */
-export async function understandJobDescriptionWithGemini(
-  jdText: string,
-): Promise<NormalizedJdSchema | null> {
+async function executeGeminiJsonRequest(requestBody: any): Promise<any | null> {
   const apiKey = (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -352,37 +349,9 @@ export async function understandJobDescriptionWithGemini(
     return null;
   }
 
-  if (!jdText || jdText.trim().length < 25) {
-    console.warn(
-      "[Gemini] Provided JD text is too short for semantic analysis.",
-    );
-    return null;
-  }
-
   console.log("[Gemini] Request started");
 
-  const prompt = `Analyze this Job Description and return a complete, normalized semantic representation without inventing or hallucinating any outside information. Extract strictly what is stated in the JD:\n\n--- JOB DESCRIPTION ---\n${jdText}\n--- END JOB DESCRIPTION ---`;
-
-  const requestBody = {
-    contents: [
-      {
-        parts: [{ text: prompt }],
-      },
-    ],
-    systemInstruction: {
-      parts: [{ text: JD_UNDERSTANDING_SYSTEM_PROMPT }],
-    },
-    generationConfig: {
-      responseMimeType: "application/json",
-      temperature: 0.1,
-      topP: 0.8,
-    },
-  };
-
-  // Build model execution sequence: Primary model first, verified Fallback second
   const candidateModels: string[] = [PRIMARY_GEMINI_MODEL];
-
-  // Verify that the fallback model is supported by the user's API account before scheduling it
   const isFallbackSupported = await isGeminiModelSupported(
     FALLBACK_GEMINI_MODEL,
     apiKey,
@@ -390,26 +359,21 @@ export async function understandJobDescriptionWithGemini(
   if (isFallbackSupported) {
     candidateModels.push(FALLBACK_GEMINI_MODEL);
   } else {
-    candidateModels.push("gemini-3.5-flash-lite");
+    candidateModels.push("gemini-2.5-flash");
   }
 
   for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
     const modelName = candidateModels[mIdx];
-    const isFallback = mIdx > 0;
-
-    if (isFallback) {
+    if (mIdx > 0) {
       console.log("[Gemini] Fallback model activated");
     }
 
     console.log(`[Gemini] Model: ${modelName}`);
-
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-
     let shouldTryNextModel = false;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_MODEL; attempt++) {
       console.log(`[Gemini] Attempt: ${attempt}`);
-
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
@@ -436,7 +400,7 @@ export async function understandJobDescriptionWithGemini(
             break;
           }
 
-          let parsed: NormalizedJdSchema;
+          let parsed: any;
           try {
             parsed = JSON.parse(rawContent);
           } catch (parseErr: any) {
@@ -451,14 +415,10 @@ export async function understandJobDescriptionWithGemini(
           console.log(
             `[Gemini] Successfully received response from ${modelName}`,
           );
-          // Sanitize & Validate output structure
-          return sanitizeNormalizedJd(parsed, jdText);
+          return parsed;
         }
 
         const statusCode = response.status;
-        const errText = await response.text().catch(() => "");
-
-        // Non-retryable client errors (HTTP 400, 401, 403, 404): Stop immediately
         if (NON_RETRYABLE_STATUS_CODES.has(statusCode)) {
           console.error(
             `[Gemini] Non-retryable error received (${statusCode}). Halting request.`,
@@ -466,55 +426,35 @@ export async function understandJobDescriptionWithGemini(
           return null;
         }
 
-        // Retryable temporary errors (HTTP 503, 500, 502, 504, 429)
         if (RETRYABLE_STATUS_CODES.has(statusCode)) {
           console.warn(`[Gemini] ${statusCode} received`);
-
           if (attempt < MAX_ATTEMPTS_PER_MODEL) {
             const delayMs = getBackoffDelayMs(attempt);
-            const delaySec = (delayMs / 1000).toFixed(1);
-            console.log(`[Gemini] Retrying in ${delaySec} seconds`);
+            console.log(`[Gemini] Retrying in ${(delayMs / 1000).toFixed(1)} seconds`);
             await new Promise((res) => setTimeout(res, delayMs));
-            continue; // retry next attempt
-          } else {
-            console.warn(
-              `[Gemini] Max attempts (${MAX_ATTEMPTS_PER_MODEL}) reached for model ${modelName}.`,
-            );
-            shouldTryNextModel = true;
-            break; // switch to fallback model
+            continue;
           }
+          shouldTryNextModel = true;
+          break;
         }
 
-        // Other unexpected HTTP status: log and switch model if available
-        console.warn(
-          `[Gemini] Unexpected status ${statusCode} from ${modelName}`,
-        );
+        console.warn(`[Gemini] Unexpected status ${statusCode} from ${modelName}`);
         shouldTryNextModel = true;
         break;
       } catch (err: any) {
         clearTimeout(timeoutId);
-
-        if (err.name === "AbortError") {
-          console.warn(
-            `[Gemini] Model ${modelName} timed out after ${GEMINI_TIMEOUT_MS}ms.`,
-          );
-        } else {
-          console.warn(
-            `[Gemini] Network error on model ${modelName}:`,
-            err?.message || err,
-          );
-        }
-
+        console.warn(
+          err.name === "AbortError"
+            ? `[Gemini] Model ${modelName} timed out after ${GEMINI_TIMEOUT_MS}ms.`
+            : `[Gemini] Network error on model ${modelName}: ${err?.message || err}`,
+        );
         if (attempt < MAX_ATTEMPTS_PER_MODEL) {
           const delayMs = getBackoffDelayMs(attempt);
-          const delaySec = (delayMs / 1000).toFixed(1);
-          console.log(`[Gemini] Retrying in ${delaySec} seconds`);
           await new Promise((res) => setTimeout(res, delayMs));
           continue;
-        } else {
-          shouldTryNextModel = true;
-          break;
         }
+        shouldTryNextModel = true;
+        break;
       }
     }
 
@@ -527,6 +467,78 @@ export async function understandJobDescriptionWithGemini(
     "[Gemini] All retry and fallback attempts exhausted. Returning graceful fallback.",
   );
   return null;
+}
+
+/**
+ * Calls Gemini to analyze and normalize a Job Description.
+ * Returns null if the API is unavailable, times out, or returns malformed data.
+ */
+export async function understandJobDescriptionWithGemini(
+  jdText: string,
+): Promise<NormalizedJdSchema | null> {
+  if (!jdText || jdText.trim().length < 25) {
+    console.warn(
+      "[Gemini] Provided JD text is too short for semantic analysis.",
+    );
+    return null;
+  }
+
+  const prompt = `Analyze this Job Description and return a complete, normalized semantic representation without inventing or hallucinating any outside information. Extract strictly what is stated in the JD:\n\n--- JOB DESCRIPTION ---\n${jdText}\n--- END JOB DESCRIPTION ---`;
+
+  const parsed = await executeGeminiJsonRequest({
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: {
+      parts: [{ text: JD_UNDERSTANDING_SYSTEM_PROMPT }],
+    },
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.1,
+      topP: 0.8,
+    },
+  });
+
+  return parsed ? sanitizeNormalizedJd(parsed, jdText) : null;
+}
+
+/**
+ * Multimodal fallback: analyzes a raw JD PDF directly with Gemini when local/Python text extraction is unavailable or sparse.
+ */
+export async function understandJobDescriptionPdfWithGemini(
+  pdfBuffer: Buffer,
+  fileName?: string,
+): Promise<(NormalizedJdSchema & { raw_text?: string }) | null> {
+  if (!pdfBuffer || pdfBuffer.length === 0) return null;
+
+  const prompt = `Read the attached Job Description PDF file (${fileName || "job_description.pdf"}) completely, including any tables, columns, or scanned sections. Return ONLY valid JSON matching the schema AND include a "raw_text" string field containing the full plain-text transcription of the PDF.`;
+
+  const parsed = await executeGeminiJsonRequest({
+    contents: [
+      {
+        parts: [
+          {
+            inlineData: {
+              mimeType: "application/pdf",
+              data: pdfBuffer.toString("base64"),
+            },
+          },
+          { text: prompt },
+        ],
+      },
+    ],
+    systemInstruction: {
+      parts: [{ text: JD_UNDERSTANDING_SYSTEM_PROMPT }],
+    },
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.1,
+      topP: 0.8,
+    },
+  });
+
+  if (!parsed) return null;
+  const rawText = typeof parsed.raw_text === "string" ? parsed.raw_text.trim() : "";
+  const sanitized = sanitizeNormalizedJd(parsed, rawText || fileName || "");
+  return rawText ? { ...sanitized, raw_text: rawText } : sanitized;
 }
 
 /**

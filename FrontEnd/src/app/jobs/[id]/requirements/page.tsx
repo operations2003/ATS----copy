@@ -157,6 +157,26 @@ export default function RequirementsReviewPage() {
 
   const docUrlRef = React.useRef<string | null>(null);
 
+  const normalizeRequirementList = React.useCallback((rawList: any[], targetJobId: string): RequirementItem[] => {
+    const mapped = (Array.isArray(rawList) ? rawList : [])
+      .map((r: any, idx: number): RequirementItem => ({
+        id: r.id || `req-${idx + 1}`,
+        jobId: r.jobId || targetJobId,
+        requirement: String(r.requirement || r.text || r.name || '').trim(),
+        category: r.category || 'Other',
+        type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
+        sourceSection: r.sourceSection || '',
+        weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
+        isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
+        evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
+        recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
+        sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
+        needsVerification: Boolean(r.needsVerification ?? r.needs_verification),
+      }))
+      .filter((r) => r.requirement.length > 0);
+    return deduplicateRequirementItems(mapped);
+  }, []);
+
   const fetchDocumentEndpoint = React.useCallback(async (path: string, init?: RequestInit): Promise<Response> => {
     const primaryBase = getResolvedBackendUrl();
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -252,33 +272,16 @@ useEffect(() => {
       void loadOriginalDocument(jobId, authToken);
 
       // 2. Fetch Requirements from Backend API
-      const reqRes = await fetch(`${backendUrl}/jobs/${jobId}/requirements`, { headers });
+      const reqRes = await fetchDocumentEndpoint(`/jobs/${jobId}/requirements`, { headers });
       const reqData = await reqRes.json().catch(() => ({}));
 
-      const mapReqItem = (r: any, idx: number): RequirementItem => ({
-        id: r.id || `req-${idx + 1}`,
-        jobId: r.jobId || jobId,
-        requirement: String(r.requirement || r.text || r.name || '').trim(),
-        category: r.category || 'Other',
-        type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-        sourceSection: r.sourceSection || '',
-        weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
-        isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
-        evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
-        recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
-        sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
-        needsVerification: Boolean(r.needsVerification ?? r.needs_verification)
-      });
-
       if (reqRes.ok && reqData.success && Array.isArray(reqData.requirements) && reqData.requirements.length > 0) {
-        const apiReqs = reqData.requirements.map(mapReqItem).filter((r: RequirementItem) => r.requirement.length > 0);
-        setRequirements(deduplicateRequirementItems(apiReqs));
+        setRequirements(normalizeRequirementList(reqData.requirements, jobId));
         if (Array.isArray(reqData.warnings)) {
           setWarnings(reqData.warnings);
         }
       } else if (Array.isArray(jobData.job?.requirements) && jobData.job.requirements.length > 0) {
-        const fallbackReqs = jobData.job.requirements.map(mapReqItem).filter((r: RequirementItem) => r.requirement.length > 0);
-        setRequirements(deduplicateRequirementItems(fallbackReqs));
+        setRequirements(normalizeRequirementList(jobData.job.requirements, jobId));
       } else if (jobId === 'jd-1' && DEFAULT_SAMPLE_REQUIREMENTS[jobId]) {
         const sample = DEFAULT_SAMPLE_REQUIREMENTS[jobId];
         setJobTitle(prev => prev === 'Job Specification' ? sample.title : prev);
@@ -348,26 +351,7 @@ useEffect(() => {
         if (reqRefreshRes?.ok) {
           const reqData = await reqRefreshRes.json().catch(() => ({}));
           if (Array.isArray(reqData?.requirements) && reqData.requirements.length > 0) {
-            setRequirements(
-              deduplicateRequirementItems(
-                reqData.requirements
-                  .map((r: any, idx: number) => ({
-                    id: r.id || `req-${idx + 1}`,
-                    jobId: r.jobId || jobId,
-                    requirement: String(r.requirement || r.text || r.name || '').trim(),
-                    category: r.category || 'Other',
-                    type: r.type || (r.category === 'Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-                    sourceSection: r.sourceSection || '',
-                    weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
-                    isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
-                    evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
-                    recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
-                    sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
-                    needsVerification: Boolean(r.needsVerification ?? r.needs_verification),
-                  }))
-                  .filter((r: RequirementItem) => r.requirement.length > 0)
-              )
-            );
+            setRequirements(normalizeRequirementList(reqData.requirements, jobId));
           }
         }
       }
@@ -380,25 +364,34 @@ useEffect(() => {
     }
   };
 
-// Recruiter Action: Run on-demand Semantic AI Normalization
+// Recruiter Action: Run on-demand Semantic AI Normalization & Requirement Extraction
 const handleRunAiNormalization = async () => {
   try {
     setIsNormalizing(true);
     setErrorMsg('');
-    const backendUrl = getResolvedBackendUrl();
     const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-    const res = await fetch(`${backendUrl}/jobs/${jobId}/normalize-ai`, {
+    const res = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}/normalize-ai`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-      }
+      },
+      body: JSON.stringify({ syncRequirements: true, useOriginalPdf: true }),
     });
     const data = await res.json();
-    if (res.ok && data.normalizedJd) {
-      setNormalizedJd(data.normalizedJd);
-      setAiStatus('COMPLETED');
-      setSuccessMsg('Semantic Intelligence analysis completed successfully!');
+    if (res.ok && (data.normalizedJd || (Array.isArray(data.requirements) && data.requirements.length > 0))) {
+      if (data.normalizedJd) {
+        setNormalizedJd(data.normalizedJd);
+        setAiStatus('COMPLETED');
+      }
+      if (data.originalJd) {
+        setOriginalJdText(data.originalJd);
+      }
+      if (Array.isArray(data.requirements) && data.requirements.length > 0) {
+        setRequirements(normalizeRequirementList(data.requirements, jobId));
+        setWarnings([]);
+      }
+      setSuccessMsg('AI extracted requirements and semantic JD structure successfully!');
     } else {
       const rawErr = data?.error || '';
       const friendlyError = /503|500|502|504|429|status|unavailable|busy|demand/i.test(rawErr)
@@ -843,14 +836,24 @@ return (
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
               <p className="text-[#1E293B] font-bold text-base mb-1">No requirements were extracted from this JD.</p>
-              <p className="text-xs text-slate-500 mb-4">Click "+ Add Requirement" to manually define requirements for candidate evaluation.</p>
-              <button
-                type="button"
-                onClick={() => setShowAddForm(true)}
-                className="px-4 py-2 bg-brand-orange hover:bg-brand-orange-hover text-white text-xs font-bold rounded-xl transition-all shadow-orange cursor-pointer"
-              >
-                Manually Add Requirement
-              </button>
+              <p className="text-xs text-slate-500 mb-5">Use AI to automatically extract requirements from the uploaded JD PDF, or add them manually.</p>
+              <div className="flex items-center justify-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleRunAiNormalization}
+                  disabled={isNormalizing}
+                  className="px-5 py-2.5 bg-brand-orange hover:bg-brand-orange-hover disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shadow-orange flex items-center gap-2 cursor-pointer"
+                >
+                  {isNormalizing ? 'Extracting with AI...' : 'Extract Requirements with AI'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(true)}
+                  className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl transition-all cursor-pointer"
+                >
+                  Manually Add Requirement
+                </button>
+              </div>
             </div>
           )}
 

@@ -11,6 +11,7 @@ import https from "https";
 import { getPythonServiceConfig } from "./pythonDocumentClient";
 import {
   understandJobDescriptionWithGemini,
+  understandJobDescriptionPdfWithGemini,
   NormalizedJdSchema,
   NormalizedRequirement,
 } from "./geminiService";
@@ -66,6 +67,104 @@ export const sanitizeAiText = (str: string | null | undefined): string => {
 
 const AI_TIMEOUT_MS = parseInt(process.env.PYTHON_TIMEOUT_MS || "15000", 10);
 
+function mapGeminiResultToControlledResult(geminiResult: NormalizedJdSchema): {
+  normalizedJd: NormalizedJdSchema;
+  requirements: ControlledAiRequirement[];
+  aiModel: string;
+  status: "COMPLETED";
+} {
+  console.log(
+    `[JD AI Service] Successfully semantically analyzed JD with Gemini. Found ${geminiResult.mandatory_requirements.length} mandatory, ${geminiResult.preferred_requirements.length} preferred requirements.`,
+  );
+
+  const mappedRequirements: ControlledAiRequirement[] = [];
+
+  geminiResult.mandatory_requirements.forEach((req, idx) => {
+    mappedRequirements.push({
+      id: `req-ai-m-${idx + 1}`,
+      requirement: req.name,
+      category: req.category || "Technical Skill",
+      source_evidence: req.description || req.context || req.name,
+      confidence: "HIGH",
+      is_inferred: false,
+      is_mandatory: true,
+      weight: req.weight || 2.0,
+      aliases: req.aliases || [],
+      related_terms: req.related_terms || [],
+      context: req.context || "",
+    });
+  });
+
+  geminiResult.preferred_requirements.forEach((req, idx) => {
+    mappedRequirements.push({
+      id: `req-ai-p-${idx + 1}`,
+      requirement: req.name,
+      category: req.category || "Technical Skill",
+      source_evidence: req.description || req.context || req.name,
+      confidence: "HIGH",
+      is_inferred: false,
+      is_mandatory: false,
+      weight: req.weight || 1.0,
+      aliases: req.aliases || [],
+      related_terms: req.related_terms || [],
+      context: req.context || "",
+    });
+  });
+
+  const minimumYears = geminiResult.experience?.minimum_years;
+  const maximumYears = geminiResult.experience?.maximum_years;
+
+  const experienceLabel =
+    maximumYears !== null
+      ? `${minimumYears}-${maximumYears} years overall professional experience`
+      : `${minimumYears}+ years overall professional experience`;
+
+  const specificExperiencePattern =
+    /\b(?:gen\s?ai|generative\s+ai|llms?|machine learning|deep learning|nlp|rag|langchain|langgraph|python|sql|fastapi|tensorflow|pytorch|aws|azure|gcp|sales|b2b)\b/i;
+
+  const hasOverallExperienceRequirement = mappedRequirements.some((req) => {
+    if (areRequirementsDuplicate(req.requirement, experienceLabel)) {
+      return true;
+    }
+    const text = `${req.requirement} ${req.source_evidence} ${req.context || ""}`;
+    const hasYears =
+      /\b\d+(?:\.\d+)?\s*(?:\+|[-–—]|to)?\s*\d*(?:\.\d+)?\s*(?:years?|yrs?)\b/i.test(
+        text,
+      );
+    const isExperience =
+      /experience/i.test(req.category) || /\bexperience\b/i.test(text);
+    return (
+      hasYears && isExperience && !specificExperiencePattern.test(text)
+    );
+  });
+
+  if (
+    typeof minimumYears === "number" &&
+    !hasOverallExperienceRequirement
+  ) {
+    mappedRequirements.unshift({
+      id: "req-ai-overall-exp",
+      requirement: experienceLabel,
+      category: "Experience",
+      source_evidence:
+        geminiResult.experience.description || experienceLabel,
+      confidence: "HIGH",
+      is_inferred: false,
+      is_mandatory: true,
+      weight: 2.0,
+      aliases: [`${minimumYears} years`, `${minimumYears}+ yrs`],
+      context: "Overall professional experience",
+    });
+  }
+
+  return {
+    normalizedJd: geminiResult,
+    requirements: deduplicateRequirements(mappedRequirements),
+    aiModel: "semantic-ai-v2",
+    status: "COMPLETED",
+  };
+}
+
 /**
  * Executes full semantic JD comprehension via Gemini with automatic fallback
  */
@@ -84,111 +183,11 @@ export async function semanticallyUnderstandJd(jdText: string): Promise<{
     };
   }
 
-  // 1. Primary: Google Gemini 2.5 Flash Semantic Comprehension
+  // 1. Primary: Google Gemini Semantic Comprehension
   try {
     const geminiResult = await understandJobDescriptionWithGemini(jdText);
     if (geminiResult) {
-      console.log(
-        `[JD AI Service] Successfully semantically analyzed JD with Gemini. Found ${geminiResult.mandatory_requirements.length} mandatory, ${geminiResult.preferred_requirements.length} preferred requirements.`,
-      );
-
-      const mappedRequirements: ControlledAiRequirement[] = [];
-
-      // Map Gemini's canonical requirements directly without modifying Gemini's semantic classification
-      // Add mandatory requirements exactly as extracted by Gemini
-      geminiResult.mandatory_requirements.forEach((req, idx) => {
-        mappedRequirements.push({
-          id: `req-ai-m-${idx + 1}`,
-          requirement: req.name,
-          category: req.category || "Technical Skill",
-          source_evidence: req.description || req.context || req.name,
-          confidence: "HIGH",
-          is_inferred: false,
-          is_mandatory: true,
-          weight: req.weight || 2.0,
-          aliases: req.aliases || [],
-          related_terms: req.related_terms || [],
-          context: req.context || "",
-        });
-      });
-
-      // Add preferred requirements exactly as extracted by Gemini
-      geminiResult.preferred_requirements.forEach((req, idx) => {
-        mappedRequirements.push({
-          id: `req-ai-p-${idx + 1}`,
-          requirement: req.name,
-          category: req.category || "Technical Skill",
-          source_evidence: req.description || req.context || req.name,
-          confidence: "HIGH",
-          is_inferred: false,
-          is_mandatory: false,
-          weight: req.weight || 1.0,
-          aliases: req.aliases || [],
-          related_terms: req.related_terms || [],
-          context: req.context || "",
-        });
-      });
-
-      // Overall experience must be included even when other
-      // technical requirements have already been extracted.
-
-      const minimumYears = geminiResult.experience?.minimum_years;
-      const maximumYears = geminiResult.experience?.maximum_years;
-
-      const experienceLabel =
-        maximumYears !== null
-          ? `${minimumYears}-${maximumYears} years overall professional experience`
-          : `${minimumYears}+ years overall professional experience`;
-
-      const specificExperiencePattern =
-        /\b(?:gen\s?ai|generative\s+ai|llms?|machine learning|deep learning|nlp|rag|langchain|langgraph|python|sql|fastapi|tensorflow|pytorch|aws|azure|gcp|sales|b2b)\b/i;
-
-      const hasOverallExperienceRequirement = mappedRequirements.some((req) => {
-        if (areRequirementsDuplicate(req.requirement, experienceLabel)) {
-          return true;
-        }
-        const text = `${req.requirement} ${req.source_evidence} ${req.context || ""}`;
-
-        const hasYears =
-          /\b\d+(?:\.\d+)?\s*(?:\+|[-–—]|to)?\s*\d*(?:\.\d+)?\s*(?:years?|yrs?)\b/i.test(
-            text,
-          );
-
-        const isExperience =
-          /experience/i.test(req.category) || /\bexperience\b/i.test(text);
-
-        return (
-          hasYears && isExperience && !specificExperiencePattern.test(text)
-        );
-      });
-
-      if (
-        typeof minimumYears === "number" &&
-        !hasOverallExperienceRequirement
-      ) {
-        mappedRequirements.unshift({
-          id: "req-ai-overall-exp",
-          requirement: experienceLabel,
-          category: "Experience",
-          source_evidence:
-            geminiResult.experience.description || experienceLabel,
-          confidence: "HIGH",
-          is_inferred: false,
-          is_mandatory: true,
-          weight: 2.0,
-          aliases: [`${minimumYears} years`, `${minimumYears}+ yrs`],
-          context: "Overall professional experience",
-        });
-      }
-
-      const deduplicatedMapped = deduplicateRequirements(mappedRequirements);
-
-      return {
-        normalizedJd: geminiResult,
-        requirements: deduplicatedMapped,
-        aiModel: "semantic-ai-v2",
-        status: "COMPLETED",
-      };
+      return mapGeminiResultToControlledResult(geminiResult);
     }
   } catch (err: any) {
     console.warn(
@@ -248,6 +247,40 @@ export async function semanticallyUnderstandJd(jdText: string): Promise<{
     normalizedJd: null,
     requirements: fallbackReqs || [],
     aiModel: "deterministic-fallback",
+    status: "FALLBACK",
+  };
+}
+
+/**
+ * Multimodal fallback: reads a JD PDF directly with Gemini when text extraction is sparse or unavailable.
+ */
+export async function semanticallyUnderstandJdPdf(
+  pdfBuffer: Buffer,
+  fileName?: string,
+): Promise<{
+  normalizedJd: NormalizedJdSchema | null;
+  requirements: ControlledAiRequirement[];
+  aiModel: string;
+  status: "COMPLETED" | "FALLBACK";
+  rawText?: string;
+}> {
+  try {
+    const geminiResult = await understandJobDescriptionPdfWithGemini(pdfBuffer, fileName);
+    if (geminiResult) {
+      const mapped = mapGeminiResultToControlledResult(geminiResult);
+      return {
+        ...mapped,
+        rawText: geminiResult.raw_text,
+      };
+    }
+  } catch (err: any) {
+    console.warn("[JD AI Service] Gemini multimodal PDF understanding warning:", err?.message || err);
+  }
+
+  return {
+    normalizedJd: null,
+    requirements: [],
+    aiModel: "none",
     status: "FALLBACK",
   };
 }

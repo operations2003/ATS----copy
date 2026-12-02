@@ -13,6 +13,7 @@ import {
 import { GLOBAL_JOB_STORE } from './jobController';
 import { getClientPortalsSnapshot, ensureJobForClientJd } from './clientPortalController';
 import { parseJobDescription } from '../services/jdParsingService';
+import { analyzeAndSyncJobDocumentToDb } from '../services/jobDocumentService';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
@@ -359,6 +360,23 @@ export const getRequirements = async (req: AuthRequest, res: Response): Promise<
           }
         } catch (parseErr) {
           console.warn('[Get Requirements] Deterministic JD text parsing failed:', parseErr);
+        }
+      }
+
+      // 6. Auto-recover requirements & AI analysis from archived JD PDF if DB had none yet
+      if (formattedReqs.length === 0 && resolvedJobId && UUID_REGEX.test(resolvedJobId)) {
+        try {
+          const recovered = await analyzeAndSyncJobDocumentToDb({
+            jobId: resolvedJobId,
+            fileName: dbJob?.jd_file_url || portalMatch.matchedJd?.fileName || 'job_description.pdf',
+            existingText: rawTextCandidate,
+          });
+          if (Array.isArray(recovered.requirements) && recovered.requirements.length > 0) {
+            formattedReqs = deduplicateRequirements(recovered.requirements.map(formatRequirementObject));
+            fromDbRows = true;
+          }
+        } catch (aiRecoverErr) {
+          console.warn('[Get Requirements] Archived PDF AI recovery notice:', aiRecoverErr);
         }
       }
     }

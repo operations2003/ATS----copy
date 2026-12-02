@@ -14,7 +14,9 @@ import {
   JOB_DOCUMENT_STORE,
   inferDocumentMimeType,
   persistJobDocumentBinary,
+  analyzeAndSyncJobDocumentToDb,
 } from "../services/jobDocumentService";
+import { formatRequirementObject } from "../utils/requirementUtils";
 import { CANDIDATE_STORE } from "./candidateController";
 import { getClientPortalsSnapshot, ensureJobForClientJd, removeJobFromClientPortals } from "./clientPortalController";
 import {
@@ -978,7 +980,7 @@ export const normalizeJobWithAiController = async (
       req.user?.email?.toLowerCase().trim() === "admin@gmail.com";
     const userOrgId = req.user?.organizationId || "org-tasknera";
 
-    if (!isSuperAdmin && (job.organizationId || "org-tasknera") !== userOrgId) {
+    if (!isSuperAdmin && !isSameOrg(job.organizationId, userOrgId)) {
       res.status(403).json({
         error:
           "Forbidden: Access denied to other organization job requisition.",
@@ -987,34 +989,37 @@ export const normalizeJobWithAiController = async (
     }
 
     const rawJdText = job.original_jd || job.jd_text || "";
-    if (!rawJdText || rawJdText.trim().length < 25) {
-      res.status(400).json({
-        error:
-          "Job does not contain sufficient original JD text for AI normalization.",
+    const replaceRequirements = Boolean(req.body?.replaceRequirements);
+
+    // Run unified AI extraction from existing JD text AND/OR archived JD PDF binary
+    const syncRes = await analyzeAndSyncJobDocumentToDb({
+      jobId: job.id,
+      fileName: job.jd_file_url || `${job.position || "job_description"}.pdf`,
+      existingText: rawJdText,
+      replaceRequirements,
+    });
+
+    if (!syncRes.normalizedJd && (!syncRes.requirements || syncRes.requirements.length === 0)) {
+      const hasAnyText = syncRes.extractedText && syncRes.extractedText.trim().length >= 25;
+      res.status(hasAnyText ? 503 : 400).json({
+        error: hasAnyText
+          ? "AI service is temporarily unavailable. Please try again in a moment."
+          : "No readable JD text or uploaded PDF found on this job yet. Upload the JD PDF first.",
+        status: syncRes.aiStatus,
       });
       return;
     }
 
-    const { semanticallyUnderstandJd } =
-      await import("../services/jdAiService");
-    const semRes = await semanticallyUnderstandJd(rawJdText);
-
-    if (!semRes.normalizedJd) {
-      res.status(503).json({
-        error:
-          "AI service is temporarily unavailable. Please try again in a moment.",
-        status: semRes.status,
-      });
-      return;
-    }
-
-    // Attach to in-memory store
     const updatedFields: any = {
-      original_jd: rawJdText,
-      normalized_jd: semRes.normalizedJd,
-      ai_processing_status: semRes.status,
-      ai_model: semRes.aiModel,
-      ai_processed_at: new Date(),
+      ...(syncRes.extractedText ? { original_jd: syncRes.extractedText, jd_text: syncRes.extractedText } : {}),
+      ...(syncRes.normalizedJd
+        ? {
+            normalized_jd: syncRes.normalizedJd,
+            ai_processing_status: syncRes.aiStatus,
+            ai_model: syncRes.aiModel,
+            ai_processed_at: new Date(),
+          }
+        : {}),
     };
 
     if (GLOBAL_JOB_STORE.has(job.id)) {
@@ -1022,28 +1027,21 @@ export const normalizeJobWithAiController = async (
       GLOBAL_JOB_STORE.set(job.id, { ...existing, ...updatedFields });
     }
 
-    // Attempt updating PostgreSQL if UUID
-    if (UUID_REGEX.test(job.id)) {
-      try {
-        await prisma.job.update({
-          where: { id: job.id },
-          data: updatedFields,
-        });
-      } catch (dbErr: any) {
-        console.warn(
-          "[Normalize AI] DB update non-fatal error:",
-          dbErr.message,
-        );
-      }
-    }
+    const formattedReqs = Array.isArray(syncRes.requirements)
+      ? syncRes.requirements.map((r: any) =>
+          r && r.job_id !== undefined ? formatRequirementObject(r) : r
+        )
+      : [];
 
     res.status(200).json({
       success: true,
-      message: "Job successfully normalized with Semantic AI",
+      message: "Job successfully normalized and requirements extracted with AI",
       jobId: job.id,
-      normalizedJd: semRes.normalizedJd,
-      status: semRes.status,
-      aiModel: semRes.aiModel || "semantic-ai-v2",
+      normalizedJd: syncRes.normalizedJd,
+      requirements: formattedReqs,
+      originalJd: syncRes.extractedText || rawJdText,
+      status: syncRes.aiStatus,
+      aiModel: syncRes.aiModel || "semantic-ai-v2",
     });
   } catch (error: any) {
     console.error("[Normalize Job AI Error]:", error);
