@@ -326,3 +326,63 @@ export async function persistJobDocumentBinary(params: {
 
   return docRecord;
 }
+
+/**
+ * Deletes job requisitions and all dependent child records cleanly without losing shared candidates.
+ */
+export async function cascadeDeleteJobsFromDb(rawJobIds: string[]): Promise<string[]> {
+  const uniqueIds = Array.from(new Set(rawJobIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  const uuidIds = uniqueIds.filter((id) => UUID_REGEX.test(id));
+
+  for (const id of uniqueIds) {
+    JOB_DOCUMENT_STORE.delete(id);
+  }
+
+  if (uniqueIds.length > 0) {
+    await prisma.auditLog
+      .deleteMany({
+        where: {
+          targetType: "JOB_DOCUMENT",
+          targetId: { in: uniqueIds },
+        },
+      })
+      .catch(() => null);
+  }
+
+  if (uuidIds.length > 0) {
+    await prisma.candidateHiringActivity.deleteMany({ where: { jobId: { in: uuidIds } } }).catch(() => null);
+    await prisma.evaluation.deleteMany({ where: { jobId: { in: uuidIds } } }).catch(() => null);
+    await prisma.candidateApplication.deleteMany({ where: { job_id: { in: uuidIds } } }).catch(() => null);
+    await prisma.bulkUploadBatch.deleteMany({ where: { jobId: { in: uuidIds } } }).catch(() => null);
+
+    const jobDirectCandidates = await prisma.candidate
+      .findMany({
+        where: { job_id: { in: uuidIds } },
+        select: { id: true, source: true, _count: { select: { applications: true, evaluations: true } } },
+      })
+      .catch(() => []);
+
+    const orphanIds: string[] = [];
+    const sharedIds: string[] = [];
+    for (const cand of jobDirectCandidates) {
+      if (cand.source === "pool" || cand._count.applications > 0 || cand._count.evaluations > 0) {
+        sharedIds.push(cand.id);
+      } else {
+        orphanIds.push(cand.id);
+      }
+    }
+    if (sharedIds.length > 0) {
+      await prisma.candidate
+        .updateMany({ where: { id: { in: sharedIds } }, data: { job_id: null } })
+        .catch(() => null);
+    }
+    if (orphanIds.length > 0) {
+      await prisma.candidate.deleteMany({ where: { id: { in: orphanIds } } }).catch(() => null);
+    }
+
+    await prisma.requirement.deleteMany({ where: { job_id: { in: uuidIds } } }).catch(() => null);
+    await prisma.job.deleteMany({ where: { id: { in: uuidIds } } }).catch(() => null);
+  }
+
+  return uniqueIds;
+}

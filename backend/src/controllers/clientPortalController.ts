@@ -8,7 +8,7 @@ import { resolveValidCandidateName } from '../services/cvParsingService';
 import { parseJobDescription } from '../services/jdParsingService';
 import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
 import { isSuperAdminUser, isSameOrg, resolveAuditOrgId } from '../utils/orgUtils';
-import { persistJobDocumentBinary } from '../services/jobDocumentService';
+import { persistJobDocumentBinary, cascadeDeleteJobsFromDb } from '../services/jobDocumentService';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -441,7 +441,7 @@ export const ensureJobForClientJd = async (
           })),
         }).catch(() => null);
       }
-    } catch {}
+    } catch { }
     return existingJob.id;
   };
 
@@ -461,10 +461,10 @@ export const ensureJobForClientJd = async (
       position: { equals: jd.title.trim(), mode: 'insensitive' },
       ...(portal.organizationId
         ? {
-            organizationId: INTERNAL_ORG_IDS.includes(portal.organizationId)
-              ? { in: INTERNAL_ORG_IDS }
-              : portal.organizationId,
-          }
+          organizationId: INTERNAL_ORG_IDS.includes(portal.organizationId)
+            ? { in: INTERNAL_ORG_IDS }
+            : portal.organizationId,
+        }
         : {}),
     },
     select: { id: true, jd_text: true, _count: { select: { requirements: true } } },
@@ -475,8 +475,8 @@ export const ensureJobForClientJd = async (
     user?.userId && isUuid(user.userId)
       ? user.userId
       : portal.createdBy && isUuid(portal.createdBy)
-      ? portal.createdBy
-      : undefined;
+        ? portal.createdBy
+        : undefined;
 
   if (!creatorUserId) {
     const targetOrg = portal.organizationId || user?.organizationId || 'org-tasknera';
@@ -570,7 +570,7 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
       const list = jobsByClientName.get(cName) || [];
       list.push(j);
       jobsByClientName.set(cName, list);
-      
+
     }
 
     const evalsByJobKey = new Map<string, Array<{ candidateId: string; decision: string }>>();
@@ -613,10 +613,10 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
 
     const activities = jobIds.length
       ? await prisma.candidateHiringActivity.findMany({
-          where: { jobId: { in: jobIds } },
-          orderBy: { createdAt: 'desc' },
-          select: { jobId: true, candidateId: true, status: true },
-        })
+        where: { jobId: { in: jobIds } },
+        orderBy: { createdAt: 'desc' },
+        select: { jobId: true, candidateId: true, status: true },
+      })
       : [];
 
     // Latest status per jobId::candidateId
@@ -689,8 +689,8 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
           directJdEvals.length > 0
             ? directJdEvals
             : resolvedJobId
-            ? evalsByJobKey.get(resolvedJobId) || []
-            : [];
+              ? evalsByJobKey.get(resolvedJobId) || []
+              : [];
         for (const ev of evalCandidates) {
           candStageMap.set(ev.candidateId, ev.decision);
           const dec = String(ev.decision || '').toUpperCase().trim();
@@ -949,23 +949,47 @@ export const deleteClientPortal = async (req: AuthRequest, res: Response): Promi
       return;
     }
 
-    // Delete linked PostgreSQL jobs belonging to this client
-    const linkedJobIds = (target.jds || [])
-      .map((j) => j.jobId || (isUuid(j.id) ? j.id : null))
-      .filter((id): id is string => Boolean(id && isUuid(id)));
+    // Delete linked PostgreSQL/MongoDB jobs belonging to this client
+    const linkedJobIds = new Set<string>(
+      (target.jds || [])
+        .flatMap((j) => [j.jobId, j.id])
+        .filter((id): id is string => Boolean(id && String(id).trim()))
+    );
 
-    if (linkedJobIds.length > 0) {
-      await prisma.candidateHiringActivity.deleteMany({ where: { jobId: { in: linkedJobIds } } }).catch(() => null);
-      await prisma.evaluation.deleteMany({ where: { jobId: { in: linkedJobIds } } }).catch(() => null);
-      await prisma.candidateApplication.deleteMany({ where: { job_id: { in: linkedJobIds } } }).catch(() => null);
-      await prisma.job.deleteMany({ where: { id: { in: linkedJobIds } } }).catch(() => null);
+    if (target.clientName) {
+      const clientJobs = await prisma.job
+        .findMany({
+          where: {
+            client: { equals: target.clientName.trim(), mode: 'insensitive' },
+          },
+          select: { id: true, organizationId: true },
+        })
+        .catch(() => []);
+      for (const cj of clientJobs) {
+        if (isSameOrg(cj.organizationId, target.organizationId)) {
+          linkedJobIds.add(cj.id);
+        }
+      }
+    }
+
+    const idsToDelete = Array.from(linkedJobIds);
+    if (idsToDelete.length > 0) {
+      await cascadeDeleteJobsFromDb(idsToDelete);
+      try {
+        const { GLOBAL_JOB_STORE } = await import('./jobController');
+        for (const id of idsToDelete) GLOBAL_JOB_STORE.delete(id);
+      } catch {}
     }
 
     portalCache = portalCache.filter((p) => p.id !== rawId);
     savePortals(portalCache);
     await deletePortalFromDb(rawId);
 
-    res.status(200).json({ success: true, message: 'Client account and associated JDs deleted successfully' });
+    res.status(200).json({
+      success: true,
+      deletedJobIds: idsToDelete,
+      message: 'Client account and associated JDs deleted successfully',
+    });
   } catch (err: any) {
     console.error('[Delete Client Portal Error]', err);
     res.status(500).json({ error: 'Failed to delete client portal' });
@@ -1254,20 +1278,50 @@ export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response):
       return;
     }
 
-    const jobUuid = targetJd.jobId || (isUuid(targetJd.id) ? targetJd.id : null);
-    if (jobUuid && isUuid(jobUuid)) {
-      await prisma.candidateHiringActivity.deleteMany({ where: { jobId: jobUuid } }).catch(() => null);
-      await prisma.evaluation.deleteMany({ where: { jobId: jobUuid } }).catch(() => null);
-      await prisma.candidateApplication.deleteMany({ where: { job_id: jobUuid } }).catch(() => null);
-      await prisma.job.deleteMany({ where: { id: jobUuid } }).catch(() => null);
+    const candidateJobIds = new Set<string>(
+      [targetJd.jobId, targetJd.id, rawJdId].filter((v): v is string => Boolean(v && String(v).trim()))
+    );
+
+    // Also locate any DB Job matching client + position in case jobId wasn't stored on the portal record
+    if (portal.clientName && targetJd.title) {
+      const matchedJobs = await prisma.job
+        .findMany({
+          where: {
+            client: { equals: portal.clientName.trim(), mode: 'insensitive' },
+            position: { equals: targetJd.title.trim(), mode: 'insensitive' },
+          },
+          select: { id: true, organizationId: true },
+        })
+        .catch(() => []);
+      for (const mj of matchedJobs) {
+        if (isSameOrg(mj.organizationId, portal.organizationId)) {
+          candidateJobIds.add(mj.id);
+        }
+      }
     }
 
-    portal.jds = (portal.jds || []).filter((j) => j.id !== targetJd.id && j.jobId !== rawJdId);
+    const idsToDelete = Array.from(candidateJobIds);
+    await cascadeDeleteJobsFromDb(idsToDelete);
+    try {
+      const { GLOBAL_JOB_STORE } = await import('./jobController');
+      for (const id of idsToDelete) {
+        GLOBAL_JOB_STORE.delete(id);
+      }
+    } catch {}
+
+    portal.jds = (portal.jds || []).filter(
+      (j) => j.id !== targetJd.id && j.jobId !== rawJdId && (!targetJd.jobId || j.jobId !== targetJd.jobId)
+    );
     savePortals(portalCache);
     await persistPortalToDb(portal);
 
     const [enriched] = await enrichPortalsWithLiveStats([portal]);
-    res.status(200).json({ success: true, jds: enriched.jds || [], clientPortal: enriched || portal });
+    res.status(200).json({
+      success: true,
+      deletedJobIds: idsToDelete,
+      jds: enriched.jds || [],
+      clientPortal: enriched || portal,
+    });
   } catch (err: any) {
     console.error('[Delete Client JD Error]', err);
     res.status(500).json({ error: 'Failed to delete JD' });
@@ -1376,43 +1430,43 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
 
     const [directCandidates, applications, activities] = (resolvedJobId && isUuid(resolvedJobId))
       ? await Promise.all([
-          prisma.candidate.findMany({
-            where: { job_id: resolvedJobId },
-            include: {
-              user: { select: { id: true, name: true, email: true, role: true } },
-              skills: { select: { skill: true } },
-              evaluations: {
-                where: { jobId: resolvedJobId },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
-              },
-              applications: {
-                where: { job_id: resolvedJobId },
-                take: 1,
-              },
+        prisma.candidate.findMany({
+          where: { job_id: resolvedJobId },
+          include: {
+            user: { select: { id: true, name: true, email: true, role: true } },
+            skills: { select: { skill: true } },
+            evaluations: {
+              where: { jobId: resolvedJobId },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
             },
-          }),
-          prisma.candidateApplication.findMany({
-            where: { job_id: resolvedJobId },
-            include: {
-              candidate: {
-                include: {
-                  user: { select: { id: true, name: true, email: true, role: true } },
-                  skills: { select: { skill: true } },
-                  evaluations: {
-                    where: { jobId: resolvedJobId },
-                    orderBy: { createdAt: 'desc' },
-                    take: 1,
-                  },
+            applications: {
+              where: { job_id: resolvedJobId },
+              take: 1,
+            },
+          },
+        }),
+        prisma.candidateApplication.findMany({
+          where: { job_id: resolvedJobId },
+          include: {
+            candidate: {
+              include: {
+                user: { select: { id: true, name: true, email: true, role: true } },
+                skills: { select: { skill: true } },
+                evaluations: {
+                  where: { jobId: resolvedJobId },
+                  orderBy: { createdAt: 'desc' },
+                  take: 1,
                 },
               },
             },
-          }),
-          prisma.candidateHiringActivity.findMany({
-            where: { jobId: resolvedJobId },
-            orderBy: { createdAt: 'desc' },
-          }),
-        ])
+          },
+        }),
+        prisma.candidateHiringActivity.findMany({
+          where: { jobId: resolvedJobId },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ])
       : [[], [], []];
 
     const candMap = new Map<string, any>();
@@ -1445,14 +1499,14 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       activities.length > 0 || !candIdsList.length
         ? activities
         : await prisma.candidateHiringActivity
-            .findMany({
-              where: {
-                candidateId: { in: candIdsList },
-                ...(resolvedJobId && isUuid(resolvedJobId) ? { jobId: resolvedJobId } : {}),
-              },
-              orderBy: { createdAt: 'desc' },
-            })
-            .catch(() => []);
+          .findMany({
+            where: {
+              candidateId: { in: candIdsList },
+              ...(resolvedJobId && isUuid(resolvedJobId) ? { jobId: resolvedJobId } : {}),
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+          .catch(() => []);
 
     const historyByCand = new Map<string, typeof effectiveActivities>();
     for (const act of effectiveActivities) {
@@ -1663,8 +1717,8 @@ export const updateClientJdCandidateDecision = async (req: AuthRequest, res: Res
       nextStatus === 'SENT_FOR_INTERVIEW' || nextStatus === 'SELECTED'
         ? 'SUBMIT'
         : nextStatus === 'NOT_SENT' || nextStatus === 'REJECTED'
-        ? 'DO NOT SUBMIT'
-        : 'REVIEW';
+          ? 'DO NOT SUBMIT'
+          : 'REVIEW';
 
     await prisma.evaluation.updateMany({
       where: { jobId: resolvedJobId, candidateId },

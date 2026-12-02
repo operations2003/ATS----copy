@@ -15,6 +15,7 @@ import {
   inferDocumentMimeType,
   persistJobDocumentBinary,
   analyzeAndSyncJobDocumentToDb,
+  cascadeDeleteJobsFromDb,
 } from "../services/jobDocumentService";
 import { formatRequirementObject } from "../utils/requirementUtils";
 import { CANDIDATE_STORE } from "./candidateController";
@@ -2125,35 +2126,7 @@ export const deleteJob = async (
     // Deleting the empty JD leaves the consumed JD counter untouched (it does not increase).
 
     // Delete job-scoped relations without deleting shared/pool Candidate records
-    await prisma.candidateHiringActivity.deleteMany({ where: { jobId } }).catch(() => null);
-    await prisma.evaluation.deleteMany({ where: { jobId } }).catch(() => null);
-    await prisma.candidateApplication.deleteMany({ where: { job_id: jobId } });
-
-    const jobDirectCandidates = await prisma.candidate.findMany({
-      where: { job_id: jobId },
-      select: { id: true, source: true, _count: { select: { applications: true, evaluations: true } } },
-    });
-    const orphanIds: string[] = [];
-    const sharedIds: string[] = [];
-    for (const cand of jobDirectCandidates) {
-      if (cand.source === 'pool' || cand._count.applications > 0 || cand._count.evaluations > 0) {
-        sharedIds.push(cand.id);
-      } else {
-        orphanIds.push(cand.id);
-      }
-    }
-    if (sharedIds.length > 0) {
-      await prisma.candidate.updateMany({
-        where: { id: { in: sharedIds } },
-        data: { job_id: null },
-      });
-    }
-    if (orphanIds.length > 0) {
-      await prisma.candidate.deleteMany({ where: { id: { in: orphanIds } } });
-    }
-
-    await prisma.requirement.deleteMany({ where: { job_id: jobId } });
-    await prisma.job.delete({ where: { id: jobId } });
+    await cascadeDeleteJobsFromDb([jobId]);
 
     // Clean up matching Client Portal JD entry so getAllJobs doesn't resurrect it
     await removeJobFromClientPortals(jobId);

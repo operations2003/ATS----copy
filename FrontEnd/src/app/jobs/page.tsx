@@ -331,6 +331,18 @@ export default function JobsPage() {
 
       let fetchedRaw: any[] = [];
       let fetchedPortals: any[] = [];
+      let serverPortalsSucceeded = false;
+      const deletedTombstones = new Set<string>();
+      if (typeof window !== 'undefined') {
+        try {
+          const rawDeleted = JSON.parse(localStorage.getItem('tasknera_deleted_job_ids') || '[]');
+          if (Array.isArray(rawDeleted)) {
+            rawDeleted.forEach((id: any) => {
+              if (id) deletedTombstones.add(String(id).trim());
+            });
+          }
+        } catch {}
+      }
       try {
         const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
         const fetchWithProxyFallback = async (path: string) => {
@@ -364,18 +376,24 @@ export default function JobsPage() {
 
         if (portalsResult.status === 'fulfilled' && portalsResult.value.ok) {
           const portalData = await portalsResult.value.json();
+          serverPortalsSucceeded = true;
           if (Array.isArray(portalData.portals)) {
             fetchedPortals = portalData.portals;
           } else if (Array.isArray(portalData.clientPortals)) {
             fetchedPortals = portalData.clientPortals;
+          }
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem('tasknera_clients_v3_portals', JSON.stringify(fetchedPortals));
+            } catch {}
           }
         }
       } catch (e) {
         console.warn('API fetch warning:', e);
       }
 
-      // Also include any locally cached client portals if server portals didn't cover them
-      if (typeof window !== 'undefined') {
+      // Only fall back to locally cached client portals if server portals could not be fetched
+      if (!serverPortalsSucceeded && typeof window !== 'undefined') {
         try {
           const localPortalsRaw = localStorage.getItem('tasknera_clients_v3_portals');
           if (localPortalsRaw) {
@@ -494,7 +512,7 @@ export default function JobsPage() {
       }
 
       for (const local of localCreatedJobs) {
-        if (!isBadJob(local)) {
+        if (!isBadJob(local) && !deletedTombstones.has(String(local.id))) {
           const localId = String(local.id);
           const localTitle = (local.position || local.title || '').trim().toLowerCase();
           const localClient = (local.client || local.company || '').trim().toLowerCase();
@@ -662,7 +680,7 @@ export default function JobsPage() {
       try {
         const atsJobs = atsStore.getJobs();
         for (const aj of atsJobs) {
-          if (!isBadJob(aj)) {
+          if (!isBadJob(aj) && !deletedTombstones.has(String(aj.id))) {
             const ajTitle = (aj.title || '').trim().toLowerCase();
             const ajClient = (aj.client || '').trim().toLowerCase();
             const existing = combinedMap.get(String(aj.id)) || Array.from(combinedMap.values()).find((ex: any) => {
@@ -872,11 +890,13 @@ export default function JobsPage() {
     };
 
     window.addEventListener('tasknera_jobs_updated', handleUpdate);
+    window.addEventListener('tasknera_portal_sync', handleUpdate);
     window.addEventListener('storage', handleUpdate);
     const unsubAts = atsStore.subscribe(handleUpdate);
 
     return () => {
       window.removeEventListener('tasknera_jobs_updated', handleUpdate);
+      window.removeEventListener('tasknera_portal_sync', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
       unsubAts();
     };

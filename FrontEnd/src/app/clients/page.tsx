@@ -1174,11 +1174,82 @@ export default function ClientsPage() {
     }
   };
 
+  const purgeDeletedJobsFromBrowserCache = useCallback(
+    (deletedIds: string[], clientName?: string, jdTitle?: string) => {
+      if (typeof window === 'undefined') return;
+      try {
+        const cleanIds = new Set(deletedIds.map((id) => String(id || '').trim()).filter(Boolean));
+        const normClient = (clientName || '').trim().toLowerCase();
+        const normTitle = (jdTitle || '').trim().toLowerCase();
+
+        // Record tombstones so /jobs never resurrects deleted JDs from stale browser caches
+        const existingTombstones: string[] = JSON.parse(localStorage.getItem('tasknera_deleted_job_ids') || '[]');
+        const nextTombstones = Array.from(new Set([...(Array.isArray(existingTombstones) ? existingTombstones : []), ...cleanIds])).slice(-200);
+        localStorage.setItem('tasknera_deleted_job_ids', JSON.stringify(nextTombstones));
+
+        const filterOutDeleted = (j: any) => {
+          const jId = String(j?.id || j?.jobId || '').trim();
+          if (jId && cleanIds.has(jId)) return false;
+          const jClient = String(j?.client || j?.company || '').trim().toLowerCase();
+          const jTitle = String(j?.position || j?.title || j?.name || '').trim().toLowerCase();
+          if (normClient && normTitle && jClient === normClient && jTitle === normTitle) return false;
+          if (normClient && !normTitle && jClient === normClient) return false;
+          return true;
+        };
+
+        for (const storageKey of ['tasknera_created_jobs', 'tasknera_all_jobs']) {
+          try {
+            const raw = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            if (Array.isArray(raw)) {
+              localStorage.setItem(storageKey, JSON.stringify(raw.filter(filterOutDeleted)));
+            }
+          } catch {}
+        }
+
+        if (normClient) {
+          const clientKey = `tasknera_client_jds_${clientName!.trim().replace(/\s+/g, '_')}`;
+          try {
+            if (!normTitle) {
+              localStorage.removeItem(clientKey);
+            } else {
+              const rawCj = JSON.parse(localStorage.getItem(clientKey) || '[]');
+              if (Array.isArray(rawCj)) {
+                localStorage.setItem(
+                  clientKey,
+                  JSON.stringify(
+                    rawCj.filter((j: any) => {
+                      const idStr = String(j?.id || j?.jobId || '').trim();
+                      const tStr = String(j?.title || j?.name || '').trim().toLowerCase();
+                      return !(cleanIds.has(idStr) || (tStr && tStr === normTitle));
+                    })
+                  )
+                );
+              }
+            }
+          } catch {}
+        }
+
+        for (const id of cleanIds) {
+          localStorage.removeItem(`tasknera_candidates_${id}`);
+          localStorage.removeItem(`tasknera_candidates_count_${id}`);
+        }
+
+        window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { deletedJobIds: Array.from(cleanIds) } }));
+        window.dispatchEvent(new CustomEvent('tasknera_jobs_updated', { detail: { deletedJobIds: Array.from(cleanIds) } }));
+      } catch {}
+    },
+    []
+  );
+
   const handleConfirmDeleteClient = async () => {
     if (!isAdmin || !deleteClientTarget) return;
     setIsDeletingClient(true);
     try {
       const targetId = deleteClientTarget.id;
+      const targetClientName = deleteClientTarget.clientName;
+      const clientJdIds = (deleteClientTarget.jds || [])
+        .flatMap((j) => [j.jobId, j.id])
+        .filter((v): v is string => Boolean(v));
       const res = await requestClientApi(`/client-portals/${encodeURIComponent(targetId)}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
@@ -1188,7 +1259,9 @@ export default function ClientsPage() {
         throw new Error(err.error || `Failed to delete client (HTTP ${res.status})`);
       }
       const delData = await res.json().catch(() => ({}));
-      showToast(`Deleted client "${deleteClientTarget.clientName}" and associated JDs`);
+      const deletedIds = Array.isArray(delData?.deletedJobIds) ? [...clientJdIds, ...delData.deletedJobIds] : clientJdIds;
+      purgeDeletedJobsFromBrowserCache(deletedIds, targetClientName);
+      showToast(`Deleted client "${targetClientName}" and associated JDs`);
       setDeleteClientTarget(null);
       if (delData?.fallback) {
         setClients((prev) => {
@@ -1200,6 +1273,11 @@ export default function ClientsPage() {
           return next;
         });
       } else {
+        setClients((prev) => {
+          const next = prev.filter((c) => c.id !== targetId);
+          writeLocalPortals(next);
+          return next;
+        });
         await fetchClients();
       }
     } catch (err: any) {
@@ -1332,7 +1410,10 @@ export default function ClientsPage() {
     setIsDeletingJd(true);
     try {
       const targetClientId = deleteJdTarget.client.id;
+      const targetClientName = deleteJdTarget.client.clientName;
       const targetJdId = deleteJdTarget.jd.id;
+      const targetJdTitle = deleteJdTarget.jd.title;
+      const jdIds = [deleteJdTarget.jd.jobId, deleteJdTarget.jd.id].filter((v): v is string => Boolean(v));
       const res = await requestClientApi(
         `/client-portals/${encodeURIComponent(targetClientId)}/jds/${encodeURIComponent(targetJdId)}`,
         {
@@ -1345,7 +1426,9 @@ export default function ClientsPage() {
         throw new Error(err.error || `Failed to delete JD (HTTP ${res.status})`);
       }
       const delData = await res.json().catch(() => ({}));
-      showToast(`Removed JD "${deleteJdTarget.jd.title}"`);
+      const deletedIds = Array.isArray(delData?.deletedJobIds) ? [...jdIds, ...delData.deletedJobIds] : jdIds;
+      purgeDeletedJobsFromBrowserCache(deletedIds, targetClientName, targetJdTitle);
+      showToast(`Removed JD "${targetJdTitle}" from Clients and Jobs & Requisitions`);
       setDeleteJdTarget(null);
       if (delData?.fallback) {
         setClients((prev) => {
@@ -1358,6 +1441,15 @@ export default function ClientsPage() {
           return next;
         });
       } else {
+        setClients((prev) => {
+          const next = prev.map((c) =>
+            c.id === targetClientId
+              ? { ...c, jds: (c.jds || []).filter((j) => j.id !== targetJdId) }
+              : c
+          );
+          writeLocalPortals(next);
+          return next;
+        });
         await fetchClients();
       }
     } catch (err: any) {
