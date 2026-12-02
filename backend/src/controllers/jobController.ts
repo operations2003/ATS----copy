@@ -1115,7 +1115,6 @@ export const getAllJobs = async (
         {
           OR: [
             { created_by: req.user.userId },
-            { created_by: null },
             {
               user: { role: { in: ["SUPER_ADMIN", "CLIENT_ADMIN", "ADMIN"] } },
             },
