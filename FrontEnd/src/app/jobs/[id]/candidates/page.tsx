@@ -943,6 +943,7 @@ export default function JobCandidatesPage() {
         }
 
         window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { candidateId, decision: newDecision } }));
+        window.dispatchEvent(new CustomEvent('tasknera_pipeline_sync', { detail: { candidateId, jobId, decision: newDecision } }));
       } catch (err) {
         console.warn('Sync error in handleUpdateDecision:', err);
       }

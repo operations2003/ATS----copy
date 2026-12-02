@@ -2,6 +2,7 @@ import { Response } from 'express';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as orgsMatch, resolveAuditOrgId } from '../utils/orgUtils';
+import { syncCandidateToPipeline } from './workspacePersistenceController';
 
 const TARGET_TYPE = 'CANDIDATE_SUBMISSION_DETAILS';
 
@@ -217,14 +218,33 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
         where: evalWhere,
         data: { decision: 'SUBMIT', updatedAt: new Date() },
       });
-
-      if (jobId && isUuid(jobId)) {
-        await prisma.candidateApplication.updateMany({
-          where: { candidate_id: candidateId, job_id: jobId },
-          data: { stage: 'SHORTLISTED', status: 'active' },
-        });
-      }
     }
+
+    // Always synchronize submitted candidate into Recruiter Pipeline
+    await syncCandidateToPipeline({
+      candidateId,
+      jobId: record.jobId,
+      decision: 'SUBMIT',
+      stage: 'Shortlisted',
+      organizationId: targetCandidate?.organizationId || userOrgId,
+      user: req.user,
+      candidateData: {
+        name: record.name,
+        role: record.jobTitle || record.process || 'Candidate',
+        requisitionId: record.jobId || 'other',
+        requisitionTitle: record.jobTitle || record.process || 'General Requisition',
+        clientName: record.clientName || '',
+        score: typeof record.atsScore === 'number' ? Math.round(record.atsScore) : undefined,
+        recruiterName: record.submittedByName,
+        emailId: record.email,
+        phoneNumber: record.contactNumber,
+        currentLocation: record.currentLocation,
+        totalWorkExperience: record.experience,
+        currentCtc: record.currentCtc,
+      },
+    }).catch((pipeErr) => {
+      console.warn('[Save Candidate Submission Details] Non-fatal pipeline sync warning:', pipeErr);
+    });
 
     res.status(200).json({ success: true, detail: record });
   } catch (err: any) {

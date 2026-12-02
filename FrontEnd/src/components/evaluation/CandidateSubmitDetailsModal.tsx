@@ -254,11 +254,47 @@ export default function CandidateSubmitDetailsModal({
       }
       saveLocalCandidateDetail(savedDetail);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('tasknera_portal_sync', {
-            detail: { candidateId: candidate.id, decision: 'SUBMIT' },
-          })
-        );
+        try {
+          const rawPipe = localStorage.getItem('tasknera_recruitment_pipeline_v1');
+          const pipeList: any[] = rawPipe ? JSON.parse(rawPipe) : [];
+          if (Array.isArray(pipeList)) {
+            const existingIdx = pipeList.findIndex(
+              (p) => p.id === candidate.id || (savedDetail.name && p.name === savedDetail.name)
+            );
+            const entry = {
+              id: candidate.id,
+              name: savedDetail.name,
+              role: savedDetail.jobTitle || savedDetail.process || 'Candidate',
+              score: typeof savedDetail.atsScore === 'number' ? Math.round(savedDetail.atsScore) : 80,
+              stage: 'Shortlisted',
+              requisitionId: savedDetail.jobId || 'other',
+              requisitionTitle: savedDetail.jobTitle || savedDetail.process || 'General Requisition',
+              clientName: savedDetail.clientName || '',
+              decision: 'SUBMIT',
+              emailId: savedDetail.email,
+              phoneNumber: savedDetail.contactNumber,
+              currentLocation: savedDetail.currentLocation,
+              totalWorkExperience: savedDetail.experience,
+              currentCtc: savedDetail.currentCtc,
+            };
+            if (existingIdx >= 0) {
+              pipeList[existingIdx] = {
+                ...pipeList[existingIdx],
+                ...entry,
+                stage: pipeList[existingIdx].stage && pipeList[existingIdx].stage !== 'Screening'
+                  ? pipeList[existingIdx].stage
+                  : 'Shortlisted',
+              };
+            } else {
+              pipeList.unshift(entry);
+            }
+            localStorage.setItem('tasknera_recruitment_pipeline_v1', JSON.stringify(pipeList));
+          }
+        } catch {}
+
+        const syncDetail = { candidateId: candidate.id, jobId: savedDetail.jobId, decision: 'SUBMIT' };
+        window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: syncDetail }));
+        window.dispatchEvent(new CustomEvent('tasknera_pipeline_sync', { detail: syncDetail }));
       }
 
       await onSubmitted(savedDetail);

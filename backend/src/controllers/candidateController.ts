@@ -23,6 +23,7 @@ import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluati
 import { getJobFromStoreOrDb, GLOBAL_JOB_STORE } from './jobController';
 import { getEffectiveSkills, deduplicateRequirements } from '../utils/requirementUtils';
 import { isSameOrg } from '../utils/orgUtils';
+import { syncCandidateToPipeline } from './workspacePersistenceController';
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -2996,15 +2997,39 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
               organizationId: existingCandidate?.organizationId || userOrgId,
               jobId: resolvedUuidJobId,
               candidateId,
-              status: standardDecision === 'SUBMIT' ? 'SENT_FOR_INTERVIEW' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
+              status: standardDecision === 'SUBMIT' ? 'SHORTLISTED' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
               updatedBy,
               updatedByRole: String(req.user?.role || 'MEMBER').toUpperCase(),
             },
           }).catch(() => null);
         }
+
+        await syncCandidateToPipeline({
+          candidateId,
+          jobId: resolvedUuidJobId || jobId,
+          decision: standardDecision,
+          organizationId: existingCandidate?.organizationId || userOrgId,
+          user: req.user,
+          candidateData: {
+            name: existingCandidate?.name,
+            recruiterName: req.user?.email || 'Recruiter',
+          },
+        }).catch(() => null);
       } catch (dbErr) {
         console.warn('[updateCandidateDecision] DB persistence non-fatal error:', dbErr);
       }
+    } else {
+      await syncCandidateToPipeline({
+        candidateId,
+        jobId,
+        decision: standardDecision,
+        organizationId: userOrgId,
+        user: req.user,
+        candidateData: {
+          name: GLOBAL_CANDIDATES.get(candidateId)?.name,
+          recruiterName: req.user?.email || 'Recruiter',
+        },
+      }).catch(() => null);
     }
 
     res.json({

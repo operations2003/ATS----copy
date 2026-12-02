@@ -14,6 +14,7 @@ import { resolveValidCandidateName, isInvalidCandidateName } from '../services/c
 import { getJobFromStoreOrDb } from './jobController';
 import { markJdAsConsumed } from '../services/organizationService';
 import { deduplicateRequirements } from '../utils/requirementUtils';
+import { syncCandidateToPipeline } from './workspacePersistenceController';
 
 /**
  * Standard requirement helper for fallback jobs or unseeded requisitions across multiple domains
@@ -23,6 +24,7 @@ export function getStandardRequirementsForPosition(positionTitle: string, client
 
   // 1. Sales & Business Development Roles
   if (
+    
     titleLower.includes('sale') ||
     titleLower.includes('business development') ||
     titleLower.includes('bde') ||
@@ -1582,6 +1584,22 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
         updatedAt: new Date()
       }
     });
+
+    if (evaluation.candidateId) {
+      await syncCandidateToPipeline({
+        candidateId: evaluation.candidateId,
+        jobId: evaluation.jobId || evaluation.candidateJobId,
+        decision: standardDecision === 'DO NOT SUBMIT' ? 'REJECT' : standardDecision,
+        organizationId: evalOrgId,
+        user,
+        candidateData: {
+          name: evaluation.candidate?.name,
+          requisitionTitle: evaluation.job?.position,
+          clientName: evaluation.job?.client,
+          score: typeof evaluation.atsScore === 'number' ? Math.round(evaluation.atsScore) : undefined,
+        },
+      }).catch(() => null);
+    }
 
     res.status(200).json({
       success: true,

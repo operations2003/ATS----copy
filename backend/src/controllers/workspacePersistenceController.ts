@@ -121,6 +121,130 @@ const mapDbStageToUiStage = (dbStage?: string | null, score?: number | null): st
   return 'Screening';
 };
 
+const ADVANCED_UI_STAGES = new Set([
+  'Recruiter Name',
+  'Round 1 Phase',
+  'Round 2 Phase',
+  'Selected',
+  'Offered',
+  'Joined',
+]);
+
+/**
+ * Synchronizes a candidate's submission/decision into Recruiter Pipeline persistence
+ * (CandidateApplication + AuditLog PIPELINE_CANDIDATE_STATE) so every submitted candidate
+ * immediately appears in the Recruiter Pipeline board.
+ */
+export async function syncCandidateToPipeline(params: {
+  candidateId: string;
+  jobId?: string | null;
+  decision?: 'SUBMIT' | 'REVIEW' | 'REJECT' | string;
+  stage?: string;
+  organizationId?: string | null;
+  user?: AuthRequest['user'];
+  candidateData?: Record<string, any>;
+}): Promise<void> {
+  const candidateId = String(params.candidateId || '').trim();
+  if (!candidateId) return;
+
+  const decisionUpper = String(params.decision || 'SUBMIT').trim().toUpperCase();
+  const normalizedDecision =
+    decisionUpper === 'ACCEPT' || decisionUpper === 'SUBMIT'
+      ? 'SUBMIT'
+      : decisionUpper === 'DO NOT SUBMIT' || decisionUpper === 'REJECT'
+      ? 'REJECT'
+      : 'REVIEW';
+
+  let logicalOrgId = params.organizationId || getCallerOrgId(params.user);
+  const rawJobId = String(params.jobId || '').trim();
+  let targetJobId = isUuid(rawJobId) ? rawJobId : '';
+
+  if (isUuid(candidateId)) {
+    const dbCand = await prisma.candidate
+      .findUnique({
+        where: { id: candidateId },
+        select: { id: true, organizationId: true, job_id: true },
+      })
+      .catch(() => null);
+    if (dbCand?.organizationId) logicalOrgId = dbCand.organizationId;
+    if (!targetJobId && dbCand?.job_id && isUuid(dbCand.job_id)) {
+      targetJobId = dbCand.job_id;
+    }
+  }
+
+  // Check existing pipeline state so we preserve advanced stages and dossier metadata
+  const existingLogs = await prisma.auditLog
+    .findMany({
+      where: {
+        targetType: 'PIPELINE_CANDIDATE_STATE',
+        targetId: candidateId,
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    .catch(() => []);
+
+  const existingForOrg = existingLogs.find((log) => {
+    const detailsOrg = (log.details as any)?.logicalOrgId || log.organizationId;
+    return isSameLogicalOrg(detailsOrg, logicalOrgId);
+  });
+  const existingState = (existingForOrg?.details && typeof existingForOrg.details === 'object'
+    ? existingForOrg.details
+    : {}) as Record<string, any>;
+
+  let nextStage = params.stage || existingState.stage || 'Screening';
+  if (normalizedDecision === 'SUBMIT') {
+    if (!params.stage && !ADVANCED_UI_STAGES.has(String(existingState.stage || ''))) {
+      nextStage = 'Shortlisted';
+    } else if (params.stage) {
+      nextStage = params.stage;
+    }
+  } else if (normalizedDecision === 'REVIEW' && !params.stage && !existingState.stage) {
+    nextStage = 'Screening';
+  }
+
+  const dbStage = mapStageToDbStage(nextStage);
+  if (isUuid(candidateId) && isUuid(targetJobId)) {
+    await prisma.candidateApplication
+      .upsert({
+        where: { job_id_candidate_id: { job_id: targetJobId, candidate_id: candidateId } },
+        update: {
+          stage: dbStage,
+          status: normalizedDecision === 'REJECT' ? 'rejected' : 'active',
+        },
+        create: {
+          job_id: targetJobId,
+          candidate_id: candidateId,
+          stage: dbStage,
+          status: normalizedDecision === 'REJECT' ? 'rejected' : 'active',
+        },
+      })
+      .catch(() => null);
+  }
+
+  const extra = params.candidateData || {};
+  await upsertScopedJsonState({
+    targetType: 'PIPELINE_CANDIDATE_STATE',
+    targetId: candidateId,
+    action: normalizedDecision === 'SUBMIT' ? 'CANDIDATE_SUBMITTED_TO_PIPELINE' : 'PIPELINE_UPDATED',
+    user: params.user,
+    logicalOrgId,
+    payload: {
+      ...existingState,
+      ...extra,
+      candidateId,
+      requisitionId: targetJobId || rawJobId || existingState.requisitionId || 'other',
+      decision: normalizedDecision,
+      stage: nextStage,
+      ...(normalizedDecision === 'SUBMIT'
+        ? {
+            candidateStatus: existingState.candidateStatus || 'Submitted',
+            screeningStatus: existingState.screeningStatus || 'Shortlisted',
+          }
+        : {}),
+    },
+  });
+}
+
 // ── 1. PIPELINE PERSISTENCE (/api/pipeline/*) ─────────────────────────────────
 
 export const getPipelineCandidatesController = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -149,14 +273,18 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       }
     }
 
-    const [jobs, candidates, pipelineLogs, interviewLogs, outcomeLogs] = await Promise.all([
+    const [jobs, candidates, pipelineLogs, interviewLogs, outcomeLogs, submissionDetailLogs] = await Promise.all([
       prisma.job.findMany({
         where: jobWhere,
         orderBy: { created_at: 'desc' },
         select: { id: true, position: true, client: true, organizationId: true },
       }),
       prisma.candidate.findMany({
-        where: candWhere,
+        where: isSuper || isAdmin
+          ? candWhere
+          : {
+              organizationId: buildOrgFilter(callerOrg),
+            },
         orderBy: { created_at: 'desc' },
         include: {
           user: { select: { id: true, name: true, email: true, role: true } },
@@ -169,6 +297,7 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       listScopedJsonStates('PIPELINE_CANDIDATE_STATE', req.user),
       listScopedJsonStates('INTERVIEW_ENTRY', req.user),
       listScopedJsonStates('INTERVIEW_OUTCOME', req.user),
+      listScopedJsonStates('CANDIDATE_SUBMISSION_DETAILS', req.user),
     ]);
 
     const jobById = new Map(jobs.map((j) => [j.id, j]));
@@ -181,21 +310,46 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       }
     }
 
-    const formatted = candidates.map((c) => {
+    const submissionByCand = new Map<string, any>();
+    for (const log of submissionDetailLogs) {
+      const d = (log.details || {}) as any;
+      const key = String(d.candidateId || '').trim();
+      if (key && !submissionByCand.has(key)) {
+        submissionByCand.set(key, d);
+      }
+    }
+
+    const visibleCandidates =
+      isSuper || isAdmin
+        ? candidates
+        : candidates.filter((c) => {
+            if (c.created_by === callerUserId) return true;
+            const sub = submissionByCand.get(c.id);
+            if (sub?.submittedByUserId === callerUserId) return true;
+            if (pipelineStateByCand.has(c.id)) return true;
+            return (c.evaluations || []).some((e) => e.decision === 'SUBMIT');
+          });
+
+    const formatted: any[] = visibleCandidates.map((c) => {
       const app = c.applications?.[0] || null;
       const latestEval = c.evaluations?.[0] || null;
       const savedState = pipelineStateByCand.get(c.id) || {};
-      const resolvedJobId = savedState.requisitionId || app?.job_id || c.job_id || 'other';
+      const subDetails = submissionByCand.get(c.id) || null;
+      const resolvedJobId = savedState.requisitionId || subDetails?.jobId || app?.job_id || c.job_id || 'other';
       const jobRec = jobById.get(resolvedJobId);
-      const rawScore = Number(latestEval?.atsScore ?? latestEval?.score ?? app?.match_score ?? savedState.score ?? 0);
+      const rawScore = Number(
+        latestEval?.atsScore ?? latestEval?.score ?? app?.match_score ?? subDetails?.atsScore ?? savedState.score ?? 0
+      );
       const score = Number.isFinite(rawScore) ? Math.round(rawScore) : 0;
 
       const latestAct = c.hiringActivities?.[0] || null;
-      const uiStage =
+      const baseStage =
         savedState.stage ||
         (latestAct ? mapDbStageToUiStage(latestAct.status, score) : mapDbStageToUiStage(app?.stage, score));
 
-      const decisionRaw = String(savedState.decision || latestEval?.decision || '').toUpperCase();
+      const decisionRaw = String(
+        savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
+      ).toUpperCase();
       const decision =
         decisionRaw === 'SUBMIT' || score >= 80
           ? 'SUBMIT'
@@ -203,28 +357,86 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           ? 'DO NOT SUBMIT'
           : 'REVIEW';
 
+      const uiStage =
+        decision === 'SUBMIT' && baseStage === 'Screening' && !savedState.stage
+          ? 'Shortlisted'
+          : baseStage;
+
       return {
         ...savedState,
         id: c.id,
-        name: c.name || savedState.name || 'Candidate',
-        role: c.current_title || jobRec?.position || savedState.role || 'Candidate',
+        name: subDetails?.name || c.name || savedState.name || 'Candidate',
+        role: c.current_title || jobRec?.position || subDetails?.jobTitle || savedState.role || 'Candidate',
         score,
         stage: uiStage,
         requisitionId: resolvedJobId,
-        requisitionTitle: jobRec?.position || savedState.requisitionTitle || 'General Requisition',
-        clientName: savedState.clientName || jobRec?.client || '',
+        requisitionTitle: jobRec?.position || subDetails?.jobTitle || savedState.requisitionTitle || 'General Requisition',
+        clientName: savedState.clientName || subDetails?.clientName || jobRec?.client || '',
         decision,
-        recruiterName: savedState.recruiterName || c.user?.name || c.user?.email || 'Recruiter',
-        emailId: savedState.emailId || c.email || '',
-        phoneNumber: savedState.phoneNumber || c.phone || '',
-        currentLocation: savedState.currentLocation || c.location || '',
+        recruiterName: savedState.recruiterName || subDetails?.submittedByName || c.user?.name || c.user?.email || 'Recruiter',
+        emailId: savedState.emailId || subDetails?.email || c.email || '',
+        phoneNumber: savedState.phoneNumber || subDetails?.contactNumber || c.phone || '',
+        currentLocation: savedState.currentLocation || subDetails?.currentLocation || c.location || '',
         currentDesignation: savedState.currentDesignation || c.current_title || '',
-        totalWorkExperience: savedState.totalWorkExperience || c.total_experience || '',
+        totalWorkExperience: savedState.totalWorkExperience || subDetails?.experience || c.total_experience || '',
+        currentCtc: savedState.currentCtc || subDetails?.currentCtc || '',
         cvLink: savedState.cvLink || c.resume_file_url || '',
         skills: Array.isArray(c.skills) ? c.skills.map((s) => s.skill) : [],
         hiringActivities: c.hiringActivities || [],
       };
     });
+
+    // Also include candidates from PIPELINE_CANDIDATE_STATE or CANDIDATE_SUBMISSION_DETAILS not backed by Candidate rows
+    const formattedIds = new Set(formatted.map((item) => item.id));
+    for (const [candId, sub] of submissionByCand.entries()) {
+      if (!candId || formattedIds.has(candId)) continue;
+      if (!isSuper && !isAdmin && sub.submittedByUserId && sub.submittedByUserId !== callerUserId) continue;
+      const savedState = pipelineStateByCand.get(candId) || {};
+      const resolvedJobId = savedState.requisitionId || sub.jobId || 'other';
+      const jobRec = jobById.get(resolvedJobId);
+      const score = typeof sub.atsScore === 'number' ? Math.round(sub.atsScore) : (typeof savedState.score === 'number' ? Math.round(savedState.score) : 0);
+      formatted.unshift({
+        ...savedState,
+        id: candId,
+        name: savedState.name || sub.name || 'Candidate',
+        role: savedState.role || sub.jobTitle || sub.process || jobRec?.position || 'Candidate',
+        score,
+        stage: savedState.stage || 'Shortlisted',
+        requisitionId: resolvedJobId,
+        requisitionTitle: jobRec?.position || savedState.requisitionTitle || sub.jobTitle || 'General Requisition',
+        clientName: savedState.clientName || sub.clientName || jobRec?.client || '',
+        decision: 'SUBMIT',
+        recruiterName: savedState.recruiterName || sub.submittedByName || 'Recruiter',
+        emailId: savedState.emailId || sub.email || '',
+        phoneNumber: savedState.phoneNumber || sub.contactNumber || '',
+        currentLocation: savedState.currentLocation || sub.currentLocation || '',
+        totalWorkExperience: savedState.totalWorkExperience || sub.experience || '',
+        currentCtc: savedState.currentCtc || sub.currentCtc || '',
+        candidateStatus: savedState.candidateStatus || 'Submitted',
+        screeningStatus: savedState.screeningStatus || 'Shortlisted',
+      });
+      formattedIds.add(candId);
+    }
+
+    for (const [candId, savedState] of pipelineStateByCand.entries()) {
+      if (!candId || formattedIds.has(candId)) continue;
+      const resolvedJobId = savedState.requisitionId || 'other';
+      const jobRec = jobById.get(resolvedJobId);
+      formatted.unshift({
+        ...savedState,
+        id: candId,
+        name: savedState.name || 'Candidate',
+        role: savedState.role || jobRec?.position || 'Candidate',
+        score: typeof savedState.score === 'number' ? Math.round(savedState.score) : 0,
+        stage: savedState.stage || (savedState.decision === 'SUBMIT' ? 'Shortlisted' : 'Screening'),
+        requisitionId: resolvedJobId,
+        requisitionTitle: jobRec?.position || savedState.requisitionTitle || 'General Requisition',
+        clientName: savedState.clientName || jobRec?.client || '',
+        decision: savedState.decision || 'REVIEW',
+        recruiterName: savedState.recruiterName || 'Recruiter',
+      });
+      formattedIds.add(candId);
+    }
 
     res.status(200).json({
       success: true,

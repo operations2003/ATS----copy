@@ -611,6 +611,7 @@ export default function BatchCVUploadPage() {
         localStorage.setItem(`tasknera_decision_${jobId}_${candidateId}`, decision);
         localStorage.setItem(`tasknera_decision_${candidateId}`, decision);
         window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: { candidateId, decision } }));
+        window.dispatchEvent(new CustomEvent('tasknera_pipeline_sync', { detail: { candidateId, jobId, decision } }));
       } catch {}
     }
 
