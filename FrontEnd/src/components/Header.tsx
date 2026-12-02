@@ -248,10 +248,10 @@ const Header: React.FC = () => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
     const term = encodeURIComponent(searchQuery.trim());
-    if (pathname?.startsWith('/jobs')) {
-      router.push(`/jobs?search=${term}`);
+    if (pathname?.startsWith('/evaluations')) {
+      router.push(`/evaluations?search=${term}`);
     } else {
-      router.push(`/candidates?search=${term}`);
+      router.push(`/jobs?search=${term}`);
     }
   };
 
@@ -297,15 +297,6 @@ const Header: React.FC = () => {
         <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <rect x="2" y="7" width="20" height="14" rx="2" strokeWidth={2} />
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v2" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Talent Pool',
-      href: '/candidates',
-      icon: (
-        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
         </svg>
       ),
     },

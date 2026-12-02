@@ -15,7 +15,7 @@ const FOOTER_NAV: {
   product: [
     { label: 'Dashboard', href: '/dashboard' },
     { label: 'Jobs', href: '/jobs' },
-    { label: 'Candidates', href: '/candidates' },
+    { label: 'Pipeline', href: '/pipeline' },
     { label: 'Evaluations', href: '/evaluations' },
   ],
   resources: [

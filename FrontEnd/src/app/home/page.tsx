@@ -381,7 +381,7 @@ export default function HomePage() {
                         </span>
                       </div>
                       <button
-                        onClick={() => handleCta('/candidates')}
+                        onClick={() => handleCta('/evaluations')}
                         className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-charcoal to-slate-800 hover:from-brand-orange hover:to-orange-600 text-white font-bold rounded-xl text-xs transition-all duration-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 cursor-pointer"
                       >
                         <span>Audit Full Profile</span>
