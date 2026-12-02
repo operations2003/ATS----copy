@@ -4,7 +4,8 @@ import path from 'path';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { resolveValidCandidateName } from '../services/cvParsingService';
-import { deduplicateRequirements } from '../utils/requirementUtils';
+import { parseJobDescription } from '../services/jdParsingService';
+import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -256,6 +257,44 @@ export const getClientPortalsSnapshot = async (
   return portalCache.filter((p) => orgsMatch(p.organizationId, organizationId));
 };
 
+const buildClientJdRequirements = (jd: ClientJdRecord) => {
+  const explicitReqs = Array.isArray(jd.requirements) ? jd.requirements : [];
+  let sourceReqs = explicitReqs;
+
+  const descText = String(jd.description || '').trim();
+  const hasMeaningfulDesc =
+    descText.length >= 35 && !/^Client Job Description for\s+/i.test(descText);
+
+  if (sourceReqs.length === 0 && hasMeaningfulDesc) {
+    try {
+      const parsed = parseJobDescription(descText, jd.fileName || 'job_description.pdf');
+      if (parsed?.data?.requirements && Array.isArray(parsed.data.requirements)) {
+        sourceReqs = parsed.data.requirements;
+      }
+    } catch (err) {
+      console.warn('[ClientPortals] Failed to parse JD description into requirements:', err);
+    }
+  }
+
+  return deduplicateRequirements(
+    sourceReqs
+      .map((r: any) => {
+        const isMand = Boolean(r.is_mandatory ?? r.isMandatory ?? r.mandatory ?? false);
+        const text = String(r.requirement || r.text || r.name || '').trim();
+        return {
+          requirement: text,
+          category: normalizeCategory(r.category),
+          is_mandatory: isMand,
+          weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : (isMand ? 2.0 : 1.0),
+          evidence_required: Boolean(r.evidence_required ?? r.evidenceRequired ?? isMand),
+          source_evidence: String(r.sourceEvidence || r.source_evidence || text).trim(),
+          needs_verification: Boolean(r.needs_verification ?? r.needsVerification ?? false),
+        };
+      })
+      .filter((r: any) => r.requirement.length > 0)
+  );
+};
+
 /**
  * Ensures a ClientJdRecord has a backing PostgreSQL Job record so any recruiter can upload CVs
  * against it and get deterministic ATS scoring.
@@ -265,10 +304,44 @@ export const ensureJobForClientJd = async (
   jd: ClientJdRecord,
   user?: AuthRequest['user']
 ): Promise<string | undefined> => {
+  const reqList = buildClientJdRequirements(jd);
+  const descText = String(jd.description || '').trim();
+  const hasMeaningfulDesc =
+    descText.length >= 35 && !/^Client Job Description for\s+/i.test(descText);
+
+  const backfillExistingJobIfNeeded = async (existingJob: { id: string; jd_text: string | null; _count: { requirements: number } }) => {
+    try {
+      if ((!existingJob.jd_text || existingJob.jd_text.trim().length < 20) && hasMeaningfulDesc) {
+        await prisma.job.update({
+          where: { id: existingJob.id },
+          data: { jd_text: descText, original_jd: descText },
+        }).catch(() => null);
+      }
+      if (existingJob._count.requirements === 0 && reqList.length > 0) {
+        await prisma.requirement.createMany({
+          data: reqList.map((r: any) => ({
+            job_id: existingJob.id,
+            requirement: r.requirement,
+            category: r.category,
+            weight: r.weight,
+            is_mandatory: r.is_mandatory,
+            evidence_required: r.evidence_required,
+            source_evidence: r.source_evidence,
+            needs_verification: r.needs_verification,
+          })),
+        }).catch(() => null);
+      }
+    } catch {}
+    return existingJob.id;
+  };
+
   const existingJobId = jd.jobId || (isUuid(jd.id) ? jd.id : undefined);
   if (existingJobId && isUuid(existingJobId)) {
-    const found = await prisma.job.findUnique({ where: { id: existingJobId }, select: { id: true } }).catch(() => null);
-    if (found) return found.id;
+    const found = await prisma.job.findUnique({
+      where: { id: existingJobId },
+      select: { id: true, jd_text: true, _count: { select: { requirements: true } } },
+    }).catch(() => null);
+    if (found) return backfillExistingJobIfNeeded(found);
   }
 
   // Try finding an existing Job by client + position
@@ -284,9 +357,9 @@ export const ensureJobForClientJd = async (
           }
         : {}),
     },
-    select: { id: true },
+    select: { id: true, jd_text: true, _count: { select: { requirements: true } } },
   }).catch(() => null);
-  if (matchedByTitle) return matchedByTitle.id;
+  if (matchedByTitle) return backfillExistingJobIfNeeded(matchedByTitle);
 
   let creatorUserId: string | undefined =
     user?.userId && isUuid(user.userId)
@@ -311,22 +384,6 @@ export const ensureJobForClientJd = async (
 
   if (!creatorUserId || !isUuid(creatorUserId)) return undefined;
 
-  const reqList = Array.isArray(jd.requirements)
-    ? deduplicateRequirements(
-        jd.requirements
-          .map((r: any) => ({
-            requirement: String(r.requirement || r.text || '').trim(),
-            category: r.category ? String(r.category).trim() : 'Skill',
-            is_mandatory: Boolean(r.is_mandatory ?? r.mandatory ?? false),
-            weight: typeof r.weight === 'number' ? r.weight : Boolean(r.is_mandatory ?? r.mandatory) ? 2.0 : 1.0,
-            evidence_required: Boolean(r.evidence_required ?? false),
-            source_evidence: String(r.sourceEvidence || r.source_evidence || r.requirement || r.text || '').trim(),
-            needs_verification: false,
-          }))
-          .filter((r: any) => r.requirement.length > 0)
-      )
-    : [];
-
   try {
     const resolvedOrgId = portal.organizationId || user?.organizationId || 'org-tasknera';
     const createdJob = await prisma.job.create({
@@ -336,7 +393,8 @@ export const ensureJobForClientJd = async (
         location: jd.location ? String(jd.location).trim() : 'Remote / Hybrid',
         work_mode: jd.workMode || jd.mode || 'Hybrid',
         salary: jd.salary || 'Competitive Market Rate',
-        jd_text: jd.description || '',
+        jd_text: descText,
+        original_jd: hasMeaningfulDesc ? descText : undefined,
         jd_file_url: jd.fileName || undefined,
         status: 'active',
         created_by: creatorUserId,
@@ -889,6 +947,11 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
     for (const newJd of incomingJds) {
       if (!newJd || !newJd.title) continue;
       const resolvedJobId = await ensureJobForClientJd(portal, newJd, undefined);
+      const builtReqs = buildClientJdRequirements(newJd);
+      const mandatoryCount =
+        builtReqs.length > 0
+          ? builtReqs.filter((r: any) => r.is_mandatory).length
+          : (newJd.mandatoryRequirementsCount ?? 0);
       const normalizedRecord: ClientJdRecord = {
         id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         jobId: resolvedJobId || newJd.jobId,
@@ -901,8 +964,9 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
         status: newJd.status || 'Open for CV Submissions',
         assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
         createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-        mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
-        totalRequirementsCount: newJd.totalRequirementsCount || 6,
+        mandatoryRequirementsCount: mandatoryCount,
+        totalRequirementsCount: builtReqs.length > 0 ? builtReqs.length : (newJd.totalRequirementsCount ?? 0),
+        requirements: builtReqs,
         uploadedBy: 'CLIENT',
         fileName: newJd.fileName,
       };
@@ -957,6 +1021,11 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
       if (!newJd || !newJd.title) continue;
 
       const resolvedJobId = await ensureJobForClientJd(portal, newJd, req.user);
+      const builtReqs = buildClientJdRequirements(newJd);
+      const mandatoryCount =
+        builtReqs.length > 0
+          ? builtReqs.filter((r: any) => r.is_mandatory).length
+          : (newJd.mandatoryRequirementsCount ?? 0);
       const normalizedRecord: ClientJdRecord = {
         id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         jobId: resolvedJobId || newJd.jobId,
@@ -969,8 +1038,9 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         status: newJd.status || 'Open for CV Submissions',
         assignedRecruiter: newJd.assignedRecruiter || portal.assignedMember || 'All Recruiters',
         createdAt: newJd.createdAt || new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-        mandatoryRequirementsCount: newJd.mandatoryRequirementsCount || 3,
-        totalRequirementsCount: newJd.totalRequirementsCount || 6,
+        mandatoryRequirementsCount: mandatoryCount,
+        totalRequirementsCount: builtReqs.length > 0 ? builtReqs.length : (newJd.totalRequirementsCount ?? 0),
+        requirements: builtReqs,
         uploadedBy: 'ADMIN',
         uploadedByName: newJd.uploadedByName || req.user?.email || 'Admin',
         fileName: newJd.fileName,

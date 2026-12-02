@@ -6,6 +6,7 @@ import { useRouter, useParams } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
+import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 const SUPPORTED_CATEGORIES = [
   'Experience',
@@ -158,7 +159,7 @@ export default function RequirementsReviewPage() {
       try {
         setLoading(true);
         setErrorMsg('');
-        const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+        const backendUrl = getResolvedBackendUrl();
         const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
 
         const headers = {
@@ -167,10 +168,10 @@ export default function RequirementsReviewPage() {
 
         // 1. Fetch Job Metadata
         const jobRes = await fetch(`${backendUrl}/jobs/${jobId}`, { headers });
-        const jobData = await jobRes.json();
+        const jobData = await jobRes.json().catch(() => ({}));
 
         if (jobRes.ok && jobData.job) {
-          setJobTitle(jobData.job.position || 'Job Specification');
+          setJobTitle(jobData.job.position || jobData.job.title || 'Job Specification');
           setClientName(jobData.job.client || '');
           setNormalizedJd(jobData.job.normalized_jd || jobData.job.normalizedJd || null);
           setOriginalJdText(jobData.job.original_jd || jobData.job.jd_text || '');
@@ -179,58 +180,56 @@ export default function RequirementsReviewPage() {
 
         // 2. Fetch Requirements from Backend API
         const reqRes = await fetch(`${backendUrl}/jobs/${jobId}/requirements`, { headers });
-        const reqData = await reqRes.json();
+        const reqData = await reqRes.json().catch(() => ({}));
 
-        if (reqRes.ok && reqData.success && Array.isArray(reqData.requirements)) {
-          const apiReqs: RequirementItem[] = reqData.requirements.map((r: any) => ({
-            id: r.id,
-            jobId: r.jobId || jobId,
-            requirement: r.requirement,
-            category: r.category || 'Other',
-            type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-            sourceSection: r.sourceSection || '',
-            weight: typeof r.weight === 'number' ? r.weight : 1.0,
-            isMandatory: Boolean(r.isMandatory ?? r.is_mandatory),
-            evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
-            recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
-            sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement,
-            needsVerification: Boolean(r.needsVerification ?? r.needs_verification)
-          }));
+        const mapReqItem = (r: any, idx: number): RequirementItem => ({
+          id: r.id || `req-${idx + 1}`,
+          jobId: r.jobId || jobId,
+          requirement: String(r.requirement || r.text || r.name || '').trim(),
+          category: r.category || 'Other',
+          type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
+          sourceSection: r.sourceSection || '',
+          weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
+          isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
+          evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
+          recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
+          sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
+          needsVerification: Boolean(r.needsVerification ?? r.needs_verification)
+        });
 
+        if (reqRes.ok && reqData.success && Array.isArray(reqData.requirements) && reqData.requirements.length > 0) {
+          const apiReqs = reqData.requirements.map(mapReqItem).filter((r: RequirementItem) => r.requirement.length > 0);
           setRequirements(deduplicateRequirementItems(apiReqs));
           if (Array.isArray(reqData.warnings)) {
             setWarnings(reqData.warnings);
           }
-        } else if (jobData.job?.requirements && Array.isArray(jobData.job.requirements) && jobData.job.requirements.length > 0) {
-          // Fallback to job nested requirements if GET /requirements endpoint returned empty
-          const fallbackReqs: RequirementItem[] = jobData.job.requirements.map((r: any, idx: number) => ({
-            id: r.id || `req-${idx}`,
-            jobId: jobId,
-            requirement: r.requirement,
-            category: r.category || 'Other',
-            type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-            sourceSection: r.sourceSection || '',
-            weight: typeof r.weight === 'number' ? r.weight : 1.0,
-            isMandatory: Boolean(r.is_mandatory ?? r.isMandatory),
-            evidenceRequired: Boolean(r.evidence_required ?? r.evidenceRequired),
-            recruiterConfirmed: Boolean(r.recruiter_confirmed ?? r.recruiterConfirmed),
-            sourceEvidence: r.source_evidence || r.sourceEvidence || r.requirement,
-            needsVerification: Boolean(r.needs_verification ?? r.needsVerification)
-          }));
+        } else if (Array.isArray(jobData.job?.requirements) && jobData.job.requirements.length > 0) {
+          const fallbackReqs = jobData.job.requirements.map(mapReqItem).filter((r: RequirementItem) => r.requirement.length > 0);
           setRequirements(deduplicateRequirementItems(fallbackReqs));
-        } else {
-          // Provide rich sample requirements if no records found
-          const sample = DEFAULT_SAMPLE_REQUIREMENTS[jobId] || DEFAULT_SAMPLE_REQUIREMENTS['default'];
+        } else if (jobId === 'jd-1' && DEFAULT_SAMPLE_REQUIREMENTS[jobId]) {
+          const sample = DEFAULT_SAMPLE_REQUIREMENTS[jobId];
           setJobTitle(prev => prev === 'Job Specification' ? sample.title : prev);
           setClientName(prev => !prev ? sample.client : prev);
           setRequirements(deduplicateRequirementItems(sample.reqs));
+        } else {
+          setRequirements([]);
+          if (!reqRes.ok) {
+            setErrorMsg(reqData?.error || `Failed to fetch criteria for this requisition (HTTP ${reqRes.status}).`);
+          } else if (Array.isArray(reqData?.warnings)) {
+            setWarnings(reqData.warnings);
+          }
         }
       } catch (err: any) {
-        console.error('Error fetching job requirements, using fallback data:', err);
-        const sample = DEFAULT_SAMPLE_REQUIREMENTS[jobId] || DEFAULT_SAMPLE_REQUIREMENTS['default'];
-        setJobTitle(prev => prev === 'Job Specification' ? sample.title : prev);
-        setClientName(prev => !prev ? sample.client : prev);
-        setRequirements(deduplicateRequirementItems(sample.reqs));
+        console.error('Error fetching job requirements:', err);
+        if (jobId === 'jd-1' && DEFAULT_SAMPLE_REQUIREMENTS[jobId]) {
+          const sample = DEFAULT_SAMPLE_REQUIREMENTS[jobId];
+          setJobTitle(prev => prev === 'Job Specification' ? sample.title : prev);
+          setClientName(prev => !prev ? sample.client : prev);
+          setRequirements(deduplicateRequirementItems(sample.reqs));
+        } else {
+          setRequirements([]);
+          setErrorMsg(err?.message || 'Unable to connect to server while fetching job criteria.');
+        }
       } finally {
         setLoading(false);
       }
@@ -244,7 +243,7 @@ export default function RequirementsReviewPage() {
     try {
       setIsNormalizing(true);
       setErrorMsg('');
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       const res = await fetch(`${backendUrl}/jobs/${jobId}/normalize-ai`, {
         method: 'POST',
@@ -289,7 +288,7 @@ export default function RequirementsReviewPage() {
 
     // Optional API call to delete single item if exists on backend
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const authToken = token || localStorage.getItem('tasknera_token');
       await fetch(`${backendUrl}/jobs/${jobId}/requirements/${id}`, {
         method: 'DELETE',
@@ -372,7 +371,7 @@ export default function RequirementsReviewPage() {
     setIsSaving(true);
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+      const backendUrl = getResolvedBackendUrl();
       const authToken = token || localStorage.getItem('tasknera_token');
 
       const payload = {

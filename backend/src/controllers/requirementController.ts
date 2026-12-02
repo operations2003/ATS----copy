@@ -11,21 +11,177 @@ import {
   SUPPORTED_CATEGORIES
 } from '../utils/requirementUtils';
 import { GLOBAL_JOB_STORE } from './jobController';
+import { getClientPortalsSnapshot, ensureJobForClientJd } from './clientPortalController';
+import { parseJobDescription } from '../services/jdParsingService';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
+
+const isSameOrg = (orgA?: string | null, orgB?: string | null): boolean => {
+  const a = String(orgA || 'org-tasknera').trim();
+  const b = String(orgB || 'org-tasknera').trim();
+  if (a === b) return true;
+  return INTERNAL_ORG_IDS.includes(a) && INTERNAL_ORG_IDS.includes(b);
+};
+
+const isSuperAdminAccount = (userRole?: string, userEmail?: string): boolean => {
+  const role = String(userRole || '').toUpperCase().trim();
+  const email = String(userEmail || '').toLowerCase().trim();
+  return (
+    role === 'SUPER_ADMIN' ||
+    email === 'operations@tasknera.com' ||
+    email === 'admin@gmail.com' ||
+    email === 'demo@gmail.com'
+  );
+};
 
 const parseParam = (param: string | string[] | undefined): string => {
   if (Array.isArray(param)) return param[0] || '';
   return param || '';
 };
 
+/** Resolve non-UUID Client Portal JD IDs to their backing PostgreSQL Job UUID and portal JD metadata. */
+async function resolveClientPortalJd(
+  rawJobId: string,
+  userRole?: string,
+  userOrgId?: string,
+  userEmail?: string,
+  materializeIfMissing: boolean = false,
+  user?: AuthRequest['user']
+): Promise<{ jobId?: string; portal?: any; matchedJd?: any }> {
+  if (!rawJobId) return {};
+  try {
+    const isSuper = isSuperAdminAccount(userRole, userEmail);
+    const portals = await getClientPortalsSnapshot(userOrgId, isSuper);
+    for (const portal of portals) {
+      const matchedJd = (portal.jds || []).find(
+        (j) => j.id === rawJobId || j.jobId === rawJobId
+      );
+      if (!matchedJd) continue;
+      let resolvedUuid =
+        matchedJd.jobId && UUID_REGEX.test(matchedJd.jobId)
+          ? matchedJd.jobId
+          : UUID_REGEX.test(matchedJd.id)
+          ? matchedJd.id
+          : undefined;
+
+      if (!resolvedUuid && materializeIfMissing) {
+        resolvedUuid = await ensureJobForClientJd(portal, matchedJd, user);
+      }
+      return { jobId: resolvedUuid, portal, matchedJd };
+    }
+  } catch (err) {
+    console.warn('[Requirements] Client portal lookup failed:', err);
+  }
+  return {};
+}
+
+/** Unpack Gemini normalized_jd requirements (including experience) into API format. */
+function unpackNormalizedJdRequirements(normJd: any, jobId: string): any[] {
+  if (!normJd || (!normJd.mandatory_requirements && !normJd.preferred_requirements)) return [];
+  const unpackedReqs: any[] = [];
+  const mand = Array.isArray(normJd.mandatory_requirements) ? normJd.mandatory_requirements : [];
+  const pref = Array.isArray(normJd.preferred_requirements) ? normJd.preferred_requirements : [];
+
+  mand.forEach((m: any, idx: number) => {
+    const text = String(m?.name || m?.requirement || '').trim();
+    if (!text) return;
+    unpackedReqs.push({
+      id: `req-norm-m-${idx + 1}`,
+      jobId,
+      requirement: text,
+      category: normalizeCategory(m.category),
+      weight: typeof m.weight === 'number' ? m.weight : 2.0,
+      isMandatory: true,
+      evidenceRequired: true,
+      recruiterConfirmed: false,
+      sourceEvidence: m.description || m.context || text,
+      needsVerification: false
+    });
+  });
+
+  pref.forEach((p: any, idx: number) => {
+    const text = String(p?.name || p?.requirement || '').trim();
+    if (!text) return;
+    unpackedReqs.push({
+      id: `req-norm-p-${idx + 1}`,
+      jobId,
+      requirement: text,
+      category: normalizeCategory(p.category),
+      weight: typeof p.weight === 'number' ? p.weight : 1.0,
+      isMandatory: false,
+      evidenceRequired: false,
+      recruiterConfirmed: false,
+      sourceEvidence: p.description || p.context || text,
+      needsVerification: false
+    });
+  });
+
+  if (normJd.experience?.minimum_years) {
+    const min = normJd.experience.minimum_years;
+    const max = normJd.experience.maximum_years;
+    const expLabel = max ? `${min}-${max} years overall professional experience` : `${min}+ years overall professional experience`;
+    unpackedReqs.unshift({
+      id: 'req-norm-overall-exp',
+      jobId,
+      requirement: expLabel,
+      category: 'Experience',
+      weight: 2.0,
+      isMandatory: true,
+      evidenceRequired: true,
+      recruiterConfirmed: false,
+      sourceEvidence: normJd.experience.description || expLabel,
+      needsVerification: false
+    });
+  }
+
+  return deduplicateRequirements(unpackedReqs);
+}
+
+/** Format raw/client-stored requirement objects into the UI/API shape. */
+function mapAnyRequirementItem(r: any, jobId: string, idx: number): any {
+  const isMand = Boolean(r.is_mandatory ?? r.isMandatory ?? r.mandatory);
+  const text = String(r.requirement || r.text || r.name || '').trim();
+  return {
+    id: r.id || `req-${jobId}-${idx + 1}`,
+    jobId,
+    requirement: text,
+    category: normalizeCategory(r.category),
+    type: r.type || (r.category === 'Hiring Criteria' || r.sourceSection === 'Top Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
+    sourceSection: r.sourceSection || '',
+    weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : (isMand ? 2.0 : 1.0),
+    isMandatory: isMand,
+    evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required ?? isMand),
+    recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed ?? false),
+    sourceEvidence: String(r.sourceEvidence || r.source_evidence || text).trim(),
+    needsVerification: Boolean(r.needsVerification ?? r.needs_verification ?? false)
+  };
+}
+
 /**
  * Helper to check if job exists and validate access for authenticated recruiters/members
  */
-async function findUserJob(jobIdParam: string | string[] | undefined, userId: string, userRole?: string, userOrgId?: string) {
-  const jobId = parseParam(jobIdParam);
-  if (!jobId || !UUID_REGEX.test(jobId)) {
-    return { error: 'Invalid Job ID format. Must be a valid UUID.', status: 400, jobId: '' };
+async function findUserJob(
+  jobIdParam: string | string[] | undefined,
+  userId: string,
+  userRole?: string,
+  userOrgId?: string,
+  userEmail?: string,
+  user?: AuthRequest['user']
+) {
+  const rawJobId = parseParam(jobIdParam);
+  if (!rawJobId) {
+    return { error: 'Job ID is required.', status: 400, jobId: '' };
+  }
+
+  let jobId = rawJobId;
+  if (!UUID_REGEX.test(jobId)) {
+    const resolved = await resolveClientPortalJd(jobId, userRole, userOrgId, userEmail, true, user);
+    if (resolved.jobId && UUID_REGEX.test(resolved.jobId)) {
+      jobId = resolved.jobId;
+    } else {
+      return { error: 'Invalid Job ID format. Must be a valid UUID.', status: 400, jobId: '' };
+    }
   }
 
   const job = await prisma.job.findUnique({
@@ -33,44 +189,47 @@ async function findUserJob(jobIdParam: string | string[] | undefined, userId: st
     include: { user: { select: { role: true, email: true } } }
   });
 
-  if (!job) {
+  const memJob = !job ? GLOBAL_JOB_STORE.get(jobId) : null;
+  const resolvedJobRecord: any = job || memJob;
+
+  if (!resolvedJobRecord) {
     return { error: `Job with ID "${jobId}" not found.`, status: 404, jobId };
   }
 
-  const isSuperAdmin = userRole === 'SUPER_ADMIN';
+  const isSuperAdmin = isSuperAdminAccount(userRole, userEmail);
   const isClientAdmin = userRole === 'CLIENT_ADMIN' || userRole === 'ADMIN';
 
   // Multi-tenant check: Non-super-admin users can never access jobs of another organization
-  if (!isSuperAdmin && job.organizationId && userOrgId && job.organizationId !== userOrgId) {
+  if (!isSuperAdmin && resolvedJobRecord.organizationId && userOrgId && !isSameOrg(resolvedJobRecord.organizationId, userOrgId)) {
     return { error: 'Forbidden: You do not have access to requisitions of another organization.', status: 403, jobId };
   }
 
   // Enforce RBAC: Non-admin recruiters have access to requirements of JDs they created OR JDs uploaded by Admin/Super Admin for their organization
-  if (!isSuperAdmin && !isClientAdmin && job.created_by !== userId) {
-    const creatorRole = (job as any).user?.role;
-    const isJobAdminCreated = creatorRole === 'SUPER_ADMIN' || creatorRole === 'CLIENT_ADMIN' || creatorRole === 'ADMIN' || (job as any).user?.email === 'operations@tasknera.com' || (job as any).user?.email === 'admin@gmail.com';
+  if (!isSuperAdmin && !isClientAdmin && resolvedJobRecord.created_by && resolvedJobRecord.created_by !== userId) {
+    const creatorRole = String(resolvedJobRecord.user?.role || '').toUpperCase().trim();
+    const creatorEmail = String(resolvedJobRecord.user?.email || '').toLowerCase().trim();
+    const isJobAdminCreated =
+      creatorRole === 'SUPER_ADMIN' ||
+      creatorRole === 'CLIENT_ADMIN' ||
+      creatorRole === 'ADMIN' ||
+      creatorEmail === 'operations@tasknera.com' ||
+      creatorEmail === 'admin@gmail.com' ||
+      creatorEmail === 'demo@gmail.com';
     if (!isJobAdminCreated) {
       return { error: 'Forbidden: You only have access to requirements for your own job requisitions.', status: 403, jobId };
     }
   }
 
-  return { job, jobId };
+  return { job: resolvedJobRecord, jobId };
 }
 
-const DUMMY_FALLBACK_REQS: Record<string, any[]> = {
+const DEMO_SAMPLE_REQS: Record<string, any[]> = {
   'jd-1': [
     { id: 'req-1', jobId: 'jd-1', requirement: 'Minimum 5+ years hands-on SAP CO (Controlling) & FICO configuration experience', category: 'Experience', weight: 2.0, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Required 5+ years SAP CO experience with Product Costing and CO-PA' },
     { id: 'req-2', jobId: 'jd-1', requirement: 'Proven experience leading at least 2 full-lifecycle SAP S/4HANA migration projects', category: 'Technical Skill', weight: 1.5, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Led minimum 2 S/4HANA migration cycles' },
     { id: 'req-3', jobId: 'jd-1', requirement: 'In-depth expertise in SAP CO-PA (Profitability Analysis) and Material Ledger', category: 'Functional Skill', weight: 1.5, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Expertise in CO-PA and ML integration' },
     { id: 'req-4', jobId: 'jd-1', requirement: 'Bachelor degree in Computer Science, Finance, Accounting, or equivalent field', category: 'Education', weight: 1.0, isMandatory: false, evidenceRequired: false, recruiterConfirmed: true, sourceEvidence: 'BS in CS or Finance' },
     { id: 'req-5', jobId: 'jd-1', requirement: 'Official SAP Certified Application Associate - SAP S/4HANA for Management Accounting', category: 'Certification', weight: 1.2, isMandatory: false, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'SAP CO certification preferred' }
-  ],
-  'default': [
-    { id: 'req-d1', jobId: 'default', requirement: '7+ years professional experience with React 19, TypeScript, and modern Next.js App Router', category: 'Technical Skill', weight: 2.0, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: '7+ yrs React/TypeScript' },
-    { id: 'req-d2', jobId: 'default', requirement: 'Demonstrated architectural experience with high-throughput distributed systems & micro-frontends', category: 'Technology', weight: 1.8, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Distributed systems & microfrontends architecture' },
-    { id: 'req-d3', jobId: 'default', requirement: 'Hands-on experience designing and operating REST/GraphQL APIs with Node.js and PostgreSQL', category: 'Technical Skill', weight: 1.5, isMandatory: true, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Node.js & PostgreSQL APIs' },
-    { id: 'req-d4', jobId: 'default', requirement: 'Experience with AWS/GCP cloud infrastructure, Docker, CI/CD pipelines and automated testing', category: 'Tool', weight: 1.2, isMandatory: false, evidenceRequired: true, recruiterConfirmed: true, sourceEvidence: 'Cloud CI/CD & Docker experience' },
-    { id: 'req-d5', jobId: 'default', requirement: 'Bachelor or Master degree in Computer Science, Software Engineering or related technical field', category: 'Education', weight: 1.0, isMandatory: false, evidenceRequired: false, recruiterConfirmed: true, sourceEvidence: 'BS/MS in CS or equivalent' }
   ]
 };
 
@@ -80,105 +239,160 @@ const DUMMY_FALLBACK_REQS: Record<string, any[]> = {
 export const getRequirements = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const rawJobId = parseParam(req.params.jobId);
+    const isSuper = isSuperAdminAccount(req.user?.role, req.user?.email);
 
-    // Validate access to job if UUID
-    if (rawJobId && UUID_REGEX.test(rawJobId) && req.user) {
-      const check = await findUserJob(rawJobId, req.user.userId, req.user.role, req.user.organizationId);
+    // Explicitly reserved demo ID only — never return fake React/SAP defaults for real jobs
+    if (DEMO_SAMPLE_REQS[rawJobId]) {
+      res.status(200).json({
+        success: true,
+        requirements: DEMO_SAMPLE_REQS[rawJobId]
+      });
+      return;
+    }
+
+    let resolvedJobId = UUID_REGEX.test(rawJobId) ? rawJobId : '';
+    let portalMatch = await resolveClientPortalJd(
+      rawJobId,
+      req.user?.role,
+      req.user?.organizationId,
+      req.user?.email,
+      false,
+      req.user
+    );
+
+    if (!resolvedJobId && portalMatch.jobId) {
+      resolvedJobId = portalMatch.jobId;
+    }
+
+    // Validate access to job if UUID exists in DB
+    if (resolvedJobId && UUID_REGEX.test(resolvedJobId) && req.user) {
+      const check = await findUserJob(resolvedJobId, req.user.userId, req.user.role, req.user.organizationId, req.user.email, req.user);
       if (check.error) {
         res.status(check.status || 400).json({ error: check.error });
         return;
       }
     }
 
-    // If matching fallback dummy ID
-    if (DUMMY_FALLBACK_REQS[rawJobId]) {
-      res.status(200).json({
-        success: true,
-        requirements: DUMMY_FALLBACK_REQS[rawJobId]
-      });
-      return;
-    }
-
     let formattedReqs: any[] = [];
-    try {
-      if (rawJobId && UUID_REGEX.test(rawJobId)) {
+    let fromDbRows = false;
+
+    // 1. Read persisted PostgreSQL Requirement rows
+    if (resolvedJobId && UUID_REGEX.test(resolvedJobId)) {
+      try {
         const dbRequirements = await prisma.requirement.findMany({
-          where: { job_id: rawJobId },
+          where: { job_id: resolvedJobId },
           orderBy: { created_at: 'asc' }
         });
         if (dbRequirements && dbRequirements.length > 0) {
           formattedReqs = deduplicateRequirements(dbRequirements.map(formatRequirementObject));
+          fromDbRows = true;
         }
+      } catch (dbErr) {
+        console.warn('[Get Requirements] Database read failed:', dbErr);
       }
-    } catch (dbErr) {
-      console.warn('[Get Requirements] Database read failed; using fallback:', dbErr);
     }
 
-    // Check GLOBAL_JOB_STORE or job.normalized_jd if DB had no rows
-    if (!formattedReqs || formattedReqs.length === 0) {
-      const storedJob = GLOBAL_JOB_STORE.get(rawJobId);
+    // 2. Check GLOBAL_JOB_STORE
+    if (formattedReqs.length === 0) {
+      const storedJob = GLOBAL_JOB_STORE.get(rawJobId) || (resolvedJobId ? GLOBAL_JOB_STORE.get(resolvedJobId) : null);
       if (storedJob && Array.isArray(storedJob.requirements) && storedJob.requirements.length > 0) {
-        formattedReqs = deduplicateRequirements(storedJob.requirements.map(formatRequirementObject));
-      } else {
-        // Try reading Job record from DB to check for normalized_jd
-        if (rawJobId && UUID_REGEX.test(rawJobId)) {
-          try {
-            const dbJob = await prisma.job.findUnique({
-              where: { id: rawJobId },
-              select: { normalized_jd: true, position: true }
-            });
-            const normJd: any = dbJob?.normalized_jd;
-            if (normJd && (normJd.mandatory_requirements || normJd.preferred_requirements)) {
-              const unpackedReqs: any[] = [];
-              const mand = Array.isArray(normJd.mandatory_requirements) ? normJd.mandatory_requirements : [];
-              const pref = Array.isArray(normJd.preferred_requirements) ? normJd.preferred_requirements : [];
+        formattedReqs = deduplicateRequirements(
+          storedJob.requirements
+            .map((r: any, idx: number) => mapAnyRequirementItem(r, resolvedJobId || rawJobId, idx))
+            .filter((r: any) => r.requirement.length > 0)
+        );
+      }
+    }
 
-              mand.forEach((m: any, idx: number) => {
-                unpackedReqs.push({
-                  id: `req-norm-m-${idx + 1}`,
-                  jobId: rawJobId,
-                  requirement: m.name || m.requirement,
-                  category: normalizeCategory(m.category),
-                  weight: typeof m.weight === 'number' ? m.weight : 2.0,
-                  isMandatory: true,
-                  evidenceRequired: false,
-                  recruiterConfirmed: false,
-                  sourceEvidence: m.description || m.context || m.name,
-                  needsVerification: false
-                });
-              });
+    // 3. Check Client Portal JD record requirements
+    if (formattedReqs.length === 0 && Array.isArray(portalMatch.matchedJd?.requirements) && portalMatch.matchedJd.requirements.length > 0) {
+      formattedReqs = deduplicateRequirements(
+        portalMatch.matchedJd.requirements
+          .map((r: any, idx: number) => mapAnyRequirementItem(r, resolvedJobId || rawJobId, idx))
+          .filter((r: any) => r.requirement.length > 0)
+      );
+    }
 
-              pref.forEach((p: any, idx: number) => {
-                unpackedReqs.push({
-                  id: `req-norm-p-${idx + 1}`,
-                  jobId: rawJobId,
-                  requirement: p.name || p.requirement,
-                  category: normalizeCategory(p.category),
-                  weight: typeof p.weight === 'number' ? p.weight : 1.0,
-                  isMandatory: false,
-                  evidenceRequired: false,
-                  recruiterConfirmed: false,
-                  sourceEvidence: p.description || p.context || p.name,
-                  needsVerification: false
-                });
-              });
+    // 4. Inspect PostgreSQL Job (normalized_jd, original_jd, jd_text) or Client Portal JD description
+    let dbJob: { normalized_jd: any; original_jd: string | null; jd_text: string | null; jd_file_url: string | null } | null = null;
+    if (formattedReqs.length === 0 && resolvedJobId && UUID_REGEX.test(resolvedJobId)) {
+      try {
+        dbJob = await prisma.job.findUnique({
+          where: { id: resolvedJobId },
+          select: { normalized_jd: true, original_jd: true, jd_text: true, jd_file_url: true }
+        });
+      } catch {}
 
-              if (unpackedReqs.length > 0) {
-                formattedReqs = deduplicateRequirements(unpackedReqs);
-              }
-            }
-          } catch {}
+      if (dbJob?.normalized_jd) {
+        const unpacked = unpackNormalizedJdRequirements(dbJob.normalized_jd, resolvedJobId);
+        if (unpacked.length > 0) {
+          formattedReqs = unpacked;
         }
       }
     }
 
-    if (!formattedReqs || formattedReqs.length === 0) {
-      formattedReqs = deduplicateRequirements(DUMMY_FALLBACK_REQS['default']);
-    } else {
-      formattedReqs = deduplicateRequirements(formattedReqs);
+    // 5. Fallback to deterministic JD parsing if the Job has raw JD text stored
+    if (formattedReqs.length === 0) {
+      const rawTextCandidate = String(
+        dbJob?.original_jd ||
+        dbJob?.jd_text ||
+        portalMatch.matchedJd?.description ||
+        ''
+      ).trim();
+
+      const isMeaningfulJdText =
+        rawTextCandidate.length >= 35 &&
+        !/^Client Job Description for\s+/i.test(rawTextCandidate);
+
+      if (isMeaningfulJdText) {
+        try {
+          const parsed = parseJobDescription(
+            rawTextCandidate,
+            dbJob?.jd_file_url || portalMatch.matchedJd?.fileName || 'job_description.pdf'
+          );
+          if (parsed?.data?.requirements && Array.isArray(parsed.data.requirements) && parsed.data.requirements.length > 0) {
+            formattedReqs = deduplicateRequirements(
+              parsed.data.requirements
+                .map((r: any, idx: number) => mapAnyRequirementItem(r, resolvedJobId || rawJobId, idx))
+                .filter((r: any) => r.requirement.length > 0)
+            );
+          }
+        } catch (parseErr) {
+          console.warn('[Get Requirements] Deterministic JD text parsing failed:', parseErr);
+        }
+      }
+    }
+
+    // Persist recovered requirements into PostgreSQL so edits/confirmations work seamlessly
+    if (!fromDbRows && formattedReqs.length > 0 && resolvedJobId && UUID_REGEX.test(resolvedJobId) && dbJob) {
+      try {
+        const created = await Promise.all(
+          formattedReqs.map((r: any) =>
+            prisma.requirement.create({
+              data: {
+                job_id: resolvedJobId,
+                requirement: String(r.requirement).trim(),
+                category: normalizeCategory(r.category),
+                weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : (r.isMandatory ? 2.0 : 1.0),
+                is_mandatory: Boolean(r.isMandatory),
+                evidence_required: Boolean(r.evidenceRequired),
+                recruiter_confirmed: Boolean(r.recruiterConfirmed),
+                source_evidence: String(r.sourceEvidence || r.requirement).trim(),
+                needs_verification: Boolean(r.needsVerification)
+              }
+            })
+          )
+        );
+        formattedReqs = created.map(formatRequirementObject);
+      } catch (persistErr) {
+        console.warn('[Get Requirements] Non-fatal requirement backfill failed:', persistErr);
+      }
     }
 
     const warnings = detectDuplicateRequirements(formattedReqs);
+    if (formattedReqs.length === 0 && !isSuper) {
+      warnings.push('No structured criteria were found on this requisition yet.');
+    }
 
     res.status(200).json({
       success: true,
@@ -187,7 +401,7 @@ export const getRequirements = async (req: AuthRequest, res: Response): Promise<
     });
   } catch (error: any) {
     console.error('[Get Requirements Error]', error);
-    res.status(200).json({ success: true, requirements: DUMMY_FALLBACK_REQS['default'] });
+    res.status(500).json({ success: false, error: 'Failed to load job requirements', requirements: [] });
   }
 };
 
@@ -201,7 +415,7 @@ export const createRequirement = async (req: AuthRequest, res: Response): Promis
       return;
     }
 
-    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId);
+    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId, req.user.email, req.user);
     if (check.error) {
       res.status(check.status || 400).json({ error: check.error });
       return;
@@ -274,7 +488,7 @@ export const updateRequirement = async (req: AuthRequest, res: Response): Promis
       return;
     }
 
-    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId);
+    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId, req.user.email, req.user);
     if (check.error) {
       res.status(check.status || 400).json({ error: check.error });
       return;
@@ -359,7 +573,7 @@ export const deleteRequirement = async (req: AuthRequest, res: Response): Promis
       return;
     }
 
-    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId);
+    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId, req.user.email, req.user);
     if (check.error) {
       res.status(check.status || 400).json({ error: check.error });
       return;
@@ -405,7 +619,7 @@ export const confirmRequirements = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId);
+    const check = await findUserJob(req.params.jobId, req.user.userId, req.user.role, req.user.organizationId, req.user.email, req.user);
     if (check.error) {
       res.status(check.status || 400).json({ error: check.error });
       return;

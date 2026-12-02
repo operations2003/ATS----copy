@@ -867,6 +867,57 @@ export default function ClientsPage() {
     setClientModalOpen(true);
   };
 
+  const extractParsedJdPayload = (parsed: any) => {
+    const data = parsed?.data || parsed || {};
+    const job = data?.job || {};
+    const meta = data?.metadata || {};
+    const position = String(
+      data?.positionTitle ||
+      job?.positionTitle ||
+      job?.jobTitle ||
+      meta?.positionTitle ||
+      meta?.position ||
+      parsed?.position ||
+      ''
+    ).trim();
+    const location = String(data?.location || job?.location || meta?.location || parsed?.location || '').trim();
+    const rawWorkMode = String(data?.workMode || job?.workMode || meta?.workMode || parsed?.workMode || '').trim();
+    const workMode: 'Remote' | 'Hybrid' | 'Onsite' | '' =
+      rawWorkMode === 'Remote' || rawWorkMode === 'Hybrid' || rawWorkMode === 'Onsite'
+        ? rawWorkMode
+        : '';
+    const salary = String(data?.salary || job?.salary || meta?.salary || meta?.budget || parsed?.salary || '').trim();
+    const description = String(
+      parsed?.normalizedText ||
+      parsed?.rawText ||
+      parsed?.extractedText ||
+      data?.rawText ||
+      ''
+    ).trim();
+    const rawReqs = Array.isArray(data?.requirements)
+      ? data.requirements
+      : Array.isArray(parsed?.requirements)
+      ? parsed.requirements
+      : [];
+    const requirements = rawReqs
+      .map((r: any) => {
+        const isMand = Boolean(r?.isMandatory ?? r?.mandatory ?? r?.is_mandatory ?? false);
+        const text = String(r?.requirement || r?.text || r?.name || '').trim();
+        return {
+          ...r,
+          requirement: text,
+          category: r?.category || 'Technical Skill',
+          isMandatory: isMand,
+          mandatory: isMand,
+          is_mandatory: isMand,
+          weight: typeof r?.weight === 'number' ? r.weight : (isMand ? 2.0 : 1.0),
+          sourceEvidence: String(r?.sourceEvidence || r?.source_evidence || text).trim(),
+        };
+      })
+      .filter((r: any) => r.requirement.length > 0);
+    return { position, location, workMode, salary, description, requirements };
+  };
+
   const handleInitialJdFileSelected = async (file: File | null) => {
     setFormInitialJdFile(file);
     setFormInitialJdMeta(null);
@@ -886,15 +937,16 @@ export default function ClientsPage() {
       });
       if (res.ok) {
         const parsed = await res.json();
-        if (parsed.position?.trim() && !formTargetRole.trim()) {
-          setFormTargetRole(parsed.position.trim());
+        const extracted = extractParsedJdPayload(parsed);
+        if (extracted.position && !formTargetRole.trim()) {
+          setFormTargetRole(extracted.position);
         }
         setFormInitialJdMeta({
-          location: parsed.location?.trim() || 'Remote / Hybrid',
-          workMode: parsed.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsed.workMode) ? parsed.workMode : 'Hybrid',
-          salary: parsed.salary?.trim() || 'Competitive Market Rate',
-          description: parsed.extractedText?.trim() || '',
-          requirements: Array.isArray(parsed.requirements) ? parsed.requirements : [],
+          location: extracted.location || 'Remote / Hybrid',
+          workMode: extracted.workMode || 'Hybrid',
+          salary: extracted.salary || 'Competitive Market Rate',
+          description: extracted.description,
+          requirements: extracted.requirements,
         });
       }
     } catch (err) {
@@ -1012,8 +1064,8 @@ export default function ClientsPage() {
                   salary: formInitialJdMeta?.salary || 'Competitive Market Rate',
                   description: formInitialJdMeta?.description || `Client Job Description for ${jdTitleFinal}`,
                   requirements: reqs,
-                  mandatoryRequirementsCount: reqs.filter((r: any) => r.mandatory || r.is_mandatory).length || 3,
-                  totalRequirementsCount: reqs.length || 6,
+                  mandatoryRequirementsCount: reqs.filter((r: any) => Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory)).length,
+                  totalRequirementsCount: reqs.length,
                   fileName: formInitialJdFile.name,
                   status: 'Open for CV Submissions',
                 },
@@ -1121,14 +1173,13 @@ export default function ClientsPage() {
       });
       if (res.ok) {
         const parsed = await res.json();
-        if (parsed.position?.trim()) setJdTitle(parsed.position.trim());
-        if (parsed.location?.trim()) setJdLocation(parsed.location.trim());
-        if (parsed.workMode && ['Remote', 'Hybrid', 'Onsite'].includes(parsed.workMode)) {
-          setJdMode(parsed.workMode);
-        }
-        if (parsed.salary?.trim()) setJdSalary(parsed.salary.trim());
-        if (parsed.extractedText?.trim()) setJdDescription(parsed.extractedText.trim());
-        if (Array.isArray(parsed.requirements)) setJdParsedReqs(parsed.requirements);
+        const extracted = extractParsedJdPayload(parsed);
+        if (extracted.position) setJdTitle(extracted.position);
+        if (extracted.location) setJdLocation(extracted.location);
+        if (extracted.workMode) setJdMode(extracted.workMode);
+        if (extracted.salary) setJdSalary(extracted.salary);
+        if (extracted.description) setJdDescription(extracted.description);
+        if (extracted.requirements.length > 0) setJdParsedReqs(extracted.requirements);
       }
     } catch (err) {
       console.warn('JD parse preview notice:', err);
@@ -1155,8 +1206,8 @@ export default function ClientsPage() {
         salary: jdSalary.trim() || 'Competitive Market Rate',
         description: jdDescription.trim() || `Client Job Description for ${jdTitle.trim()}`,
         requirements: jdParsedReqs,
-        mandatoryRequirementsCount: jdParsedReqs.filter((r: any) => r.mandatory || r.is_mandatory).length || 3,
-        totalRequirementsCount: jdParsedReqs.length || 6,
+        mandatoryRequirementsCount: jdParsedReqs.filter((r: any) => Boolean(r.isMandatory ?? r.mandatory ?? r.is_mandatory)).length,
+        totalRequirementsCount: jdParsedReqs.length,
         fileName: jdFile?.name || `${jdTitle.trim()}.pdf`,
         status: 'Open for CV Submissions',
       };

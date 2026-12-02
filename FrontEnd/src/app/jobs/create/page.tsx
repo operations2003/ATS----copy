@@ -327,7 +327,7 @@ function CreateJobContent() {
       requirement: newReqText.trim(),
       category: 'General',
       mandatory: newReqMandatory,
-      weight: newReqMandatory ? 5 : 2,
+      weight: newReqMandatory ? 2.0 : 1.0,
       sourceEvidence: 'User added custom requirement'
     };
 
