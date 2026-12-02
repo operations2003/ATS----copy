@@ -268,6 +268,10 @@ function ClientSharePortalContent() {
   const [isLoading, setIsLoading] = useState(true);
   const hasAutoPromptedRef = React.useRef(false);
   const isInitialLoadRef = React.useRef(true);
+  const clientNameRef = React.useRef(clientName);
+  useEffect(() => {
+    clientNameRef.current = clientName;
+  }, [clientName]);
 
   const [expandedDossierIds, setExpandedDossierIds] = useState<Record<string, boolean>>({});
 
@@ -732,7 +736,7 @@ function ClientSharePortalContent() {
 
       try {
         const backendUrl = getResolvedBackendUrl();
-        const res = await fetch(`${backendUrl}/client-portals/share/${token}`);
+        const res = await fetch(`${backendUrl}/client-portals/share/${encodeURIComponent(token)}`);
         if (res.ok) {
           const data = await res.json();
           if (data.success && data.clientPortal) {
@@ -743,6 +747,34 @@ function ClientSharePortalContent() {
             if (p.assignedMember) setAssignedMember(p.assignedMember);
             if (Array.isArray(p.jds)) backendJds = p.jds;
             if (Array.isArray(p.candidates)) backendCands = p.candidates;
+          }
+        } else {
+          // Also support public client-share tokens created via ClientShareCreateModal
+          const shareRes = await fetch(`${backendUrl}/public/client-shares/${encodeURIComponent(token)}`);
+          if (shareRes.ok) {
+            const shareData = await shareRes.json();
+            if (shareData.share) {
+              if (shareData.share.clientName) resolvedClient = shareData.share.clientName;
+              if (shareData.share.job) {
+                backendJds = [
+                  {
+                    id: shareData.share.job.id,
+                    title: shareData.share.job.position,
+                    location: shareData.share.job.location,
+                    workMode: shareData.share.job.workMode,
+                    salary: shareData.share.job.salary,
+                    status: 'Shortlist Delivered',
+                  },
+                ];
+              }
+              if (Array.isArray(shareData.candidates)) {
+                backendCands = shareData.candidates.map((c: any) => ({
+                  ...c,
+                  jobId: shareData.share?.job?.id,
+                  jobTitle: shareData.share?.job?.position,
+                }));
+              }
+            }
           }
         }
       } catch (err) {
@@ -774,12 +806,13 @@ function ClientSharePortalContent() {
         } catch {}
       }
 
+      const prevClientName = clientNameRef.current;
       if (!resolvedClient) {
-        resolvedClient = clientName && clientName !== 'Client Partner' ? clientName : 'Client Partner';
+        resolvedClient = prevClientName && prevClientName !== 'Client Partner' ? prevClientName : 'Client Partner';
       }
       if (resolvedClient && resolvedClient !== 'Client Partner') {
         setClientName(resolvedClient);
-      } else if (!clientName || clientName === 'Client Partner') {
+      } else if (!prevClientName || prevClientName === 'Client Partner') {
         setClientName(resolvedClient);
       }
       if (resolvedContact) {
@@ -1334,7 +1367,7 @@ function ClientSharePortalContent() {
         isInitialLoadRef.current = false;
       }
     }
-  }, [clientParam, contactParam, token, clientName]);
+  }, [clientParam, contactParam, token]);
 
   useEffect(() => {
     loadPortalData(false);
@@ -1688,7 +1721,7 @@ function ClientSharePortalContent() {
   // ─────────────────────────────────────────────────────────────────────────────
   // Action: Save Client Feedback / Status Decision
   // ─────────────────────────────────────────────────────────────────────────────
-  const handleSaveFeedback = (e: React.FormEvent) => {
+  const handleSaveFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!feedbackCandidate) return;
 
@@ -1768,6 +1801,26 @@ function ClientSharePortalContent() {
         }
       );
 
+      // Persist decision/feedback to backend when backed by a public share token
+      if (token && feedbackCandidate?.id) {
+        try {
+          const backendUrl = getResolvedBackendUrl();
+          await fetch(
+            `${backendUrl}/public/client-shares/${encodeURIComponent(token)}/candidates/${encodeURIComponent(feedbackCandidate.id)}/status`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status: feedbackStatus,
+                feedback: feedbackNotes || undefined,
+                rejectionReason: isReject ? feedbackNotes : undefined,
+                updatedBy: feedbackClientName || clientName,
+              }),
+            }
+          ).catch(() => null);
+        } catch {}
+      }
+
       // Add to Activity Feed
       const newActivity: TransparencyActivityItem = {
         id: `act-${Date.now()}`,
@@ -1791,9 +1844,36 @@ function ClientSharePortalContent() {
   // ─────────────────────────────────────────────────────────────────────────────
   // Action: Executive Resume & 30-Point Dossier Download
   // ─────────────────────────────────────────────────────────────────────────────
-  const handleDownloadCandidateCv = (cand: CandidateItem) => {
+  const handleDownloadCandidateCv = async (cand: CandidateItem) => {
     setDownloadingCandidateId(cand.id);
     try {
+      if (token && cand?.id) {
+        try {
+          const backendUrl = getResolvedBackendUrl();
+          const cvRes = await fetch(
+            `${backendUrl}/public/client-shares/${encodeURIComponent(token)}/candidates/${encodeURIComponent(cand.id)}/cv`
+          );
+          if (cvRes.ok) {
+            const fileBlob = await cvRes.blob();
+            if (fileBlob.size > 0) {
+              const disposition = cvRes.headers.get('content-disposition') || '';
+              const nameMatch = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+              const downloadName = nameMatch?.[1] || cand.resumeFileName || `${cand.name.replace(/\s+/g, '_')}_CV.pdf`;
+              const cvUrl = URL.createObjectURL(fileBlob);
+              const link = document.createElement('a');
+              link.href = cvUrl;
+              link.download = downloadName;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              URL.revokeObjectURL(cvUrl);
+              showToast(`✓ Downloaded ${cand.name}'s CV.`);
+              return;
+            }
+          }
+        } catch {}
+      }
+
       const summaryText = `================================================================================
 EXECUTIVE 30-POINT CLIENT SUBMISSION DOSSIER • TASKNERA HIREIQ
 ================================================================================

@@ -1181,12 +1181,20 @@ export default function PipelinePage() {
   };
 
   // Core helper to commit a stage move to state and localStorage, and sync to client portal
-  const applyStageMove = (
+  const applyStageMove = async (
     candidateId: string,
     newStage: PipelineStage,
     extraInterviewInfo?: { round?: string; startAt?: string; interviewer?: string; meetingPlace?: string }
   ) => {
+    const existingCandidate = candidates.find(c => c.id === candidateId);
     let movedCandidate: PipelineCandidate | undefined;
+    if (existingCandidate) {
+      const newDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
+        ['Shortlisted', 'Recruiter Name', 'Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(newStage)
+          ? 'SUBMIT'
+          : (existingCandidate.decision || 'REVIEW');
+      movedCandidate = { ...existingCandidate, stage: newStage, decision: newDecision };
+    }
 
     setCandidates(current => {
       const updated = current.map(candidate => {
@@ -1195,12 +1203,12 @@ export default function PipelinePage() {
           ['Shortlisted', 'Recruiter Name', 'Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(newStage)
             ? 'SUBMIT'
             : (candidate.decision || 'REVIEW');
-        movedCandidate = { ...candidate, stage: newStage, decision: newDecision };
-        return movedCandidate;
+        const nextCand = { ...candidate, stage: newStage, decision: newDecision };
+        movedCandidate = nextCand;
+        return nextCand;
       });
 
       try {
-        // Save full candidate array for compatibility with /interviews page
         const cleanedForStorage = updated.filter(c => !DUMMY_IDS.has(c.id));
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanedForStorage));
       } catch (e) {
@@ -1210,28 +1218,32 @@ export default function PipelinePage() {
       return updated;
     });
 
+    // Persist permanently to PostgreSQL
+    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+    if (activeToken) {
+      try {
+        await fetchApi('/pipeline/stage', {
+          method: 'POST',
+          body: JSON.stringify({
+            candidateId,
+            requisitionId: movedCandidate?.requisitionId,
+            stage: newStage,
+            interviewInfo: extraInterviewInfo,
+          }),
+        }, activeToken);
+      } catch (err) {
+        console.warn('[Pipeline] Failed to persist stage to DB:', err);
+      }
+    }
+
     // Synchronize to Client Portal and ATS Store
     if (movedCandidate) {
-      syncCandidateToClientPortal(
+      await syncCandidateToClientPortal(
         movedCandidate,
         newStage,
         user?.name || user?.email || 'Recruiter',
         extraInterviewInfo
       );
-    }
-
-    // Persist permanently to PostgreSQL
-    const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-    if (activeToken) {
-      fetchApi('/pipeline/stage', {
-        method: 'POST',
-        body: JSON.stringify({
-          candidateId,
-          requisitionId: movedCandidate?.requisitionId,
-          stage: newStage,
-          interviewInfo: extraInterviewInfo,
-        }),
-      }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist stage to DB:', err));
     }
   };
 
@@ -1527,11 +1539,13 @@ export default function PipelinePage() {
       const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       if (activeToken) {
         const linkedInterviews = candidateInterviewsMap[cid] || candidateInterviewsMap[cname] || [];
-        const targetInterviewId = linkedInterviews[0]?.id || `interview-${feedbackCandidate.id}`;
-        fetchApi(`/interviews/${encodeURIComponent(targetInterviewId)}/feedback`, {
-          method: 'POST',
-          body: JSON.stringify(outcome),
-        }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist feedback outcome to DB:', err));
+        const targetInterviewId = linkedInterviews[0]?.id;
+        if (targetInterviewId) {
+          fetchApi(`/interviews/${encodeURIComponent(targetInterviewId)}/feedback`, {
+            method: 'POST',
+            body: JSON.stringify(outcome),
+          }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist feedback outcome to DB:', err));
+        }
       }
     } catch (saveErr) {
       console.warn('[Pipeline] Could not save feedback:', saveErr);

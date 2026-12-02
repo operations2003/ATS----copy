@@ -178,18 +178,8 @@ export default function CandidateLinkModal({
         }
       }
 
-      // 3. Fallback to reliable local token generation if backend is unavailable
       if (!generated) {
-        const cleanId = String(jobId).replace(/[^a-zA-Z0-9]/g, '').slice(-8) || `job${Date.now().toString(36).slice(-6)}`;
-        const localToken = `pub-${cleanId}`;
-        const hostUrl = typeof window !== 'undefined' ? `${window.location.origin}/apply/${localToken}` : `/apply/${localToken}`;
-        setPublicToken(localToken);
-        setIsActive(true);
-        setPublicUrl(hostUrl);
-        setStatusMsg('Candidate link generated successfully!');
-        try {
-          localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ publicToken: localToken, publicUrl: hostUrl, isActive: true }));
-        } catch {}
+        setErrorMsg('Unable to generate a public application link right now. Please try again.');
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Error generating link.');
@@ -200,24 +190,25 @@ export default function CandidateLinkModal({
 
   const handleToggleActive = async () => {
     try {
+      const prevStatus = isActive;
       const newStatus = !isActive;
       setIsActive(newStatus);
+      setErrorMsg('');
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
 
-      // 1. Try Next.js route
-      try {
-        await fetch(`/api/jobs/${jobId}/public-link`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({ isPublicLinkActive: newStatus })
-        });
-      } catch {
+      let res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/public-link`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ isPublicLinkActive: newStatus })
+      }).catch(() => null);
+
+      if (!res || !res.ok) {
         const backendUrl = getResolvedBackendUrl();
         if (backendUrl && !backendUrl.startsWith('/api')) {
-          await fetch(`${backendUrl}/jobs/${jobId}/public-link`, {
+          res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/public-link`, {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -226,6 +217,13 @@ export default function CandidateLinkModal({
             body: JSON.stringify({ isPublicLinkActive: newStatus })
           }).catch(() => null);
         }
+      }
+
+      if (!res || !res.ok) {
+        setIsActive(prevStatus);
+        const errData = res ? await res.json().catch(() => ({})) : {};
+        setErrorMsg(errData.error || 'Failed to update public link status on server.');
+        return;
       }
 
       // Save updated status to localStorage

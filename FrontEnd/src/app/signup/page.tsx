@@ -12,7 +12,7 @@ export default function SignUpPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [companyName, setCompanyName] = useState('');
-  const [role, setRole] = useState('Recruiter');
+  const [role, setRole] = useState('RECRUITER');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -24,8 +24,8 @@ export default function SignUpPage() {
     e.preventDefault();
     setError('');
 
-    if (!password || password.length < 6) {
-      setError('Password must be at least 6 characters long');
+    if (!password || password.length < 8) {
+      setError('Password must be at least 8 characters long');
       return;
     }
 
@@ -209,11 +209,10 @@ export default function SignUpPage() {
                     onChange={(e) => setRole(e.target.value)}
                     className="w-full px-3 py-2.5 bg-slate-50/70 hover:bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-orange/20 focus:border-brand-orange transition-all font-medium"
                   >
-                    <option value="Recruiter">Recruiter / Sourcer</option>
-                    <option value="TA Lead">Talent Acquisition Lead</option>
-                    <option value="Hiring Manager">Hiring Manager</option>
-                    <option value="HR Operations">HR & Operations</option>
-                    <option value="Executive">Executive / Director</option>
+                    <option value="RECRUITER">Recruiter / Sourcer</option>
+                    <option value="TEAM_LEADER">Talent Acquisition Lead</option>
+                    <option value="CLIENT_ADMIN">Client Administrator</option>
+                    <option value="MEMBER">Team Member</option>
                   </select>
                 </div>
               </div>

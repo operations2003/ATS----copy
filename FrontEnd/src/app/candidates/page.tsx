@@ -687,9 +687,6 @@ export default function CandidatesPage() {
 
       let res = await fetch(`${backendUrl}/candidates`, { headers }).catch(() => null);
       if (!res || !res.ok) {
-        res = await fetch(`${backendUrl}/jobs/all/candidates`, { headers }).catch(() => null);
-      }
-      if (!res || !res.ok) {
         res = await fetch('/api/candidates', { headers }).catch(() => null);
       }
 

@@ -190,6 +190,10 @@ export default function ClientSubmissionDossierModal({
   };
 
   const handleSaveWithApproval = (approved: boolean) => {
+    const formEl = document.getElementById('submission-dossier-form') as HTMLFormElement | null;
+    if (formEl && !formEl.reportValidity()) {
+      return;
+    }
     setIsSubmitting(true);
     try {
       const todayStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });

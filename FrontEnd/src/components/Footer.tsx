@@ -119,15 +119,15 @@ const Footer: React.FC = () => {
         <div className="mt-10 pt-6 border-t border-slate-800/90 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <p>© {currentYear} HireIQ by TaskNera. Recruitment Intelligence. All rights reserved.</p>
           <div className="flex items-center gap-6">
-            <span className="hover:text-slate-200 transition-colors cursor-pointer">
+            <Link href="/contact" className="hover:text-slate-200 transition-colors">
               Privacy Policy
-            </span>
-            <span className="hover:text-slate-200 transition-colors cursor-pointer">
+            </Link>
+            <Link href="/contact" className="hover:text-slate-200 transition-colors">
               Terms of Service
-            </span>
-            <span className="hover:text-slate-200 transition-colors cursor-pointer">
+            </Link>
+            <Link href="/contact" className="hover:text-slate-200 transition-colors">
               Security
-            </span>
+            </Link>
           </div>
         </div>
       </div>

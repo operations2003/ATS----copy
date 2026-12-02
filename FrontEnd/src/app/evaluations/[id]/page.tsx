@@ -124,8 +124,8 @@ function CandidateEvaluationDetailContent() {
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({
-          evaluationId: evaluation?.id || idParam,
-          jobId: jobIdQuery || evaluation?.job?.id,
+          evaluationId: (evaluation as any)?.id || (evaluation as any)?.evaluationId || idParam,
+          jobId: jobIdQuery || evaluation?.jobId,
           candidateId: idParam,
           score: evaluation?.overallMatch,
         })
@@ -172,7 +172,7 @@ function CandidateEvaluationDetailContent() {
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({
-          evaluation_id: evaluation?.id || idParam,
+          evaluation_id: (evaluation as any)?.id || (evaluation as any)?.evaluationId || idParam,
           criterion_id: selectedReqForOverride.id,
           original_status: selectedReqForOverride.status,
           override_status: overrideStatus,

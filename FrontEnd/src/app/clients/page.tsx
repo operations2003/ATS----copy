@@ -1541,7 +1541,7 @@ export default function ClientsPage() {
         syncClientJdStatsLocal(activeClient.id, activeJd.id, updatedStats);
       } else {
         await Promise.all([
-          fetchJdCandidates(activeClient.id, activeJd.id),
+          fetchJdCandidates(activeClient.id, activeJd.id, activeJd.jobId),
           fetchClients(),
         ]);
       }
@@ -2556,9 +2556,9 @@ export default function ClientsPage() {
                     Extracted Skills
                   </h4>
                   <div className="flex flex-wrap gap-1.5">
-                    {profileModalCandidate.skills.slice(0, 18).map((skill) => (
+                    {profileModalCandidate.skills.slice(0, 18).map((skill, sIdx) => (
                       <span
-                        key={skill}
+                        key={`${skill}-${sIdx}`}
                         className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
                       >
                         {skill}

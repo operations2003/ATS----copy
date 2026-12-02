@@ -80,31 +80,12 @@ export default function SuperAdminPage() {
     setMounted(true);
     if (typeof window !== 'undefined') {
       try {
-        const cached = JSON.parse(localStorage.getItem('tasknera_cached_orgs') || '[]');
-        const localOverrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-        if (Array.isArray(cached) && cached.length > 0) {
-          const merged = cached.map((o: any) => {
-            const adminEmail = (o.clientAdmin?.email || '').toLowerCase().trim();
-            const orgName = (o.name || '').toLowerCase().trim();
-            if (localOverrides[o.id] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[o.id] };
-            } else if (adminEmail && localOverrides[adminEmail] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[adminEmail] };
-            } else if (orgName && localOverrides[orgName] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[orgName] };
-            }
-            return o;
-          });
-          setOrganizations(merged);
-        }
+        localStorage.removeItem('tasknera_org_jd_permissions');
       } catch {}
     }
   }, []);
 
-  const isSuperAdmin =
-    user?.role === 'SUPER_ADMIN' ||
-    user?.email?.toLowerCase().trim() === 'operations@tasknera.com' ||
-    user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
   const loadData = async () => {
     try {
@@ -115,61 +96,20 @@ export default function SuperAdminPage() {
         return;
       }
 
-      // Fetch organizations
+      // Fetch authoritative organizations directly from PostgreSQL
       const orgRes = await fetchApi<{ organizations: ClientOrganization[] }>(
         '/super-admin/organizations',
         {},
         token
       );
 
-      let localOverrides: Record<string, boolean> = {};
-      if (typeof window !== 'undefined') {
-        try {
-          localOverrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-        } catch {}
-      }
-
       if (orgRes && Array.isArray(orgRes.organizations)) {
-        if (orgRes.organizations.length === 0) {
-          setOrganizations([]);
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem('tasknera_cached_orgs', JSON.stringify([]));
-            } catch {}
-          }
-        } else {
-          const mergedOrgs = orgRes.organizations.map((o) => {
-            const adminEmail = (o.clientAdmin?.email || '').toLowerCase().trim();
-            const orgName = (o.name || '').toLowerCase().trim();
-            if (localOverrides[o.id] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[o.id] };
-            } else if (adminEmail && localOverrides[adminEmail] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[adminEmail] };
-            } else if (orgName && localOverrides[orgName] !== undefined) {
-              return { ...o, allowJdUpload: localOverrides[orgName] };
-            }
-            return o;
-          });
-          setOrganizations(mergedOrgs);
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem('tasknera_cached_orgs', JSON.stringify(mergedOrgs));
-            } catch {}
-          }
+        setOrganizations(orgRes.organizations);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('tasknera_cached_orgs', JSON.stringify(orgRes.organizations));
+          } catch {}
         }
-      } else if (typeof window !== 'undefined') {
-        try {
-          const cached = JSON.parse(localStorage.getItem('tasknera_cached_orgs') || '[]');
-          if (Array.isArray(cached) && cached.length > 0) {
-            const mergedCached = cached.map((o: any) => {
-              if (localOverrides[o.id] !== undefined) {
-                return { ...o, allowJdUpload: localOverrides[o.id] };
-              }
-              return o;
-            });
-            setOrganizations(mergedCached);
-          }
-        } catch {}
       }
 
       // Fetch stats
@@ -424,23 +364,7 @@ export default function SuperAdminPage() {
   };
 
   const openClientDetailsModal = async (org: ClientOrganization) => {
-    let localOverrides: Record<string, boolean> = {};
-    if (typeof window !== 'undefined') {
-      try {
-        localOverrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-      } catch {}
-    }
-    const adminEmail = (org.clientAdmin?.email || '').toLowerCase().trim();
-    const orgName = (org.name || '').toLowerCase().trim();
-    const currentPermission =
-      localOverrides[org.id] !== undefined
-        ? localOverrides[org.id]
-        : (adminEmail && localOverrides[adminEmail] !== undefined
-            ? localOverrides[adminEmail]
-            : (orgName && localOverrides[orgName] !== undefined
-                ? localOverrides[orgName]
-                : org.allowJdUpload));
-    const effectiveOrg = { ...org, allowJdUpload: currentPermission !== false };
+    const effectiveOrg = { ...org, allowJdUpload: org.allowJdUpload !== false };
 
     setSelectedOrg(effectiveOrg);
     setShowDetailsModal(true);
@@ -449,7 +373,7 @@ export default function SuperAdminPage() {
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       const res = await fetchApi<{ jobs: any[] }>(
-        `/jobs?organizationId=${org.id}`,
+        `/jobs?organizationId=${encodeURIComponent(org.id)}`,
         {},
         token
       );
@@ -463,63 +387,36 @@ export default function SuperAdminPage() {
   };
 
   const handleToggleJdPermission = async (org: ClientOrganization) => {
-    let localOverrides: Record<string, boolean> = {};
-    if (typeof window !== 'undefined') {
-      try {
-        localOverrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-      } catch {}
-    }
-    const adminEmail = (org.clientAdmin?.email || '').toLowerCase().trim();
-    const orgName = (org.name || '').toLowerCase().trim();
-    const currentPermission =
-      localOverrides[org.id] !== undefined
-        ? localOverrides[org.id]
-        : (adminEmail && localOverrides[adminEmail] !== undefined
-            ? localOverrides[adminEmail]
-            : (orgName && localOverrides[orgName] !== undefined
-                ? localOverrides[orgName]
-                : (org.allowJdUpload !== false)));
-    const nextVal = !currentPermission;
+    const prevVal = org.allowJdUpload !== false;
+    const nextVal = !prevVal;
 
     setTogglingPermission(true);
     setDetailsError('');
 
-    // 1. Immediately persist in localStorage
-    if (typeof window !== 'undefined') {
-      try {
-        localOverrides[org.id] = nextVal;
-        if (adminEmail) localOverrides[adminEmail] = nextVal;
-        if (orgName) localOverrides[orgName] = nextVal;
-        localStorage.setItem('tasknera_org_jd_permissions', JSON.stringify(localOverrides));
-      } catch {}
-    }
-
-    // 2. Immediately update state
-    const updatedOrg = { ...org, allowJdUpload: nextVal };
-    setSelectedOrg(updatedOrg);
-    setOrganizations(prev => {
-      const nextOrgs = prev.map(o => o.id === org.id ? { ...o, allowJdUpload: nextVal } : o);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('tasknera_cached_orgs', JSON.stringify(nextOrgs));
-        } catch {}
-      }
-      return nextOrgs;
-    });
-
-    // 3. Dispatch to API
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       await fetchApi(
-        `/super-admin/organizations/${org.id}/jd-permission`,
+        `/super-admin/organizations/${encodeURIComponent(org.id)}/jd-permission`,
         {
           method: 'PATCH',
           body: JSON.stringify({ allowJdUpload: nextVal })
         },
         token
       );
+
+      const updatedOrg = { ...org, allowJdUpload: nextVal };
+      setSelectedOrg(updatedOrg);
+      setOrganizations(prev => {
+        const nextOrgs = prev.map(o => o.id === org.id ? { ...o, allowJdUpload: nextVal } : o);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('tasknera_cached_orgs', JSON.stringify(nextOrgs));
+          } catch {}
+        }
+        return nextOrgs;
+      });
     } catch (err: any) {
-      console.warn('Backend sync warning for JD permission:', err);
+      setDetailsError(err?.message || 'Failed to update JD upload permission on server.');
     } finally {
       setTogglingPermission(false);
     }
