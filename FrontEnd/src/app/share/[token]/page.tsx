@@ -372,7 +372,7 @@ function ClientSharePortalContent() {
         try {
           const parsed = JSON.parse(pipelineRaw);
           if (Array.isArray(parsed)) pipeList = parsed;
-        } catch {}
+        } catch { }
       }
 
       const cleanCName = (candidateName || '').toLowerCase().trim();
@@ -433,7 +433,7 @@ function ClientSharePortalContent() {
           const rawInterviews = localStorage.getItem('tasknera_interviews_frontend_v1');
           let interviewStore: any = {};
           if (rawInterviews) {
-            try { interviewStore = JSON.parse(rawInterviews); } catch {}
+            try { interviewStore = JSON.parse(rawInterviews); } catch { }
           }
           const candidateKey = String(candidateId || '').toLowerCase();
           const nameKey = cleanCName;
@@ -461,7 +461,7 @@ function ClientSharePortalContent() {
           }
 
           localStorage.setItem('tasknera_interviews_frontend_v1', JSON.stringify(interviewStore));
-        } catch {}
+        } catch { }
       }
 
       // 3. Update tasknera_candidates_pool
@@ -486,7 +486,7 @@ function ClientSharePortalContent() {
             localStorage.setItem('tasknera_candidates_pool', JSON.stringify(updatedPool));
           }
         }
-      } catch {}
+      } catch { }
 
       // 4. Update any job-specific candidate storage keys
       for (let i = 0; i < localStorage.length; i++) {
@@ -517,7 +517,7 @@ function ClientSharePortalContent() {
                 }
               }
             }
-          } catch {}
+          } catch { }
         }
       }
 
@@ -530,7 +530,7 @@ function ClientSharePortalContent() {
           else if (targetStage === 'Offered') storeCand.stageStatus = 'OFFERED' as any;
           else if (targetStage === 'Selected') storeCand.stageStatus = 'SELECTED' as any;
         }
-      } catch {}
+      } catch { }
 
       // 6. Broadcast sync events so recruiter pipeline immediately refreshes in real-time
       window.dispatchEvent(new CustomEvent('tasknera_portal_sync', {
@@ -565,7 +565,7 @@ function ClientSharePortalContent() {
     const storageKey = `tasknera_portal_cands_${clientName.replace(/\s+/g, '_')}`;
     try {
       localStorage.setItem(storageKey, JSON.stringify(updated));
-    } catch {}
+    } catch { }
 
     // Resolve target stage
     let targetStage = 'Shortlisted';
@@ -646,7 +646,7 @@ function ClientSharePortalContent() {
     const storageKey = `tasknera_portal_cands_${clientName.replace(/\s+/g, '_')}`;
     try {
       localStorage.setItem(storageKey, JSON.stringify(updated));
-    } catch {}
+    } catch { }
 
     // Resolve pipeline stage based on client lifecycle update
     let targetStage = 'Shortlisted';
@@ -803,7 +803,7 @@ function ClientSharePortalContent() {
               backendJds = found.jds;
             }
           }
-        } catch {}
+        } catch { }
       }
 
       const prevClientName = clientNameRef.current;
@@ -826,8 +826,8 @@ function ClientSharePortalContent() {
       const storeJobs = atsStore.getJobs();
       const clientStoreJobs = storeJobs.filter(
         j => j.client?.toLowerCase().trim() === resolvedClient.toLowerCase().trim() ||
-             j.client?.toLowerCase().includes(resolvedClient.toLowerCase()) ||
-             resolvedClient.toLowerCase().includes(j.client?.toLowerCase())
+          j.client?.toLowerCase().includes(resolvedClient.toLowerCase()) ||
+          resolvedClient.toLowerCase().includes(j.client?.toLowerCase())
       );
 
       // Load client-uploaded JDs from backend and local storage
@@ -868,7 +868,7 @@ function ClientSharePortalContent() {
               });
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // Merge Store Jobs + Client Uploaded JDs + Created Jobs
@@ -887,7 +887,7 @@ function ClientSharePortalContent() {
               if (cleansedList.length !== list.length) {
                 try {
                   localStorage.setItem('tasknera_created_jobs', JSON.stringify(cleansedList));
-                } catch {}
+                } catch { }
               }
 
               for (const cj of cleansedList) {
@@ -918,7 +918,7 @@ function ClientSharePortalContent() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       const mappedStoreJobs: ClientPortalJob[] = clientStoreJobs.map(sj => ({
@@ -996,7 +996,7 @@ function ClientSharePortalContent() {
                 j.screenedCount = Math.max(j.screenedCount || 0, parsed.length);
               }
             }
-          } catch {}
+          } catch { }
         }
       }
 
@@ -1039,7 +1039,7 @@ function ClientSharePortalContent() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // Helper to find full candidate info across storage keys
@@ -1053,7 +1053,7 @@ function ClientSharePortalContent() {
               const found = Array.isArray(list) ? list.find((c: any) => c.id === candidateId || c.name === candidateId) : null;
               if (found) return found;
             }
-          } catch {}
+          } catch { }
         }
         for (const j of finalJobs) {
           try {
@@ -1063,12 +1063,12 @@ function ClientSharePortalContent() {
               const found = Array.isArray(list) ? list.find((c: any) => c.id === candidateId || c.name === candidateId) : null;
               if (found) return found;
             }
-          } catch {}
+          } catch { }
         }
         try {
           const sc = atsStore.getCandidate(candidateId);
           if (sc) return sc;
-        } catch {}
+        } catch { }
         try {
           const poolRaw = localStorage.getItem('tasknera_candidates_pool');
           if (poolRaw) {
@@ -1076,7 +1076,7 @@ function ClientSharePortalContent() {
             const found = Array.isArray(list) ? list.find((c: any) => c.id === candidateId || c.name === candidateId) : null;
             if (found) return found;
           }
-        } catch {}
+        } catch { }
         return null;
       };
 
@@ -1183,7 +1183,7 @@ function ClientSharePortalContent() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // C. Ingest candidates from atsStore matching this client or client's jobs
@@ -1225,7 +1225,7 @@ function ClientSharePortalContent() {
             });
           }
         }
-      } catch {}
+      } catch { }
 
       // D. Ingest candidates directly saved under tasknera_candidates_${jobId} with shortlist/submit decision
       if (typeof window !== 'undefined') {
@@ -1271,7 +1271,7 @@ function ClientSharePortalContent() {
                 }
               }
             }
-          } catch {}
+          } catch { }
         }
       }
 
@@ -1330,7 +1330,7 @@ function ClientSharePortalContent() {
             `tasknera_portal_cands_${resolvedClient.replace(/\s+/g, '_')}`,
             JSON.stringify(full30Candidates)
           );
-        } catch {}
+        } catch { }
       }
 
       // Load Activities
@@ -1341,7 +1341,7 @@ function ClientSharePortalContent() {
           if (actRaw) {
             portalActivities = JSON.parse(actRaw);
           }
-        } catch {}
+        } catch { }
       }
 
       if (portalActivities.length === 0) {
@@ -1506,7 +1506,7 @@ function ClientSharePortalContent() {
             `tasknera_client_jds_${clientName.replace(/\s+/g, '_')}`,
             JSON.stringify(updatedJobs)
           );
-        } catch {}
+        } catch { }
 
         try {
           const createdList = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
@@ -1539,7 +1539,7 @@ function ClientSharePortalContent() {
             description: j.description || `Client uploaded Job Description: ${j.title}`
           }));
           localStorage.setItem('tasknera_created_jobs', JSON.stringify([...toAdd, ...createdList.filter((x: any) => !toAdd.some(a => a.id === x.id))]));
-        } catch {}
+        } catch { }
       }
 
       // Sync uploaded JDs directly to backend API for two-way live reflection
@@ -1580,7 +1580,7 @@ function ClientSharePortalContent() {
             localStorage.setItem(sharesKey, JSON.stringify(updatedShares));
             localStorage.setItem('tasknera_client_shares', JSON.stringify(updatedShares));
           }
-        } catch {}
+        } catch { }
 
         try {
           window.dispatchEvent(new Event('tasknera_jobs_updated'));
@@ -1590,7 +1590,7 @@ function ClientSharePortalContent() {
             bc.postMessage({ type: 'JD_UPLOADED', client: clientName, jds: newCreatedJobs });
             bc.close();
           }
-        } catch {}
+        } catch { }
       }
 
       // 3. Log transparency activity
@@ -1602,7 +1602,7 @@ function ClientSharePortalContent() {
               `tasknera_portal_activities_${clientName.replace(/\s+/g, '_')}`,
               JSON.stringify(next)
             );
-          } catch {}
+          } catch { }
         }
         return next;
       });
@@ -1818,7 +1818,7 @@ function ClientSharePortalContent() {
               }),
             }
           ).catch(() => null);
-        } catch {}
+        } catch { }
       }
 
       // Add to Activity Feed
@@ -1871,7 +1871,7 @@ function ClientSharePortalContent() {
               return;
             }
           }
-        } catch {}
+        } catch { }
       }
 
       const summaryText = `================================================================================
@@ -2056,7 +2056,7 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
               });
             }
           }
-        } catch {}
+        } catch { }
       }
     }
 
@@ -2344,11 +2344,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
             <button
               type="button"
               onClick={() => setActiveTab('candidates')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                activeTab === 'candidates'
-                  ? 'bg-[#101828] text-white shadow-xs'
-                  : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${activeTab === 'candidates'
+                ? 'bg-[#101828] text-white shadow-xs'
+                : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <span>Screened Candidates</span>
               <span className={`px-2 py-0.2 rounded-full text-[10px] ${activeTab === 'candidates' ? 'bg-[#3563E9] text-white' : 'bg-slate-100 text-slate-700'}`}>
@@ -2359,11 +2358,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
             <button
               type="button"
               onClick={() => setActiveTab('jobs')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                activeTab === 'jobs'
-                  ? 'bg-[#101828] text-white shadow-xs'
-                  : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${activeTab === 'jobs'
+                ? 'bg-[#101828] text-white shadow-xs'
+                : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <span>Job Requisitions ({jobs.length})</span>
             </button>
@@ -2371,11 +2369,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
             <button
               type="button"
               onClick={() => setActiveTab('audit')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                activeTab === 'audit'
-                  ? 'bg-[#101828] text-white shadow-xs'
-                  : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${activeTab === 'audit'
+                ? 'bg-[#101828] text-white shadow-xs'
+                : 'bg-white border border-[#EAECF0] text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <span>Agency Activity &amp; Audit Log</span>
             </button>
@@ -2413,11 +2410,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
                       key={tab.id}
                       type="button"
                       onClick={() => setStatusFilter(tab.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                        statusFilter === tab.id
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${statusFilter === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                        }`}
                     >
                       {tab.label}
                     </button>
@@ -2796,11 +2792,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
                 onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
                 onDragLeave={() => setIsDragOver(false)}
                 onDrop={(e) => { e.preventDefault(); setIsDragOver(false); handleFileSelect(e.dataTransfer.files); }}
-                className={`relative border-2 border-dashed rounded-3xl p-8 text-center transition-all cursor-pointer ${
-                  isDragOver
-                    ? 'border-[#3563E9] bg-[#EFF4FF]/60'
-                    : 'border-[#D1E0FF] hover:border-[#3563E9] bg-[#F8F9FC] hover:bg-[#EFF4FF]/20'
-                }`}
+                className={`relative border-2 border-dashed rounded-3xl p-8 text-center transition-all cursor-pointer ${isDragOver
+                  ? 'border-[#3563E9] bg-[#EFF4FF]/60'
+                  : 'border-[#D1E0FF] hover:border-[#3563E9] bg-[#F8F9FC] hover:bg-[#EFF4FF]/20'
+                  }`}
               >
                 <input
                   type="file"
@@ -2900,8 +2895,8 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
                   {isSubmittingJd
                     ? 'Submitting...'
                     : jdFiles.length > 1
-                    ? `Upload ${jdFiles.length} JDs to Agency`
-                    : 'Submit JD to Agency'}
+                      ? `Upload ${jdFiles.length} JDs to Agency`
+                      : 'Submit JD to Agency'}
                 </button>
               </div>
             </form>
@@ -3053,11 +3048,10 @@ Generated for: ${clientName} Hiring Account via HireIQ Client Transparency Porta
                       key={star}
                       type="button"
                       onClick={() => setFeedbackRating(star)}
-                      className={`w-8 h-8 rounded-xl font-bold text-sm transition-all cursor-pointer ${
-                        feedbackRating >= star
-                          ? 'bg-amber-400 text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-400'
-                      }`}
+                      className={`w-8 h-8 rounded-xl font-bold text-sm transition-all cursor-pointer ${feedbackRating >= star
+                        ? 'bg-amber-400 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-400'
+                        }`}
                     >
                       ★
                     </button>

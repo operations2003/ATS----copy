@@ -359,7 +359,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
 
         try {
           const atsJobs = atsStore.getJobs();
@@ -368,7 +368,7 @@ export default function PipelinePage() {
               jobMap.set(j.id, j.title || j.client || 'Untitled Requisition');
             }
           }
-        } catch {}
+        } catch { }
       }
 
       const reqOptions: Array<{ id: string; label: string }> = [
@@ -422,7 +422,7 @@ export default function PipelinePage() {
                     }
                   }
                 }
-              } catch {}
+              } catch { }
             }
           }
 
@@ -446,9 +446,9 @@ export default function PipelinePage() {
                   }
                 }
               }
-            } catch {}
+            } catch { }
           }
-        } catch {}
+        } catch { }
       }
 
       // 3. Load Saved Stage Overrides from LocalStorage
@@ -468,8 +468,8 @@ export default function PipelinePage() {
                     c.stage === 'Sourced'
                       ? 'Screening'
                       : c.stage === 'Recruiter Screen'
-                      ? 'Recruiter Name'
-                      : c.stage;
+                        ? 'Recruiter Name'
+                        : c.stage;
                   if (stages.includes(mappedStage)) {
                     if (c.id) stageOverrides[c.id] = mappedStage;
                     if (c.name) stageOverrides[c.name.toLowerCase().trim()] = mappedStage;
@@ -483,8 +483,8 @@ export default function PipelinePage() {
                     cStage === 'Sourced'
                       ? 'Screening'
                       : cStage === 'Recruiter Screen'
-                      ? 'Recruiter Name'
-                      : (cStage as PipelineStage);
+                        ? 'Recruiter Name'
+                        : (cStage as PipelineStage);
                   if (stages.includes(mappedStage)) {
                     stageOverrides[cId] = mappedStage;
                   }
@@ -492,7 +492,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // 4. Map Parsed Candidates & Assign Initial Stages
@@ -689,7 +689,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (isMounted) {
@@ -745,7 +745,7 @@ export default function PipelinePage() {
           if (!requisitionTitle) requisitionTitle = match.title;
           if (!jobId || jobId === 'all') jobId = match.id;
         }
-      } catch {}
+      } catch { }
 
       // Check tasknera_created_jobs
       if (!clientName) {
@@ -768,7 +768,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // Check tasknera_client_portal_shares_v1
@@ -799,7 +799,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // Check atsStore.getCandidate
@@ -811,7 +811,7 @@ export default function PipelinePage() {
             if (!requisitionTitle) requisitionTitle = sc.jobTitle;
             if (!jobId || jobId === 'all') jobId = sc.jobId;
           }
-        } catch {}
+        } catch { }
       }
 
       // Check candidate pool or job-specific candidates
@@ -825,7 +825,7 @@ export default function PipelinePage() {
               clientName = (found.client || found.company).trim();
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // If still no client resolved, check active shares for single client fallback
@@ -845,7 +845,7 @@ export default function PipelinePage() {
               }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (!clientName) {
@@ -865,12 +865,12 @@ export default function PipelinePage() {
             const list = JSON.parse(raw);
             fullCand = Array.isArray(list) ? list.find((c: any) => c.id === candidate.id || c.name === candidate.name) : null;
           }
-        } catch {}
+        } catch { }
       }
       if (!fullCand) {
         try {
           fullCand = atsStore.getCandidate(candidate.id);
-        } catch {}
+        } catch { }
       }
       if (!fullCand) {
         try {
@@ -879,7 +879,7 @@ export default function PipelinePage() {
             const list = JSON.parse(rawPool);
             fullCand = Array.isArray(list) ? list.find((c: any) => c.id === candidate.id || c.name === candidate.name) : null;
           }
-        } catch {}
+        } catch { }
       }
 
       // 3. Determine client portal status based on newStage
@@ -916,7 +916,7 @@ export default function PipelinePage() {
           portalCands = JSON.parse(rawStored);
           if (!Array.isArray(portalCands)) portalCands = [];
         }
-      } catch {}
+      } catch { }
 
       const existingIndex = portalCands.findIndex(
         c => c.id === candidate.id || c.name?.toLowerCase().trim() === candidate.name?.toLowerCase().trim()
@@ -1070,7 +1070,7 @@ export default function PipelinePage() {
             }
           }
         }
-      } catch {}
+      } catch { }
 
       // 5. Add Transparency Activity Feed Item for Client Portal
       let portalActivities: any[] = [];
@@ -1080,7 +1080,7 @@ export default function PipelinePage() {
           portalActivities = JSON.parse(rawActs);
           if (!Array.isArray(portalActivities)) portalActivities = [];
         }
-      } catch {}
+      } catch { }
 
       const actor = recruiterName || candidate.recruiterName || 'Agency Recruiter';
       let activityTitle = '';
@@ -1136,7 +1136,7 @@ export default function PipelinePage() {
         if (newStage === 'Shortlisted') {
           atsStore.shortlistCandidate(candidate.id, actor);
         }
-      } catch {}
+      } catch { }
 
       // 7. Update tasknera_candidates_${jobId}
       if (jobId && jobId !== 'all') {
@@ -1163,7 +1163,7 @@ export default function PipelinePage() {
               localStorage.setItem(`tasknera_candidates_${jobId}`, JSON.stringify(updatedJobCands));
             }
           }
-        } catch {}
+        } catch { }
       }
 
       // 8. Dispatch real-time live sync events across tabs/windows
@@ -1174,7 +1174,7 @@ export default function PipelinePage() {
           })
         );
         localStorage.setItem('tasknera_portal_last_sync', String(Date.now()));
-      } catch {}
+      } catch { }
     } catch (err) {
       console.warn('[Pipeline] Error syncing candidate to client portal:', err);
     }
@@ -1291,7 +1291,7 @@ export default function PipelinePage() {
           }
           localStorage.setItem(STORAGE_KEY, JSON.stringify(pipeList));
         }
-      } catch {}
+      } catch { }
     }
 
     // Sync recruiter-filled 30 fields to client preview portal
@@ -1404,7 +1404,7 @@ export default function PipelinePage() {
       if (rawStore) {
         try {
           store = JSON.parse(rawStore);
-        } catch {}
+        } catch { }
       }
 
       store.interviews = [newInterview, ...(store.interviews || [])];
@@ -1476,10 +1476,10 @@ export default function PipelinePage() {
         feedbackRecommendation === 'Strong Hire'
           ? 'Strong Yes'
           : feedbackRecommendation === 'Hire'
-          ? 'Yes'
-          : feedbackRecommendation === 'Hold'
-          ? 'Maybe'
-          : 'No',
+            ? 'Yes'
+            : feedbackRecommendation === 'Hold'
+              ? 'Maybe'
+              : 'No',
       finalRecommendation: feedbackRecommendation,
       ratings: feedbackRatings,
       averageRating: avgScore,
@@ -1492,7 +1492,7 @@ export default function PipelinePage() {
       if (rawStore) {
         try {
           store = JSON.parse(rawStore);
-        } catch {}
+        } catch { }
       }
 
       store.outcomes = [outcome, ...(store.outcomes || [])];
@@ -1680,15 +1680,14 @@ export default function PipelinePage() {
 
                                   <div className="grid grid-cols-2 gap-1.5 text-xs">
                                     {/* Round 1 pill */}
-                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${
-                                      r1Outcome
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : r1Interview
+                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${r1Outcome
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : r1Interview
                                         ? 'border-violet-200 bg-violet-50 text-violet-800'
                                         : (stage === 'Round 1 Phase' || isPastR1)
-                                        ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                        : 'border-slate-200 bg-white text-slate-400'
-                                    }`}>
+                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                          : 'border-slate-200 bg-white text-slate-400'
+                                      }`}>
                                       <div className="flex items-center justify-between">
                                         <span className="text-[10px] font-bold">Round 1</span>
                                         {r1Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r1Outcome.averageRating?.toFixed(1)}</span>}
@@ -1697,23 +1696,22 @@ export default function PipelinePage() {
                                         {r1Outcome
                                           ? (r1Outcome.finalRecommendation || r1Outcome.outcome)
                                           : r1Interview
-                                          ? (r1Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                          : stage === 'Round 1 Phase'
-                                          ? 'In Progress'
-                                          : 'Completed'}
+                                            ? (r1Interview.status === 'completed' ? 'Completed' : 'Booked')
+                                            : stage === 'Round 1 Phase'
+                                              ? 'In Progress'
+                                              : 'Completed'}
                                       </span>
                                     </div>
 
                                     {/* Round 2 pill */}
-                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${
-                                      r2Outcome
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : r2Interview
+                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${r2Outcome
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : r2Interview
                                         ? 'border-violet-200 bg-violet-50 text-violet-800'
                                         : stage === 'Round 2 Phase'
-                                        ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                        : 'border-slate-200 bg-white text-slate-400'
-                                    }`}>
+                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                          : 'border-slate-200 bg-white text-slate-400'
+                                      }`}>
                                       <div className="flex items-center justify-between">
                                         <span className="text-[10px] font-bold">Round 2</span>
                                         {r2Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r2Outcome.averageRating?.toFixed(1)}</span>}
@@ -1722,12 +1720,12 @@ export default function PipelinePage() {
                                         {r2Outcome
                                           ? (r2Outcome.finalRecommendation || r2Outcome.outcome)
                                           : r2Interview
-                                          ? (r2Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                          : stage === 'Round 2 Phase'
-                                          ? 'In Progress'
-                                          : ['Selected', 'Offered', 'Joined'].includes(stage)
-                                          ? 'Completed'
-                                          : 'Pending'}
+                                            ? (r2Interview.status === 'completed' ? 'Completed' : 'Booked')
+                                            : stage === 'Round 2 Phase'
+                                              ? 'In Progress'
+                                              : ['Selected', 'Offered', 'Joined'].includes(stage)
+                                                ? 'Completed'
+                                                : 'Pending'}
                                       </span>
                                     </div>
                                   </div>
@@ -1783,11 +1781,10 @@ export default function PipelinePage() {
                                 <button
                                   type="button"
                                   onClick={() => handleOpenDossierModal(candidate, 'Shortlisted')}
-                                  className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold transition flex items-center justify-center gap-1 cursor-pointer truncate ${
-                                    candidate.isRecruiterApproved
-                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                      : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                  }`}
+                                  className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold transition flex items-center justify-center gap-1 cursor-pointer truncate ${candidate.isRecruiterApproved
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                    : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                    }`}
                                   title="Assigned Recruiter: Click to review, fill 30 fields, and certify profile for client portal"
                                 >
                                   <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2097,15 +2094,14 @@ export default function PipelinePage() {
                                     ★ {prev.averageRating.toFixed(1)} / 5.0
                                   </span>
                                 )}
-                                <span className={`inline-flex rounded-lg px-2 py-0.5 text-xs font-bold ${
-                                  prev.finalRecommendation === 'Strong Hire' || prev.outcome === 'Strong Yes'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : prev.finalRecommendation === 'Hire' || prev.outcome === 'Yes'
+                                <span className={`inline-flex rounded-lg px-2 py-0.5 text-xs font-bold ${prev.finalRecommendation === 'Strong Hire' || prev.outcome === 'Strong Yes'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : prev.finalRecommendation === 'Hire' || prev.outcome === 'Yes'
                                     ? 'bg-teal-100 text-teal-800'
                                     : prev.finalRecommendation === 'Hold' || prev.outcome === 'Maybe'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}>
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}>
                                   {prev.finalRecommendation || prev.outcome}
                                 </span>
                               </div>
@@ -2189,11 +2185,10 @@ export default function PipelinePage() {
                                     key={num}
                                     type="button"
                                     onClick={() => setFeedbackRatings(prev => ({ ...prev, [kpi.key]: num }))}
-                                    className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-bold transition-all ${
-                                      isSelected
-                                        ? 'bg-[#3563E9] text-white shadow-sm ring-2 ring-[#3563E9]/20 scale-105'
-                                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                                    }`}
+                                    className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-bold transition-all ${isSelected
+                                      ? 'bg-[#3563E9] text-white shadow-sm ring-2 ring-[#3563E9]/20 scale-105'
+                                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                      }`}
                                   >
                                     {num}
                                   </button>
@@ -2242,11 +2237,10 @@ export default function PipelinePage() {
                           key={rec.val}
                           type="button"
                           onClick={() => setFeedbackRecommendation(rec.val as any)}
-                          className={`flex flex-col items-center justify-center rounded-2xl border p-2.5 text-center transition-all ${
-                            isSelected
-                              ? `${rec.bg} ring-2 ring-brand-orange shadow-sm font-bold`
-                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                          }`}
+                          className={`flex flex-col items-center justify-center rounded-2xl border p-2.5 text-center transition-all ${isSelected
+                            ? `${rec.bg} ring-2 ring-brand-orange shadow-sm font-bold`
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
                         >
                           <span className="text-xs font-bold leading-tight">{rec.label}</span>
                           <span className="text-[10px] opacity-75 mt-0.5">{rec.sub}</span>
@@ -2354,15 +2348,14 @@ export default function PipelinePage() {
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Round 1 Card */}
-                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${
-                      r1Outcome
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                        : r1Interview
+                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r1Outcome
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                      : r1Interview
                         ? 'border-violet-200 bg-violet-50/70 text-violet-900'
                         : (selectedHistoryCandidate.stage === 'Round 1 Phase' || isPastR1)
-                        ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                        : 'border-slate-200 bg-slate-50/70 text-slate-500'
-                    }`}>
+                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
+                      }`}>
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold uppercase tracking-wider">Round 1</span>
                         {r1Outcome && (
@@ -2378,21 +2371,20 @@ export default function PipelinePage() {
                         {r1Outcome
                           ? `Recommendation: ${r1Outcome.finalRecommendation || r1Outcome.outcome}`
                           : r1Interview
-                          ? `Date: ${new Date(r1Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
-                          : 'Not scheduled yet'}
+                            ? `Date: ${new Date(r1Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
+                            : 'Not scheduled yet'}
                       </div>
                     </div>
 
                     {/* Round 2 Card */}
-                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${
-                      r2Outcome
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                        : r2Interview
+                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r2Outcome
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                      : r2Interview
                         ? 'border-violet-200 bg-violet-50/70 text-violet-900'
                         : selectedHistoryCandidate.stage === 'Round 2 Phase'
-                        ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                        : 'border-slate-200 bg-slate-50/70 text-slate-500'
-                    }`}>
+                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
+                      }`}>
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold uppercase tracking-wider">Round 2</span>
                         {r2Outcome && (
@@ -2408,8 +2400,8 @@ export default function PipelinePage() {
                         {r2Outcome
                           ? `Recommendation: ${r2Outcome.finalRecommendation || r2Outcome.outcome}`
                           : r2Interview
-                          ? `Date: ${new Date(r2Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
-                          : 'Awaiting Round 1 completion'}
+                            ? `Date: ${new Date(r2Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
+                            : 'Awaiting Round 1 completion'}
                       </div>
                     </div>
                   </div>
@@ -2448,15 +2440,14 @@ export default function PipelinePage() {
                                   ★ {item.averageRating.toFixed(1)} / 5.0
                                 </span>
                               )}
-                              <span className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${
-                                item.finalRecommendation === 'Strong Hire' || item.outcome === 'Strong Yes'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : item.finalRecommendation === 'Hire' || item.outcome === 'Yes'
+                              <span className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${item.finalRecommendation === 'Strong Hire' || item.outcome === 'Strong Yes'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : item.finalRecommendation === 'Hire' || item.outcome === 'Yes'
                                   ? 'bg-teal-100 text-teal-800'
                                   : item.finalRecommendation === 'Hold' || item.outcome === 'Maybe'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-rose-100 text-rose-800'
-                              }`}>
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}>
                                 {item.finalRecommendation || item.outcome}
                               </span>
                             </div>
@@ -2521,11 +2512,10 @@ export default function PipelinePage() {
                               </div>
                             )}
                           </div>
-                          <span className={`rounded-lg px-2 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
-                            interview.status === 'completed'
-                              ? 'bg-slate-100 text-slate-600'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}>
+                          <span className={`rounded-lg px-2 py-0.5 text-[10px] font-bold uppercase shrink-0 ${interview.status === 'completed'
+                            ? 'bg-slate-100 text-slate-600'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}>
                             {interview.status}
                           </span>
                         </div>
@@ -2596,7 +2586,7 @@ export default function PipelinePage() {
                 const created = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
                 const found = created.find((j: any) => (reqId && reqId !== 'all' && String(j.id) === String(reqId)) || (reqTitle && (j.title || j.position)?.toLowerCase().trim() === reqTitle));
                 if (found?.client || found?.company) return (found.client || found.company).trim();
-              } catch {}
+              } catch { }
               try {
                 const shares = JSON.parse(localStorage.getItem('tasknera_client_portal_shares_v1') || '[]');
                 if (Array.isArray(shares) && shares.length > 0) {
@@ -2604,7 +2594,7 @@ export default function PipelinePage() {
                   if (match?.clientName) return match.clientName.trim();
                   if (shares.length === 1 && shares[0]?.clientName) return shares[0].clientName.trim();
                 }
-              } catch {}
+              } catch { }
               return 'Client Partner';
             })()
           }

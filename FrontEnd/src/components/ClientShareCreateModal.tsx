@@ -153,7 +153,7 @@ export default function ClientShareCreateModal({
           }
           localStorage.setItem(portalStorageKey, JSON.stringify(existingCands));
           window.dispatchEvent(new CustomEvent('tasknera_portal_sync'));
-        } catch {}
+        } catch { }
       }
 
       setCreatedShare({
@@ -276,11 +276,10 @@ export default function ClientShareCreateModal({
                       key={String(opt.val)}
                       type="button"
                       onClick={() => setExpiresInDays(opt.val)}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer text-center ${
-                        expiresInDays === opt.val
-                          ? 'border-brand-orange bg-orange-50 text-brand-orange'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                      }`}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer text-center ${expiresInDays === opt.val
+                        ? 'border-brand-orange bg-orange-50 text-brand-orange'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
                     >
                       {opt.label}
                     </button>
@@ -313,11 +312,10 @@ export default function ClientShareCreateModal({
                   />
                   <button
                     onClick={handleCopyLink}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 ${
-                      copied
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-brand-orange hover:bg-brand-orange-hover text-white shadow-orange'
-                    }`}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 ${copied
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-brand-orange hover:bg-brand-orange-hover text-white shadow-orange'
+                      }`}
                   >
                     {copied ? '✓ Copied' : 'Copy'}
                   </button>

@@ -112,7 +112,7 @@ export const getPublicClientShare = async (req: Request, res: Response): Promise
         where: { id: share.id },
         data: { lastAccessedAt: new Date() },
       })
-      .catch(() => {});
+      .catch(() => { });
 
     // Retrieve active candidate IDs in this share
     const candidateIds = share.items.map(item => item.candidateId);
@@ -230,18 +230,18 @@ export const getPublicClientShare = async (req: Request, res: Response): Promise
         lastUpdatedDate: latestActivity?.createdAt || share.createdAt,
         latestActivity: latestActivity
           ? {
-              status: latestActivity.status,
-              feedback: latestActivity.feedback,
-              interviewDate: latestActivity.interviewDate,
-              interviewRound: latestActivity.interviewRound,
-              interviewerName: latestActivity.interviewerName,
-              rejectionReason: latestActivity.rejectionReason,
-              expectedJoiningDate: latestActivity.expectedJoiningDate,
-              nextInterviewDate: latestActivity.nextInterviewDate,
-              updatedBy: latestActivity.updatedBy,
-              updatedByRole: latestActivity.updatedByRole,
-              createdAt: latestActivity.createdAt,
-            }
+            status: latestActivity.status,
+            feedback: latestActivity.feedback,
+            interviewDate: latestActivity.interviewDate,
+            interviewRound: latestActivity.interviewRound,
+            interviewerName: latestActivity.interviewerName,
+            rejectionReason: latestActivity.rejectionReason,
+            expectedJoiningDate: latestActivity.expectedJoiningDate,
+            nextInterviewDate: latestActivity.nextInterviewDate,
+            updatedBy: latestActivity.updatedBy,
+            updatedByRole: latestActivity.updatedByRole,
+            createdAt: latestActivity.createdAt,
+          }
           : null,
         timeline: candActivities.map(a => ({
           id: a.id,
@@ -395,7 +395,7 @@ export const updateCandidateStatusAndFeedback = async (req: Request, res: Respon
           stage: applicationStage,
         },
       })
-      .catch(() => {});
+      .catch(() => { });
 
     res.status(200).json({
       success: true,

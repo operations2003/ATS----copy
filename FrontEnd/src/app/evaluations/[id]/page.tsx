@@ -88,7 +88,7 @@ export interface EvaluationData {
 function CandidateEvaluationDetailContent() {
   const params = useParams();
   const searchParams = useSearchParams();
-  
+
   const idParam = (params?.id as string) || '';
   const jobIdQuery = searchParams.get('jobId') || 'jd-1';
 
@@ -234,7 +234,7 @@ function CandidateEvaluationDetailContent() {
 
       // Try fetching evaluation directly from backend endpoint
       let res = await fetch(`${backendUrl}/evaluations/${idParam}?jobId=${jobIdQuery}`, { headers });
-      
+
       if (!res.ok) {
         // Try candidate specific route
         res = await fetch(`${backendUrl}/jobs/${jobIdQuery}/candidates/${idParam}/evaluation`, { headers });
@@ -420,7 +420,7 @@ function CandidateEvaluationDetailContent() {
             {/* ── 1. TOP EVALUATION HERO BANNER (Executive Dossier Style) ── */}
             <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-7 mb-8 shadow-xs">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                
+
                 {/* Candidate & Job Context */}
                 <div className="flex items-center gap-4 min-w-0">
                   <div className="w-14 h-14 rounded-2xl bg-slate-900 text-white font-mono font-extrabold text-xl flex items-center justify-center flex-shrink-0 shadow-sm">
@@ -450,17 +450,16 @@ function CandidateEvaluationDetailContent() {
 
                 {/* Score Indicators Top Metrics */}
                 <div className="flex items-center gap-4 sm:gap-6 border-t lg:border-t-0 lg:border-l border-slate-100 pt-4 lg:pt-0 lg:pl-6 flex-shrink-0">
-                  
+
                   {/* Overall Match */}
                   <div className="text-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Overall Match</span>
-                    <div className={`px-4 py-1.5 rounded-xl font-mono font-black text-lg border ${
-                      evaluation.overallMatch >= 75
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                        : evaluation.overallMatch >= 50
+                    <div className={`px-4 py-1.5 rounded-xl font-mono font-black text-lg border ${evaluation.overallMatch >= 75
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : evaluation.overallMatch >= 50
                         ? 'bg-amber-50 text-amber-800 border-amber-300'
                         : 'bg-rose-50 text-rose-800 border-rose-300'
-                    }`}>
+                      }`}>
                       {evaluation.overallMatch}%
                     </div>
                   </div>
@@ -468,11 +467,10 @@ function CandidateEvaluationDetailContent() {
                   {/* Mandatory Compliance */}
                   <div className="text-center">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Mandatory Compliance</span>
-                    <div className={`px-3 py-1.5 rounded-xl font-mono font-bold text-xs border ${
-                      evaluation.mandatoryCompliance?.passed
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                        : 'bg-rose-50 text-rose-800 border-rose-300'
-                    }`}>
+                    <div className={`px-3 py-1.5 rounded-xl font-mono font-bold text-xs border ${evaluation.mandatoryCompliance?.passed
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'bg-rose-50 text-rose-800 border-rose-300'
+                      }`}>
                       {evaluation.mandatoryCompliance?.met ?? 0} / {evaluation.mandatoryCompliance?.total ?? 0} Met
                     </div>
                   </div>
@@ -594,9 +592,8 @@ function CandidateEvaluationDetailContent() {
                     <div>
                       <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden mb-1">
                         <div
-                          className={`h-full rounded-full transition-all duration-500 ${
-                            b.pct >= 75 ? 'bg-emerald-600' : b.pct >= 50 ? 'bg-amber-500' : 'bg-rose-500'
-                          }`}
+                          className={`h-full rounded-full transition-all duration-500 ${b.pct >= 75 ? 'bg-emerald-600' : b.pct >= 50 ? 'bg-amber-500' : 'bg-rose-500'
+                            }`}
                           style={{ width: `${Math.min(100, Math.max(0, b.pct))}%` }}
                         />
                       </div>
@@ -656,7 +653,7 @@ function CandidateEvaluationDetailContent() {
 
             {/* ── 5. REQUIREMENT-BY-REQUIREMENT ANALYSIS TABLE ── */}
             <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden mb-8">
-              
+
               {/* Table Filter / Header Toolbar */}
               <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/50">
                 <div>
@@ -671,11 +668,10 @@ function CandidateEvaluationDetailContent() {
                     <button
                       key={cat}
                       onClick={() => setActiveCategoryFilter(cat)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        activeCategoryFilter === cat
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                      }`}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeCategoryFilter === cat
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                        }`}
                     >
                       {cat}
                     </button>
@@ -701,11 +697,10 @@ function CandidateEvaluationDetailContent() {
                     {filteredRequirements.map(r => (
                       <tr
                         key={r.id}
-                        className={`transition-colors ${
-                          r.isMandatory && (r.status === 'NOT MET' || r.status === 'NOT FOUND')
-                            ? 'bg-rose-50/30 hover:bg-rose-50/60'
-                            : 'hover:bg-slate-50/80'
-                        }`}
+                        className={`transition-colors ${r.isMandatory && (r.status === 'NOT MET' || r.status === 'NOT FOUND')
+                          ? 'bg-rose-50/30 hover:bg-rose-50/60'
+                          : 'hover:bg-slate-50/80'
+                          }`}
                       >
                         {/* Requirement */}
                         <td className="px-6 py-4">
@@ -767,13 +762,12 @@ function CandidateEvaluationDetailContent() {
                           {renderStatusBadge(r.status)}
                           {r.aiMatchState && (
                             <div className="mt-1">
-                              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono font-bold text-[9px] border ${
-                                r.aiMatchState === 'MATCH'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                  : r.aiMatchState === 'UNCERTAIN'
+                              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono font-bold text-[9px] border ${r.aiMatchState === 'MATCH'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : r.aiMatchState === 'UNCERTAIN'
                                   ? 'bg-amber-50 text-amber-900 border-amber-300'
                                   : 'bg-slate-100 text-slate-600 border-slate-200'
-                              }`}>
+                                }`}>
                                 <span>AI:</span> {r.aiMatchState}
                               </span>
                             </div>
@@ -782,10 +776,9 @@ function CandidateEvaluationDetailContent() {
 
                         {/* Confidence */}
                         <td className="px-4 py-4 text-center">
-                          <span className={`inline-flex px-2 py-0.5 rounded font-bold text-[11px] ${
-                            r.confidence === 'High' ? 'text-emerald-800 bg-emerald-50 border border-emerald-200' :
+                          <span className={`inline-flex px-2 py-0.5 rounded font-bold text-[11px] ${r.confidence === 'High' ? 'text-emerald-800 bg-emerald-50 border border-emerald-200' :
                             r.confidence === 'Medium' ? 'text-amber-800 bg-amber-50 border border-amber-200' : 'text-slate-600 bg-slate-100'
-                          }`}>
+                            }`}>
                             {r.confidence}
                           </span>
                         </td>
@@ -847,11 +840,10 @@ function CandidateEvaluationDetailContent() {
                       <h4 className="font-extrabold text-slate-800 uppercase tracking-wider text-[11px] mb-1.5">
                         Mandatory Compliance Analysis
                       </h4>
-                      <p className={`p-3.5 border rounded-xl font-bold leading-relaxed ${
-                        evaluation.mandatoryCompliance?.passed
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : 'bg-rose-50 border-rose-200 text-rose-800'
-                      }`}>
+                      <p className={`p-3.5 border rounded-xl font-bold leading-relaxed ${evaluation.mandatoryCompliance?.passed
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}>
                         {evaluation.explanation?.mandatoryStatus || 'Status evaluated'}
                       </p>
                     </div>

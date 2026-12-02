@@ -81,7 +81,7 @@ export default function SuperAdminPage() {
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('tasknera_org_jd_permissions');
-      } catch {}
+      } catch { }
     }
   }, []);
 
@@ -108,7 +108,7 @@ export default function SuperAdminPage() {
         if (typeof window !== 'undefined') {
           try {
             localStorage.setItem('tasknera_cached_orgs', JSON.stringify(orgRes.organizations));
-          } catch {}
+          } catch { }
         }
       }
 
@@ -294,7 +294,7 @@ export default function SuperAdminPage() {
         if (typeof window !== 'undefined') {
           try {
             localStorage.setItem('tasknera_cached_orgs', JSON.stringify(next));
-          } catch {}
+          } catch { }
         }
         return next;
       });
@@ -322,7 +322,7 @@ export default function SuperAdminPage() {
         try {
           localStorage.setItem('tasknera_cached_orgs', JSON.stringify([]));
           localStorage.removeItem('tasknera_org_jd_permissions');
-        } catch {}
+        } catch { }
       }
       await loadData();
     } catch (err: any) {
@@ -411,7 +411,7 @@ export default function SuperAdminPage() {
         if (typeof window !== 'undefined') {
           try {
             localStorage.setItem('tasknera_cached_orgs', JSON.stringify(nextOrgs));
-          } catch {}
+          } catch { }
         }
         return nextOrgs;
       });
@@ -483,7 +483,7 @@ export default function SuperAdminPage() {
             </a>
           </div>
         </main>
-      <Footer />
+        <Footer />
       </div>
     );
   }
@@ -492,7 +492,7 @@ export default function SuperAdminPage() {
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
       <Header />
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-16">
-        
+
         {/* Top Header Banner */}
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-8 bg-gradient-to-r from-violet-900 via-indigo-900 to-slate-900 p-6 sm:p-8 rounded-3xl text-white shadow-xl">
           <div>
@@ -604,21 +604,19 @@ export default function SuperAdminPage() {
           <div className="flex items-center gap-2">
             <button
               onClick={() => setActiveTab('organizations')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'organizations'
-                  ? 'bg-slate-900 text-white shadow'
-                  : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
-              }`}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeTab === 'organizations'
+                ? 'bg-slate-900 text-white shadow'
+                : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
+                }`}
             >
               Client Organizations ({organizations.length})
             </button>
             <button
               onClick={() => setActiveTab('audit')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'audit'
-                  ? 'bg-slate-900 text-white shadow'
-                  : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
-              }`}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeTab === 'audit'
+                ? 'bg-slate-900 text-white shadow'
+                : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
+                }`}
             >
               Security Audit Logs ({auditLogs.length})
             </button>
@@ -696,22 +694,20 @@ export default function SuperAdminPage() {
 
                           <td className="px-5 py-4">
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                                org.status === 'ACTIVE'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : org.status === 'SUSPENDED'
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${org.status === 'ACTIVE'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : org.status === 'SUSPENDED'
                                   ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                   : 'bg-red-50 text-red-700 border border-red-200'
-                              }`}
+                                }`}
                             >
                               <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  org.status === 'ACTIVE'
-                                    ? 'bg-emerald-500'
-                                    : org.status === 'SUSPENDED'
+                                className={`w-1.5 h-1.5 rounded-full ${org.status === 'ACTIVE'
+                                  ? 'bg-emerald-500'
+                                  : org.status === 'SUSPENDED'
                                     ? 'bg-amber-500'
                                     : 'bg-red-500'
-                                }`}
+                                  }`}
                               ></span>
                               {org.status}
                             </span>
@@ -724,26 +720,24 @@ export default function SuperAdminPage() {
                                 {org.currentUsers} / {org.maxUsers} Users
                               </span>
                               <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded ${
-                                  isAtLimit
-                                    ? 'bg-red-100 text-red-700 font-bold'
-                                    : isNearLimit
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${isAtLimit
+                                  ? 'bg-red-100 text-red-700 font-bold'
+                                  : isNearLimit
                                     ? 'bg-amber-100 text-amber-700'
                                     : 'bg-slate-100 text-slate-600'
-                                }`}
+                                  }`}
                               >
                                 {org.availableUserSlots} slots left
                               </span>
                             </div>
                             <div className="w-32 bg-slate-100 h-2 rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full transition-all ${
-                                  isAtLimit
-                                    ? 'bg-red-500'
-                                    : isNearLimit
+                                className={`h-full rounded-full transition-all ${isAtLimit
+                                  ? 'bg-red-500'
+                                  : isNearLimit
                                     ? 'bg-amber-500'
                                     : 'bg-emerald-500'
-                                }`}
+                                  }`}
                                 style={{ width: `${userPct}%` }}
                               ></div>
                             </div>
@@ -777,11 +771,10 @@ export default function SuperAdminPage() {
                             </div>
                             <div className="mt-1">
                               <span
-                                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                                  org.allowJdUpload !== false
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-amber-50 text-amber-700 border-amber-200'
-                                }`}
+                                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${org.allowJdUpload !== false
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                                  }`}
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${org.allowJdUpload !== false ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
                                 JD Upload: {org.allowJdUpload !== false ? 'Yes' : 'No (Super Admin Only)'}
@@ -833,11 +826,10 @@ export default function SuperAdminPage() {
                               {/* Toggle Status */}
                               <button
                                 onClick={() => handleToggleStatus(org)}
-                                className={`px-2.5 py-1.5 font-semibold rounded-lg border transition-colors cursor-pointer ${
-                                  org.status === 'ACTIVE'
-                                    ? 'text-amber-700 hover:bg-amber-50 border-amber-200'
-                                    : 'text-emerald-700 hover:bg-emerald-50 border-emerald-200'
-                                }`}
+                                className={`px-2.5 py-1.5 font-semibold rounded-lg border transition-colors cursor-pointer ${org.status === 'ACTIVE'
+                                  ? 'text-amber-700 hover:bg-amber-50 border-amber-200'
+                                  : 'text-emerald-700 hover:bg-emerald-50 border-emerald-200'
+                                  }`}
                                 title={org.status === 'ACTIVE' ? 'Suspend Organization' : 'Activate Organization'}
                               >
                                 {org.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
@@ -1059,11 +1051,10 @@ export default function SuperAdminPage() {
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                        newAllowJdUpload
-                          ? 'bg-violet-50/80 border-violet-400 ring-1 ring-violet-400'
-                          : 'bg-white border-slate-200 hover:bg-slate-50'
-                      }`}
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${newAllowJdUpload
+                        ? 'bg-violet-50/80 border-violet-400 ring-1 ring-violet-400'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                        }`}
                     >
                       <input
                         type="radio"
@@ -1084,11 +1075,10 @@ export default function SuperAdminPage() {
                     </label>
 
                     <label
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                        !newAllowJdUpload
-                          ? 'bg-amber-50/80 border-amber-400 ring-1 ring-amber-400'
-                          : 'bg-white border-slate-200 hover:bg-slate-50'
-                      }`}
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${!newAllowJdUpload
+                        ? 'bg-amber-50/80 border-amber-400 ring-1 ring-amber-400'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                        }`}
                     >
                       <input
                         type="radio"
@@ -1498,7 +1488,7 @@ export default function SuperAdminPage() {
         </div>
       )}
 
-        {/* Client Admin Details & Job Description Management Modal */}
+      {/* Client Admin Details & Job Description Management Modal */}
       {showDetailsModal && selectedOrg && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-4xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 my-8">
@@ -1508,11 +1498,10 @@ export default function SuperAdminPage() {
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-violet-600"></span>
                   <span className="text-xs font-bold text-violet-700 uppercase tracking-wider">Client Admin Details</span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                    selectedOrg.status === 'ACTIVE'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${selectedOrg.status === 'ACTIVE'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                    }`}>
                     {selectedOrg.status}
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 uppercase">
@@ -1576,11 +1565,10 @@ export default function SuperAdminPage() {
                       Job Description Management
                     </h4>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                        selectedOrg.allowJdUpload !== false
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-amber-50 text-amber-800 border-amber-200'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${selectedOrg.allowJdUpload !== false
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
                     >
                       <span className={`w-2 h-2 rounded-full ${selectedOrg.allowJdUpload !== false ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}></span>
                       Permission: {selectedOrg.allowJdUpload !== false ? 'Enabled (Client Can Upload)' : 'Disabled (Super Admin Only)'}
@@ -1598,18 +1586,17 @@ export default function SuperAdminPage() {
                   <button
                     onClick={() => handleToggleJdPermission(selectedOrg)}
                     disabled={togglingPermission}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                      selectedOrg.allowJdUpload !== false
-                        ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                    }`}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${selectedOrg.allowJdUpload !== false
+                      ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                      }`}
                     title="Change JD Upload Permission"
                   >
                     {togglingPermission
                       ? 'Updating...'
                       : selectedOrg.allowJdUpload !== false
-                      ? 'Restrict: Set to Super Admin Only'
-                      : 'Allow: Enable Client Upload'}
+                        ? 'Restrict: Set to Super Admin Only'
+                        : 'Allow: Enable Client Upload'}
                   </button>
 
                   {/* Super Admin Upload Action */}
@@ -1664,11 +1651,10 @@ export default function SuperAdminPage() {
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="font-bold text-slate-900 text-xs sm:text-sm">{job.position || job.title}</span>
-                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full capitalize ${
-                              job.status === 'active' || job.status === 'Active'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}>
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full capitalize ${job.status === 'active' || job.status === 'Active'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-100 text-slate-700'
+                              }`}>
                               {job.status}
                             </span>
                           </div>

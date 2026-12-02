@@ -56,10 +56,10 @@ export default function CandidateLinkModal({
               loaded = true;
               try {
                 localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ publicToken: data.publicToken, publicUrl: hostUrl, isActive: data.isPublicLinkActive !== false }));
-              } catch {}
+              } catch { }
             }
           }
-        } catch {}
+        } catch { }
 
         // 2. Try resolved backend URL if not loaded yet
         if (!loaded) {
@@ -81,10 +81,10 @@ export default function CandidateLinkModal({
                   loaded = true;
                   try {
                     localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ publicToken: data.publicToken, publicUrl: hostUrl, isActive: data.isPublicLinkActive !== false }));
-                  } catch {}
+                  } catch { }
                 }
               }
-            } catch {}
+            } catch { }
           }
         }
 
@@ -98,7 +98,7 @@ export default function CandidateLinkModal({
               const hostUrl = `${window.location.origin}/apply/${cached.publicToken}`;
               setPublicUrl(hostUrl);
             }
-          } catch {}
+          } catch { }
         }
       } catch (err: any) {
         console.warn('Failed to load public link:', err);
@@ -142,10 +142,10 @@ export default function CandidateLinkModal({
             generated = true;
             try {
               localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ publicToken: data.publicToken, publicUrl: hostUrl, isActive: true }));
-            } catch {}
+            } catch { }
           }
         }
-      } catch {}
+      } catch { }
 
       // 2. Try resolved backend URL if not generated
       if (!generated) {
@@ -171,10 +171,10 @@ export default function CandidateLinkModal({
                 generated = true;
                 try {
                   localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ publicToken: data.publicToken, publicUrl: hostUrl, isActive: true }));
-                } catch {}
+                } catch { }
               }
             }
-          } catch {}
+          } catch { }
         }
       }
 
@@ -230,7 +230,7 @@ export default function CandidateLinkModal({
       try {
         const cached = JSON.parse(localStorage.getItem(`tasknera_public_link_${jobId}`) || '{}');
         localStorage.setItem(`tasknera_public_link_${jobId}`, JSON.stringify({ ...cached, isActive: newStatus }));
-      } catch {}
+      } catch { }
 
       setStatusMsg(newStatus ? 'Applications are now OPEN.' : 'Applications are now PAUSED.');
     } catch (err: any) {
@@ -336,22 +336,19 @@ export default function CandidateLinkModal({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                    isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-                  }`}>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                    }`}>
                     {isActive ? 'ON' : 'OFF'}
                   </span>
                   <button
                     type="button"
                     onClick={handleToggleActive}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none cursor-pointer ${
-                      isActive ? 'bg-brand-orange' : 'bg-slate-300'
-                    }`}
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none cursor-pointer ${isActive ? 'bg-brand-orange' : 'bg-slate-300'
+                      }`}
                   >
                     <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        isActive ? 'translate-x-6' : 'translate-x-1'
-                      }`}
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${isActive ? 'translate-x-6' : 'translate-x-1'
+                        }`}
                     />
                   </button>
                 </div>
@@ -372,11 +369,10 @@ export default function CandidateLinkModal({
                   <button
                     type="button"
                     onClick={handleCopy}
-                    className={`px-4 py-2.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs ${
-                      isCopied
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-brand-orange hover:bg-brand-orange-hover text-white shadow-orange'
-                    }`}
+                    className={`px-4 py-2.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs ${isCopied
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-brand-orange hover:bg-brand-orange-hover text-white shadow-orange'
+                      }`}
                   >
                     {isCopied ? (
                       <>
