@@ -918,6 +918,21 @@ export default function ClientsPage() {
     return { position, location, workMode, salary, description, requirements };
   };
 
+  const uploadClientJdDocument = async (jdTargetId: string | undefined, file: File | null) => {
+    if (!jdTargetId || !file) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      await requestClientApi(`/jobs/${encodeURIComponent(jdTargetId)}/document`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: fd,
+      });
+    } catch (err) {
+      console.warn('JD document binary upload notice:', err);
+    }
+  };
+
   const handleInitialJdFileSelected = async (file: File | null) => {
     setFormInitialJdFile(file);
     setFormInitialJdMeta(null);
@@ -1076,11 +1091,13 @@ export default function ClientsPage() {
             const jdData = await jdRes.json();
             if (jdData?.fallback) usedFallback = true;
             if (Array.isArray(jdData.jds) && jdData.jds.length > 0) {
-              setSelectedJdId(jdData.jds[0].id);
+              const savedJd = jdData.jds[0];
+              setSelectedJdId(savedJd.id);
               createdPortal = {
                 ...createdPortal,
                 jds: jdData.jds,
               };
+              await uploadClientJdDocument(savedJd.jobId || savedJd.id, formInitialJdFile);
             }
           }
           showToast(`Client "${cleanName}" & JD "${jdTitleFinal}" created!`);
@@ -1230,7 +1247,9 @@ export default function ClientsPage() {
       setJdModalOpen(false);
       setSelectedClientId(jdTargetClient.id);
       if (Array.isArray(data.jds) && data.jds.length > 0) {
-        setSelectedJdId(data.jds[0].id);
+        const savedJd = data.jds[0];
+        setSelectedJdId(savedJd.id);
+        await uploadClientJdDocument(savedJd.jobId || savedJd.id, jdFile);
       }
       if (data?.fallback) {
         const newJds = Array.isArray(data.jds) ? data.jds : [{ id: `jd-${Date.now()}`, ...jdPayload }, ...(jdTargetClient.jds || [])];

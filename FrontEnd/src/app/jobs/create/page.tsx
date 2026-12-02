@@ -418,9 +418,26 @@ function CreateJobContent() {
         throw new Error(resData?.error || `Failed to persist job to database (HTTP ${response.status})`);
       }
 
+      const persistedJobId = resData?.job?.id || resData?.data?.id;
+      if (persistedJobId && uploadedFile) {
+        try {
+          const docFd = new FormData();
+          docFd.append('file', uploadedFile);
+          await fetch(`${backendUrl}/jobs/${encodeURIComponent(persistedJobId)}/document`, {
+            method: 'POST',
+            headers: {
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: docFd,
+          });
+        } catch (docErr) {
+          console.warn('Could not upload original JD document binary:', docErr);
+        }
+      }
+
       const createdJob = {
         ...(resData?.job || resData?.data || {}),
-        id: resData?.job?.id || resData?.data?.id || `job-${Date.now()}`,
+        id: persistedJobId || `job-${Date.now()}`,
         client: client.trim(),
         position: position.trim(),
         location: location.trim() || 'Location Not Specified',

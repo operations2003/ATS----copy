@@ -147,9 +147,61 @@ export default function RequirementsReviewPage() {
   // Semantic AI & Original JD View States
   const [normalizedJd, setNormalizedJd] = useState<any>(null);
   const [originalJdText, setOriginalJdText] = useState<string>('');
+  const [jdFileName, setJdFileName] = useState<string>('');
+  const [docPreview, setDocPreview] = useState<{ url: string; fileName: string; mimeType: string; fileSize: number } | null>(null);
+  const [docLoading, setDocLoading] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
   const [aiStatus, setAiStatus] = useState<string>('PENDING');
   const [isNormalizing, setIsNormalizing] = useState(false);
   const [activeTab, setActiveTab] = useState<'requirements' | 'normalized_ai' | 'original_jd'>('requirements');
+
+  const docUrlRef = React.useRef<string | null>(null);
+
+  const loadOriginalDocument = React.useCallback(async (targetJobId: string, authTokenValue: string | null) => {
+    if (!targetJobId) return;
+    try {
+      setDocLoading(true);
+      const backendUrl = getResolvedBackendUrl();
+      const docRes = await fetch(`${backendUrl}/jobs/${encodeURIComponent(targetJobId)}/document`, {
+        headers: {
+          ...(authTokenValue ? { Authorization: `Bearer ${authTokenValue}` } : {}),
+        },
+        cache: 'no-store',
+      });
+      if (!docRes.ok) {
+        if (docUrlRef.current) {
+          URL.revokeObjectURL(docUrlRef.current);
+          docUrlRef.current = null;
+        }
+        setDocPreview(null);
+        return;
+      }
+      const blob = await docRes.blob();
+      const mimeType = docRes.headers.get('x-jd-mime-type') || docRes.headers.get('content-type') || blob.type || 'application/pdf';
+      const rawHeaderName = docRes.headers.get('x-jd-file-name');
+      const fileName = rawHeaderName ? decodeURIComponent(rawHeaderName) : 'Original_JD.pdf';
+      const fileSize = Number(docRes.headers.get('x-jd-file-size') || blob.size || 0);
+      const typedBlob = blob.type ? blob : new Blob([blob], { type: mimeType });
+      const nextUrl = URL.createObjectURL(typedBlob);
+      if (docUrlRef.current) URL.revokeObjectURL(docUrlRef.current);
+      docUrlRef.current = nextUrl;
+      setJdFileName(fileName);
+      setDocPreview({ url: nextUrl, fileName, mimeType, fileSize });
+    } catch {
+      setDocPreview(null);
+    } finally {
+      setDocLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (docUrlRef.current) {
+        URL.revokeObjectURL(docUrlRef.current);
+        docUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Fetch job & requirements from backend API on mount
   useEffect(() => {
@@ -175,8 +227,12 @@ export default function RequirementsReviewPage() {
           setClientName(jobData.job.client || '');
           setNormalizedJd(jobData.job.normalized_jd || jobData.job.normalizedJd || null);
           setOriginalJdText(jobData.job.original_jd || jobData.job.jd_text || '');
+          setJdFileName(jobData.job.jd_file_url || jobData.job.fileName || '');
           setAiStatus(jobData.job.ai_processing_status || (jobData.job.normalized_jd ? 'COMPLETED' : 'PENDING'));
         }
+
+        // Load exact uploaded JD PDF / file binary if stored
+        void loadOriginalDocument(jobId, authToken);
 
         // 2. Fetch Requirements from Backend API
         const reqRes = await fetch(`${backendUrl}/jobs/${jobId}/requirements`, { headers });
@@ -236,7 +292,47 @@ export default function RequirementsReviewPage() {
     }
 
     loadData();
-  }, [jobId, token]);
+  }, [jobId, token, loadOriginalDocument]);
+
+  // Recruiter Action: Attach or replace original uploaded JD file (PDF / DOCX / DOC / TXT)
+  const handleAttachOriginalDocument = async (file: File | null) => {
+    if (!file || !jobId) return;
+    try {
+      setUploadingDoc(true);
+      setErrorMsg('');
+      const backendUrl = getResolvedBackendUrl();
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const fd = new FormData();
+      fd.append('file', file);
+      const uploadRes = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/document`, {
+        method: 'POST',
+        headers: {
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: fd,
+      });
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || !uploadData.success) {
+        throw new Error(uploadData?.error || `Failed to upload document (HTTP ${uploadRes.status})`);
+      }
+      await loadOriginalDocument(jobId, authToken);
+      const jobRefreshRes = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}`, {
+        headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
+      }).catch(() => null);
+      if (jobRefreshRes?.ok) {
+        const refreshed = await jobRefreshRes.json().catch(() => ({}));
+        if (refreshed?.job?.original_jd || refreshed?.job?.jd_text) {
+          setOriginalJdText(refreshed.job.original_jd || refreshed.job.jd_text);
+        }
+      }
+      setSuccessMsg(`Original JD file "${file.name}" attached successfully.`);
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to upload original JD document.');
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
 
   // Recruiter Action: Run on-demand Semantic AI Normalization
   const handleRunAiNormalization = async () => {
@@ -1052,31 +1148,127 @@ export default function RequirementsReviewPage() {
 
         {/* Tab 3: Original JD Document */}
         {activeTab === 'original_jd' && (
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 md:p-8 shadow-sm space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 md:p-8 shadow-sm space-y-5">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 flex-wrap gap-3">
               <div>
-                <h3 className="text-base font-bold text-[#1E293B]">Preserved Original Job Description</h3>
-                <p className="text-xs text-slate-500">Unaltered raw text exactly as provided by the hiring manager or recruiter.</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base font-bold text-[#1E293B]">Original Job Description Document</h3>
+                  {(docPreview?.fileName || jdFileName) && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                      {docPreview?.fileName || jdFileName}
+                      {docPreview?.fileSize ? ` • ${(docPreview.fileSize / 1024).toFixed(0)} KB` : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Exact uploaded JD PDF / file preview along with preserved raw text.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (originalJdText) {
-                    navigator.clipboard.writeText(originalJdText);
-                    setSuccessMsg('Original JD copied to clipboard!');
-                    setTimeout(() => setSuccessMsg(''), 2500);
-                  }
-                }}
-                className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
-              >
-                Copy Text
-              </button>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {docPreview && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => window.open(docPreview.url, '_blank', 'noopener,noreferrer')}
+                      className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Open in New Tab
+                    </button>
+                    <a
+                      href={docPreview.url}
+                      download={docPreview.fileName}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold transition-colors"
+                    >
+                      Download Original
+                    </a>
+                  </>
+                )}
+
+                <label className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
+                  uploadingDoc
+                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-wait'
+                    : 'bg-brand-orange-pale hover:bg-brand-orange text-brand-orange hover:text-white border-brand-orange-border'
+                }`}>
+                  {uploadingDoc ? 'Uploading...' : (docPreview ? 'Replace PDF / File' : 'Upload Original PDF')}
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.doc,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                    disabled={uploadingDoc}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = '';
+                      void handleAttachOriginalDocument(f);
+                    }}
+                  />
+                </label>
+
+                {originalJdText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(originalJdText);
+                      setSuccessMsg('Original JD text copied to clipboard!');
+                      setTimeout(() => setSuccessMsg(''), 2500);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Copy Text
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-[600px] overflow-y-auto">
-              {originalJdText || 'No original JD text recorded for this job.'}
-            </div>
+            {docLoading ? (
+              <div className="p-12 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">
+                Loading original JD document...
+              </div>
+            ) : docPreview && (docPreview.mimeType.includes('pdf') || docPreview.fileName.toLowerCase().endsWith('.pdf')) ? (
+              <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <iframe
+                  src={`${docPreview.url}#view=FitH`}
+                  title={docPreview.fileName}
+                  className="w-full h-[780px] bg-white"
+                />
+              </div>
+            ) : docPreview ? (
+              <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-bold text-[#1E293B]">{docPreview.fileName}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    This file was uploaded as {docPreview.fileName.split('.').pop()?.toUpperCase() || 'Document'} ({(docPreview.fileSize / 1024).toFixed(0)} KB). Download it to view native formatting, or replace it with a PDF for inline preview.
+                  </p>
+                </div>
+                <a
+                  href={docPreview.url}
+                  download={docPreview.fileName}
+                  className="px-4 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold transition-colors self-start sm:self-auto"
+                >
+                  Download Original File
+                </a>
+              </div>
+            ) : (
+              <div className="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-2">
+                <p className="text-sm font-bold text-[#1E293B]">
+                  {jdFileName ? `Uploaded file "${jdFileName}" was created before binary PDF archiving.` : 'No PDF file has been attached to this requisition yet.'}
+                </p>
+                <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                  Upload the JD PDF here to view the exact original PDF inline whenever you open this tab.
+                </p>
+              </div>
+            )}
 
+            {originalJdText && (
+              <details className="group" open={!docPreview || (!docPreview.mimeType.includes('pdf') && !docPreview.fileName.toLowerCase().endsWith('.pdf'))}>
+                <summary className="cursor-pointer text-xs font-bold text-slate-600 hover:text-[#1E293B] select-none py-1">
+                  Extracted Raw Text Preview
+                </summary>
+                <div className="mt-2 p-4 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-y-auto">
+                  {originalJdText}
+                </div>
+              </details>
+            )}
           </div>
         )}
       </main>

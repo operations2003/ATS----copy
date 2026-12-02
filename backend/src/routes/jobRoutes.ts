@@ -16,7 +16,9 @@ import {
   deleteJob,
   parseJobDescriptionController,
   getAvailableJobsForEvaluation,
-  normalizeJobWithAiController
+  normalizeJobWithAiController,
+  uploadJobDocumentController,
+  getJobDocumentController
 } from '../controllers/jobController';
 import { protect, optionalProtect, authorize, checkJdUploadPermission } from '../middleware/authMiddleware';
 
@@ -73,6 +75,8 @@ router.post('/:id/public-link', protect, getOrCreateJobPublicLink);
 router.get('/:id/public-link', protect, getJobPublicLink);
 router.patch('/:id/public-link', protect, toggleJobPublicLink);
 router.post('/:id/normalize-ai', protect, normalizeJobWithAiController);
+router.post('/:id/document', protect, upload.single('file'), uploadJobDocumentController);
+router.get('/:id/document', protect, getJobDocumentController);
 router.put('/:id', protect, updateJob);
 router.delete('/:id', protect, deleteJob);
 

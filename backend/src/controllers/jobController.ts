@@ -11,7 +11,7 @@ import {
 } from "../utils/requirementUtils";
 import { extractDocumentTextViaPython } from "../services/pythonDocumentClient";
 import { CANDIDATE_STORE } from "./candidateController";
-import { getClientPortalsSnapshot } from "./clientPortalController";
+import { getClientPortalsSnapshot, ensureJobForClientJd } from "./clientPortalController";
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -1792,6 +1792,8 @@ export const getJobById = async (
             work_mode: matchedJd.workMode || matchedJd.mode || "Hybrid",
             salary: matchedJd.salary || "Competitive Market Rate",
             jd_text: matchedJd.description || "",
+            original_jd: matchedJd.description || "",
+            jd_file_url: matchedJd.fileName || undefined,
             status: "active",
             requirements: Array.isArray(matchedJd.requirements) ? matchedJd.requirements : [],
             organizationId: portal.organizationId || "org-tasknera",
@@ -2131,5 +2133,286 @@ export const deleteJob = async (
       error: "Server error while deleting job",
       details: error.message || String(error),
     });
+  }
+};
+
+// In-memory store for uploaded original JD binary documents (backed by PostgreSQL AuditLog)
+export const JOB_DOCUMENT_STORE = new Map<
+  string,
+  { fileName: string; mimeType: string; fileSize: number; dataBase64: string; uploadedAt: string }
+>();
+
+const inferDocumentMimeType = (fileName: string, providedMime?: string): string => {
+  const lower = (fileName || "").toLowerCase();
+  if (lower.endsWith(".pdf") || providedMime === "application/pdf") return "application/pdf";
+  if (lower.endsWith(".docx") || providedMime?.includes("wordprocessingml")) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (lower.endsWith(".doc") || providedMime === "application/msword") return "application/msword";
+  if (lower.endsWith(".txt") || providedMime?.startsWith("text/")) return "text/plain";
+  return providedMime || "application/octet-stream";
+};
+
+async function resolveJobDocumentContext(
+  rawJobId: string,
+  user: AuthRequest["user"],
+  materializePortalJob: boolean
+): Promise<{ targetIds: string[]; primaryId: string; organizationId: string; dbJob: any | null }> {
+  const targetIds = new Set<string>([rawJobId]);
+  let primaryId = rawJobId;
+  let dbJob: any | null = null;
+  let organizationId = user?.organizationId || "org-tasknera";
+
+  if (UUID_REGEX.test(rawJobId)) {
+    dbJob = await prisma.job
+      .findUnique({
+        where: { id: rawJobId },
+        select: { id: true, organizationId: true, created_by: true, jd_file_url: true, jd_text: true, original_jd: true },
+      })
+      .catch(() => null);
+    if (dbJob?.organizationId) organizationId = dbJob.organizationId;
+  }
+
+  const callerRole = user?.role || "MEMBER";
+  const isSuperAdmin =
+    callerRole === "SUPER_ADMIN" ||
+    user?.email?.toLowerCase().trim() === "operations@tasknera.com" ||
+    user?.email?.toLowerCase().trim() === "admin@gmail.com" ||
+    user?.email?.toLowerCase().trim() === "demo@gmail.com";
+
+  try {
+    const portals = await getClientPortalsSnapshot(user?.organizationId, isSuperAdmin);
+    for (const portal of portals) {
+      const matchedJd = (portal.jds || []).find((j) => j.id === rawJobId || j.jobId === rawJobId);
+      if (!matchedJd) continue;
+      if (matchedJd.id) targetIds.add(matchedJd.id);
+      if (matchedJd.jobId) targetIds.add(matchedJd.jobId);
+      if (portal.organizationId) organizationId = portal.organizationId;
+
+      if (matchedJd.jobId && UUID_REGEX.test(matchedJd.jobId)) {
+        primaryId = matchedJd.jobId;
+      } else if (materializePortalJob) {
+        const ensured = await ensureJobForClientJd(portal, matchedJd, user);
+        if (ensured) {
+          primaryId = ensured;
+          targetIds.add(ensured);
+        }
+      }
+
+      if (!dbJob && UUID_REGEX.test(primaryId)) {
+        dbJob = await prisma.job
+          .findUnique({
+            where: { id: primaryId },
+            select: { id: true, organizationId: true, created_by: true, jd_file_url: true, jd_text: true, original_jd: true },
+          })
+          .catch(() => null);
+      }
+      break;
+    }
+  } catch {}
+
+  return { targetIds: Array.from(targetIds), primaryId, organizationId, dbJob };
+}
+
+// @desc    Upload and persist the exact original JD file (PDF / DOCX / DOC / TXT)
+// @route   POST /api/jobs/:id/document
+// @access  Private (Authenticated Recruiter / Admin)
+export const uploadJobDocumentController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const rawJobId = String(req.params.id || "").trim();
+    if (!rawJobId) {
+      res.status(400).json({ error: "Job ID is required." });
+      return;
+    }
+    if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
+      res.status(400).json({ error: "No JD document file uploaded." });
+      return;
+    }
+
+    const fileName = req.file.originalname || "job_description.pdf";
+    const mimeType = inferDocumentMimeType(fileName, req.file.mimetype);
+    const fileSize = req.file.buffer.length;
+    const dataBase64 = req.file.buffer.toString("base64");
+    const uploadedAt = new Date().toISOString();
+
+    const ctx = await resolveJobDocumentContext(rawJobId, req.user, true);
+
+    const callerRole = req.user?.role || "MEMBER";
+    const isSuperAdmin =
+      callerRole === "SUPER_ADMIN" ||
+      req.user?.email?.toLowerCase().trim() === "operations@tasknera.com" ||
+      req.user?.email?.toLowerCase().trim() === "admin@gmail.com" ||
+      req.user?.email?.toLowerCase().trim() === "demo@gmail.com";
+
+    if (!isSuperAdmin && !isSameOrg(ctx.organizationId, req.user?.organizationId)) {
+      res.status(403).json({ error: "Forbidden: Access denied to another organization requisition." });
+      return;
+    }
+
+    const docRecord = { fileName, mimeType, fileSize, dataBase64, uploadedAt };
+    for (const idKey of ctx.targetIds) {
+      JOB_DOCUMENT_STORE.set(idKey, docRecord);
+    }
+
+    // Also resolve valid organizationId foreign key if persisting to audit_logs
+    let validOrgId: string | null = null;
+    if (ctx.organizationId) {
+      const foundOrg = await prisma.organization
+        .findUnique({ where: { id: ctx.organizationId }, select: { id: true } })
+        .catch(() => null);
+      if (foundOrg) validOrgId = foundOrg.id;
+    }
+
+    await prisma.auditLog.deleteMany({
+      where: {
+        targetType: "JOB_DOCUMENT",
+        targetId: { in: ctx.targetIds },
+      },
+    }).catch(() => null);
+
+    await prisma.auditLog.create({
+      data: {
+        organizationId: validOrgId,
+        userId: UUID_REGEX.test(String(req.user?.userId || "")) ? req.user?.userId : null,
+        action: "JOB_DOCUMENT_UPLOADED",
+        targetType: "JOB_DOCUMENT",
+        targetId: ctx.primaryId,
+        details: docRecord as any,
+      },
+    });
+
+    // If this job had no extracted raw text yet, extract text as well so text & PDF stay in sync
+    if (ctx.dbJob && UUID_REGEX.test(ctx.primaryId)) {
+      const jobUpdates: any = { jd_file_url: fileName };
+      const hasExistingText =
+        (ctx.dbJob.original_jd && ctx.dbJob.original_jd.trim().length >= 35) ||
+        (ctx.dbJob.jd_text && ctx.dbJob.jd_text.trim().length >= 35 && !/^Client Job Description for\s+/i.test(ctx.dbJob.jd_text.trim()));
+
+      if (!hasExistingText) {
+        try {
+          const pythonRes = await extractDocumentTextViaPython(req.file.buffer, fileName, mimeType);
+          const extracted = pythonRes?.normalizedText || pythonRes?.text || "";
+          if (extracted && extracted.trim().length >= 25) {
+            jobUpdates.original_jd = extracted.trim();
+            jobUpdates.jd_text = extracted.trim();
+          }
+        } catch {}
+      }
+
+      await prisma.job
+        .update({
+          where: { id: ctx.primaryId },
+          data: jobUpdates,
+        })
+        .catch(() => null);
+    }
+
+    res.status(200).json({
+      success: true,
+      jobId: ctx.primaryId,
+      fileName,
+      mimeType,
+      fileSize,
+      uploadedAt,
+    });
+  } catch (error: any) {
+    console.error("[Upload Job Document Error]", error);
+    res.status(500).json({ error: error?.message || "Failed to store original JD document." });
+  }
+};
+
+// @desc    Download or inline-preview the exact uploaded original JD file
+// @route   GET /api/jobs/:id/document
+// @access  Private (Authenticated Recruiter / Admin)
+export const getJobDocumentController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const rawJobId = String(req.params.id || "").trim();
+    if (!rawJobId) {
+      res.status(400).json({ error: "Job ID is required." });
+      return;
+    }
+
+    const ctx = await resolveJobDocumentContext(rawJobId, req.user, false);
+
+    const callerRole = req.user?.role || "MEMBER";
+    const isSuperAdmin =
+      callerRole === "SUPER_ADMIN" ||
+      req.user?.email?.toLowerCase().trim() === "operations@tasknera.com" ||
+      req.user?.email?.toLowerCase().trim() === "admin@gmail.com" ||
+      req.user?.email?.toLowerCase().trim() === "demo@gmail.com";
+
+    if (!isSuperAdmin && !isSameOrg(ctx.organizationId, req.user?.organizationId)) {
+      res.status(403).json({ error: "Forbidden: Access denied to another organization requisition." });
+      return;
+    }
+
+    let docRecord: { fileName: string; mimeType: string; fileSize: number; dataBase64: string } | null = null;
+    for (const idKey of ctx.targetIds) {
+      const mem = JOB_DOCUMENT_STORE.get(idKey);
+      if (mem && mem.dataBase64) {
+        docRecord = mem;
+        break;
+      }
+    }
+
+    if (!docRecord) {
+      const log = await prisma.auditLog
+        .findFirst({
+          where: {
+            targetType: "JOB_DOCUMENT",
+            targetId: { in: ctx.targetIds },
+          },
+          orderBy: { createdAt: "desc" },
+        })
+        .catch(() => null);
+
+      const details: any = log?.details;
+      if (details && typeof details.dataBase64 === "string" && details.dataBase64.length > 0) {
+        docRecord = {
+          fileName: details.fileName || ctx.dbJob?.jd_file_url || "job_description.pdf",
+          mimeType: inferDocumentMimeType(details.fileName || "job_description.pdf", details.mimeType),
+          fileSize: Number(details.fileSize || 0),
+          dataBase64: details.dataBase64,
+        };
+        for (const idKey of ctx.targetIds) {
+          JOB_DOCUMENT_STORE.set(idKey, { ...docRecord, uploadedAt: details.uploadedAt || new Date().toISOString() });
+        }
+      }
+    }
+
+    if (!docRecord) {
+      res.status(404).json({
+        success: false,
+        available: false,
+        fileName: ctx.dbJob?.jd_file_url || null,
+        error: "Original uploaded document is not available for this job yet.",
+      });
+      return;
+    }
+
+    const buf = Buffer.from(docRecord.dataBase64, "base64");
+    const isDownload = String(req.query.download || "").toLowerCase() === "true" || req.query.download === "1";
+    const safeAsciiName = docRecord.fileName.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "");
+
+    res.setHeader("Content-Type", docRecord.mimeType);
+    res.setHeader(
+      "Content-Disposition",
+      `${isDownload ? "attachment" : "inline"}; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(docRecord.fileName)}`
+    );
+    res.setHeader("Content-Length", String(buf.length));
+    res.setHeader("X-JD-File-Name", encodeURIComponent(docRecord.fileName));
+    res.setHeader("X-JD-Mime-Type", docRecord.mimeType);
+    res.setHeader("X-JD-File-Size", String(buf.length));
+    res.setHeader("Access-Control-Expose-Headers", "X-JD-File-Name, X-JD-Mime-Type, X-JD-File-Size, Content-Disposition");
+    res.status(200).send(buf);
+  } catch (error: any) {
+    console.error("[Get Job Document Error]", error);
+    res.status(500).json({ error: error?.message || "Failed to fetch original JD document." });
   }
 };
