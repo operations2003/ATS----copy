@@ -178,40 +178,37 @@ export default function RequirementsReviewPage() {
     if (!targetJobId) return;
     try {
       setDocLoading(true);
-        const docRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(targetJobId)}/document`, {
-          headers: {
-            ...(authTokenValue ? { Authorization: `Bearer ${authTokenValue}` } : {}),
-          },
-          cache: 'no-store',
-        });
-        if(!docRes.ok) {
-          if (docUrlRef.current) {
-        URL.revokeObjectURL(docUrlRef.current);
-        docUrlRef.current = null;
+      const docRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(targetJobId)}/document`, {
+        headers: {
+          ...(authTokenValue ? { Authorization: `Bearer ${authTokenValue}` } : {}),
+        },
+        cache: 'no-store',
+      });
+      if (!docRes.ok) {
+        if (docUrlRef.current) {
+          URL.revokeObjectURL(docUrlRef.current);
+          docUrlRef.current = null;
+        }
+        setDocPreview(null);
+        return;
       }
-      setDocPreview(null);
-      return;
-    }
       const blob = await docRes.blob();
-    const mimeType = docRes.headers.get('x-jd-mime-type') || docRes.headers.get('content-type') || blob.type || 'application/pdf';
-    const rawHeaderName = docRes.headers.get('x-jd-file-name');
-    const fileName = rawHeaderName ? decodeURIComponent(rawHeaderName) : 'Original_JD.pdf';
-    const rawMime = docRes.headers.get('x-jd-mime-type') || docRes.headers.get('content-type') || blob.type || 'application/pdf';
-    const mimeType = rawMime.includes('pdf') || fileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : rawMime;
-    const fileSize = Number(docRes.headers.get('x-jd-file-size') || blob.size || 0);
-    const typedBlob = blob.type ? blob : new Blob([blob], { type: mimeType });
-    const typedBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
-    const nextUrl = URL.createObjectURL(typedBlob);
-    if (docUrlRef.current) URL.revokeObjectURL(docUrlRef.current);
-    docUrlRef.current = nextUrl;
-    setJdFileName(fileName);
-    setDocPreview({ url: nextUrl, fileName, mimeType, fileSize });
-  } catch {
-    setDocPreview(null);
-  } finally {
-    setDocLoading(false);
-  }
-}, []);
+      const rawHeaderName = docRes.headers.get('x-jd-file-name');
+      const fileName = rawHeaderName ? decodeURIComponent(rawHeaderName) : 'Original_JD.pdf';
+      const rawMime = docRes.headers.get('x-jd-mime-type') || docRes.headers.get('content-type') || blob.type || 'application/pdf';
+      const mimeType = rawMime.includes('pdf') || fileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : rawMime;
+      const fileSize = Number(docRes.headers.get('x-jd-file-size') || blob.size || 0);
+      const typedBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
+      const nextUrl = URL.createObjectURL(typedBlob);
+      if (docUrlRef.current) URL.revokeObjectURL(docUrlRef.current);
+      docUrlRef.current = nextUrl;
+      setJdFileName(fileName);
+      setDocPreview({ url: nextUrl, fileName, mimeType, fileSize });
+    } catch {
+      setDocPreview(null);
+    } finally {
+      setDocLoading(false);
+    }
   }, [fetchDocumentEndpoint]);
 
 useEffect(() => {
@@ -314,17 +311,15 @@ useEffect(() => {
   loadData();
 }, [jobId, token, loadOriginalDocument]);
 
-// Recruiter Action: Attach or replace original uploaded JD file (PDF / DOCX / DOC / TXT)
-const handleAttachOriginalDocument = async (file: File | null) => {
-  if (!file || !jobId) return;
-  try {
-    setUploadingDoc(true);
-    setErrorMsg('');
-    const backendUrl = getResolvedBackendUrl();
-    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-    const fd = new FormData();
-    fd.append('file', file);
-    const uploadRes = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/document`, {
+  // Recruiter Action: Attach or replace original uploaded JD file (PDF / DOCX / DOC / TXT)
+  const handleAttachOriginalDocument = async (file: File | null) => {
+    if (!file || !jobId) return;
+    try {
+      setUploadingDoc(true);
+      setErrorMsg('');
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const fd = new FormData();
+      fd.append('file', file);
       const uploadRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}/document`, {
         method: 'POST',
         headers: {
@@ -333,57 +328,56 @@ const handleAttachOriginalDocument = async (file: File | null) => {
         body: fd,
       });
       const uploadData = await uploadRes.json().catch(() => ({}));
-      if(!uploadRes.ok || !uploadData.success) {
+      if (!uploadRes.ok || !uploadData.success) {
         throw new Error(uploadData?.error || `Failed to upload document (HTTP ${uploadRes.status})`);
-  }
-      await loadOriginalDocument(jobId, authToken);
-  const jobRefreshRes = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}`, {
-    const jobRefreshRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}`, {
-      headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
-    }).catch(() => null);
-    if(jobRefreshRes?.ok) {
-      const refreshed = await jobRefreshRes.json().catch(() => ({}));
-      if (refreshed?.job?.original_jd || refreshed?.job?.jd_text) {
-        setOriginalJdText(refreshed.job.original_jd || refreshed.job.jd_text);
       }
-    }
-      if(requirements.length === 0) {
-      const reqRefreshRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}/requirements`, {
+      await loadOriginalDocument(jobId, authToken);
+      const jobRefreshRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}`, {
         headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
       }).catch(() => null);
-  if (reqRefreshRes?.ok) {
-    const reqData = await reqRefreshRes.json().catch(() => ({}));
-    if (Array.isArray(reqData?.requirements) && reqData.requirements.length > 0) {
-      setRequirements(
-        deduplicateRequirementItems(
-          reqData.requirements
-            .map((r: any, idx: number) => ({
-              id: r.id || `req-${idx + 1}`,
-              jobId: r.jobId || jobId,
-              requirement: String(r.requirement || r.text || r.name || '').trim(),
-              category: r.category || 'Other',
-              type: r.type || (r.category === 'Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
-              sourceSection: r.sourceSection || '',
-              weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
-              isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
-              evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
-              recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
-              sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
-              needsVerification: Boolean(r.needsVerification ?? r.needs_verification),
-            }))
-            .filter((r: RequirementItem) => r.requirement.length > 0)
-        )
-      );
-    }
-  }
-}
-setSuccessMsg(`Original JD file "${file.name}" attached successfully.`);
-setTimeout(() => setSuccessMsg(''), 3000);
+      if (jobRefreshRes?.ok) {
+        const refreshed = await jobRefreshRes.json().catch(() => ({}));
+        if (refreshed?.job?.original_jd || refreshed?.job?.jd_text) {
+          setOriginalJdText(refreshed.job.original_jd || refreshed.job.jd_text);
+        }
+      }
+      if (requirements.length === 0) {
+        const reqRefreshRes = await fetchDocumentEndpoint(`/jobs/${encodeURIComponent(jobId)}/requirements`, {
+          headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
+        }).catch(() => null);
+        if (reqRefreshRes?.ok) {
+          const reqData = await reqRefreshRes.json().catch(() => ({}));
+          if (Array.isArray(reqData?.requirements) && reqData.requirements.length > 0) {
+            setRequirements(
+              deduplicateRequirementItems(
+                reqData.requirements
+                  .map((r: any, idx: number) => ({
+                    id: r.id || `req-${idx + 1}`,
+                    jobId: r.jobId || jobId,
+                    requirement: String(r.requirement || r.text || r.name || '').trim(),
+                    category: r.category || 'Other',
+                    type: r.type || (r.category === 'Hiring Criteria' ? 'HIRING_CRITERIA' : 'SKILL'),
+                    sourceSection: r.sourceSection || '',
+                    weight: typeof r.weight === 'number' ? Math.min(3.0, Math.max(1.0, r.weight)) : 1.0,
+                    isMandatory: Boolean(r.isMandatory ?? r.is_mandatory ?? r.mandatory),
+                    evidenceRequired: Boolean(r.evidenceRequired ?? r.evidence_required),
+                    recruiterConfirmed: Boolean(r.recruiterConfirmed ?? r.recruiter_confirmed),
+                    sourceEvidence: r.sourceEvidence || r.source_evidence || r.requirement || '',
+                    needsVerification: Boolean(r.needsVerification ?? r.needs_verification),
+                  }))
+                  .filter((r: RequirementItem) => r.requirement.length > 0)
+              )
+            );
+          }
+        }
+      }
+      setSuccessMsg(`Original JD file "${file.name}" attached successfully.`);
+      setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
-  setErrorMsg(err?.message || 'Unable to upload original JD document.');
-} finally {
-  setUploadingDoc(false);
-}
+      setErrorMsg(err?.message || 'Unable to upload original JD document.');
+    } finally {
+      setUploadingDoc(false);
+    }
   };
 
 // Recruiter Action: Run on-demand Semantic AI Normalization
