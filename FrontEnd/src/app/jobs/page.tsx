@@ -211,7 +211,7 @@ function formatCleanPositionTitle(raw?: string | null): string {
 }
 
 export default function JobsPage() {
-  const { user } = useAuth();
+  const { user, token: authToken, isLoading: authLoading } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || user?.email?.toLowerCase().trim() === 'admin@gmail.com';
   const canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
   const [allJobs, setAllJobs] = useState<JobItem[]>([]);
@@ -243,7 +243,7 @@ export default function JobsPage() {
     try {
       setIsLoading(true);
       const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
 
       const isBadJob = (j: any) => {
         const id = String(j?.id || '');
@@ -333,9 +333,24 @@ export default function JobsPage() {
       let fetchedPortals: any[] = [];
       try {
         const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+        const fetchWithProxyFallback = async (path: string) => {
+          try {
+            const primary = await fetch(`${backendUrl}${path}`, { headers: authHeaders, cache: 'no-store' });
+            if (backendUrl !== '/api' && (!primary.ok || primary.status >= 500)) {
+              return await fetch(`/api${path}`, { headers: authHeaders, cache: 'no-store' });
+            }
+            return primary;
+          } catch {
+            if (backendUrl !== '/api') {
+              return await fetch(`/api${path}`, { headers: authHeaders, cache: 'no-store' });
+            }
+            throw new Error(`Request failed for ${path}`);
+          }
+        };
+
         const [jobsResult, portalsResult] = await Promise.allSettled([
-          fetch(`${backendUrl}/jobs`, { headers: authHeaders, cache: 'no-store' }),
-          fetch('/api/client-portals', { headers: authHeaders, cache: 'no-store' }),
+          fetchWithProxyFallback('/jobs'),
+          fetchWithProxyFallback('/client-portals'),
         ]);
 
         if (jobsResult.status === 'fulfilled' && jobsResult.value.ok) {
@@ -849,6 +864,7 @@ export default function JobsPage() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
     fetchJobs();
 
     const handleUpdate = () => {
@@ -864,13 +880,13 @@ export default function JobsPage() {
       window.removeEventListener('storage', handleUpdate);
       unsubAts();
     };
-  }, [user]);
+  }, [authLoading, user?.id, authToken]);
 
   // Load genuine organization team members from backend and atsStore
   useEffect(() => {
     const fetchMembers = async () => {
       const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
       const memberMap = new Map<string, { id: string; name: string; role: string; email?: string }>();
@@ -996,7 +1012,7 @@ export default function JobsPage() {
     try {
       setDeletingId(id);
       const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
 
       // Update local storage
       if (typeof window !== 'undefined') {
@@ -1056,7 +1072,7 @@ export default function JobsPage() {
     // 4. Backend PUT sync
     try {
       const backendUrl = getResolvedBackendUrl();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       await fetch(`${backendUrl}/jobs/${id}`, {
         method: 'PUT',
         headers: {

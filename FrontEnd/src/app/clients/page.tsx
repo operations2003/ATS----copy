@@ -165,7 +165,7 @@ const EMPTY_STATS: SubmissionStats = {
 };
 
 export default function ClientsPage() {
-  const { user } = useAuth();
+  const { user, token, isLoading: authLoading } = useAuth();
   const [cachedRole, setCachedRole] = useState<string | null>(null);
   const [cachedEmail, setCachedEmail] = useState<string | null>(null);
   const [cachedName, setCachedName] = useState<string | null>(null);
@@ -388,9 +388,9 @@ export default function ClientsPage() {
   );
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    return activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
+  }, [token]);
 
   const requestClientApi = useCallback(async (path: string, init?: RequestInit): Promise<Response> => {
     const primaryBase = getResolvedBackendUrl();
@@ -528,13 +528,17 @@ export default function ClientsPage() {
           setSelectedClientId(null);
           setSelectedJdId(null);
         }
+      } else {
+        const errPayload = await res.json().catch(() => ({}));
+        showToast(errPayload?.error || `Failed to load clients (HTTP ${res.status})`, 'error');
       }
     } catch (err) {
       console.error('Failed to load clients:', err);
+      showToast('Unable to reach backend server while loading clients.', 'error');
     } finally {
       setIsLoadingClients(false);
     }
-  }, [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, readLocalPortals, requestClientApi, writeLocalPortals]);
+  }, [computeSubmissionStats, getAuthHeaders, readLocalJdCandidates, readLocalPortals, requestClientApi, showToast, writeLocalPortals]);
 
   useEffect(() => {
     const onPortalSync = () => {
@@ -545,8 +549,9 @@ export default function ClientsPage() {
   }, [fetchClients]);
 
   useEffect(() => {
+    if (authLoading) return;
     fetchClients();
-  }, [fetchClients]);
+  }, [authLoading, user?.id, token, fetchClients]);
 
   const activeClient = useMemo(
     () => clients.find((c) => c.id === selectedClientId) || null,

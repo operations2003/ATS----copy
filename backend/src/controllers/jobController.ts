@@ -1097,10 +1097,7 @@ export const getAllJobs = async (
     }
 
     const callerRole = req.user.role || "MEMBER";
-    const isSuperAdmin =
-      callerRole === "SUPER_ADMIN" ||
-      req.user.email?.toLowerCase().trim() === "operations@tasknera.com" ||
-      req.user.email?.toLowerCase().trim() === "admin@gmail.com";
+    const isSuperAdmin = callerRole === "SUPER_ADMIN";
     const isClientAdmin =
       callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN";
 
@@ -1118,6 +1115,7 @@ export const getAllJobs = async (
         {
           OR: [
             { created_by: req.user.userId },
+            { created_by: null },
             {
               user: { role: { in: ["SUPER_ADMIN", "CLIENT_ADMIN", "ADMIN"] } },
             },
@@ -1125,14 +1123,6 @@ export const getAllJobs = async (
         },
       ];
     }
-
-    whereClause.NOT = [
-      ...(whereClause.NOT || []),
-      { user: { email: { contains: "harsh", mode: "insensitive" } } },
-      { user: { name: { contains: "harsh", mode: "insensitive" } } },
-      { user: { email: { contains: "aditya", mode: "insensitive" } } },
-      { user: { name: { contains: "aditya", mode: "insensitive" } } },
-    ];
 
     let jobs: any[] = [];
     try {
@@ -1330,7 +1320,7 @@ export const getAllJobs = async (
           status: gJob.status || "Active",
           candidatesCount: totalCount,
           candidates: totalCount,
-          topScore: gJob.topScore || 92,
+          topScore: gJob.topScore ?? null,
           workedBy: gJob.workedBy || [],
           assignedRecruiter: gJob.assignedRecruiter || "Requisition Lead",
           creator: null,

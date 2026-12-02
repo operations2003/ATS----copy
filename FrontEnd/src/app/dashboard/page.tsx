@@ -110,7 +110,7 @@ function formatCleanPositionTitle(raw?: string | null): string {
 }
 
 export default function DashboardPage() {
-  const { user, token } = useAuth();
+  const { user, token, isLoading: authLoading } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
   const [jobs, setJobs] = useState<JobItem[]>([]);
@@ -342,6 +342,7 @@ export default function DashboardPage() {
 
   // Fetch real jobs and candidate evaluations for the authenticated user
   useEffect(() => {
+    if (authLoading) return;
     let isMounted = true;
 
     async function loadDashboardData() {
@@ -350,6 +351,20 @@ export default function DashboardPage() {
         const backendUrl = getResolvedBackendUrl();
         const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
         const headers: Record<string, string> = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
+        const fetchWithProxyFallback = async (path: string) => {
+          try {
+            const primary = await fetch(`${backendUrl}${path}`, { headers, cache: 'no-store' });
+            if (backendUrl !== '/api' && (!primary.ok || primary.status >= 500)) {
+              return await fetch(`/api${path}`, { headers, cache: 'no-store' });
+            }
+            return primary;
+          } catch {
+            if (backendUrl !== '/api') {
+              return await fetch(`/api${path}`, { headers, cache: 'no-store' });
+            }
+            throw new Error(`Request failed for ${path}`);
+          }
+        };
 
         const isBadJob = (j: any) => {
           const id = String(j?.id || '');
@@ -408,7 +423,7 @@ export default function DashboardPage() {
         // 2. Fetch lightweight dashboard summary (executes in <100ms on backend)
         let summaryLoaded = false;
         try {
-          const resSummary = await fetch(`${backendUrl}/dashboard/summary`, { headers });
+          const resSummary = await fetchWithProxyFallback('/dashboard/summary');
           if (resSummary.ok) {
             const sumData = await resSummary.json();
             if (sumData.success) {
@@ -443,8 +458,8 @@ export default function DashboardPage() {
         if (!summaryLoaded) {
           try {
             const [jobsRes, evalsRes] = await Promise.allSettled([
-              fetch(`${backendUrl}/jobs`, { headers }),
-              fetch((user?.role === 'ADMIN' || user?.role === 'CLIENT_ADMIN' || user?.role === 'SUPER_ADMIN') ? `${backendUrl}/evaluations?view=all` : `${backendUrl}/evaluations`, { headers })
+              fetchWithProxyFallback('/jobs'),
+              fetchWithProxyFallback((user?.role === 'ADMIN' || user?.role === 'CLIENT_ADMIN' || user?.role === 'SUPER_ADMIN') ? '/evaluations?view=all' : '/evaluations')
             ]);
 
             if (jobsRes.status === 'fulfilled' && jobsRes.value.ok) {
@@ -679,7 +694,7 @@ export default function DashboardPage() {
     return () => {
       isMounted = false;
     };
-  }, [user, token, recomputeFunnel]);
+  }, [authLoading, user, token, recomputeFunnel]);
 
   // Dynamic calculations strictly from REAL data
   const totalJobsCount = jobs.length;

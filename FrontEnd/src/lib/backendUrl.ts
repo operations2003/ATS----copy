@@ -11,21 +11,24 @@ export function getBackendBaseUrl(): string {
   const serverUrl = process.env.BACKEND_API_URL;
   const publicUrl = process.env.NEXT_PUBLIC_API_URL;
   const candidate = (serverUrl && serverUrl.trim()) || (publicUrl && publicUrl.trim()) || '';
+  const isCloudRuntime = Boolean(
+    process.env.VERCEL || process.env.RAILWAY_ENVIRONMENT || process.env.RENDER
+  );
 
   if (candidate) {
     const cleaned = candidate.replace(/\/+$/, '');
     const isLocal = cleaned.includes('localhost') || cleaned.includes('127.0.0.1');
-    if (process.env.NODE_ENV !== 'production' || !isLocal) {
+    if (!isCloudRuntime || !isLocal) {
       return cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`;
     }
     if (publicUrl && publicUrl.trim() && !publicUrl.includes('localhost') && !publicUrl.includes('127.0.0.1')) {
       const cleanedPublic = publicUrl.trim().replace(/\/+$/, '');
       return cleanedPublic.endsWith('/api') ? cleanedPublic : `${cleanedPublic}/api`;
     }
-    throw new Error('BACKEND_API_URL must not point to localhost in production.');
+    throw new Error('BACKEND_API_URL must not point to localhost in deployed environments.');
   }
 
-  if (process.env.NODE_ENV === 'development') {
+  if (!isCloudRuntime) {
     return 'http://127.0.0.1:5000/api';
   }
 

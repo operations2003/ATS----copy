@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import prisma from '../config/prisma';
@@ -215,25 +216,131 @@ const deletePortalFromDb = async (id: string): Promise<void> => {
   }
 };
 
+const GENERIC_CLIENT_NAMES = new Set([
+  'client organization',
+  'enterprise client',
+  'direct client',
+  'client not specified',
+  'test client',
+  'test client 2',
+  'unknown client',
+]);
+
+const canonicalOrgKey = (orgId?: string | null): string => {
+  const clean = String(orgId || 'org-tasknera').trim();
+  return INTERNAL_ORG_IDS.includes(clean) ? 'org-tasknera' : clean;
+};
+
 const restorePortalsFromDb = async (): Promise<void> => {
   try {
     const dbLogs = await prisma.auditLog.findMany({
       where: { targetType: 'CLIENT_PORTAL' },
       orderBy: { createdAt: 'desc' },
     });
+    const restored: ClientPortalRecord[] = [];
     if (dbLogs && dbLogs.length > 0) {
       const seen = new Set<string>();
-      const restored: ClientPortalRecord[] = [];
       for (const log of dbLogs) {
         if (log.targetId && !seen.has(log.targetId) && log.details) {
           seen.add(log.targetId);
           restored.push(log.details as any);
         }
       }
-      portalCache = restored;
+    }
+
+    // Reconcile/auto-create Client Portals from persistent PostgreSQL Job records
+    // so client accounts & JDs remain synced even if CLIENT_PORTAL audit logs were empty/cleared
+    const dbJobs = await prisma.job
+      .findMany({
+        orderBy: { created_at: 'desc' },
+        include: {
+          requirements: { select: { id: true, is_mandatory: true } },
+          user: { select: { name: true, email: true } },
+        },
+      })
+      .catch(() => []);
+
+    const portalsByOrgClient = new Map<string, ClientPortalRecord>();
+    for (const p of restored) {
+      if (!p?.clientName) continue;
+      const key = `${canonicalOrgKey(p.organizationId)}:::${p.clientName.toLowerCase().trim()}`;
+      if (!portalsByOrgClient.has(key)) {
+        portalsByOrgClient.set(key, p);
+      }
+    }
+
+    const newlySyncedPortals: ClientPortalRecord[] = [];
+    for (const job of dbJobs) {
+      const rawClient = String(job.client || '').trim();
+      const clientLower = rawClient.toLowerCase();
+      if (!rawClient || GENERIC_CLIENT_NAMES.has(clientLower)) continue;
+
+      const orgKey = canonicalOrgKey(job.organizationId);
+      const mapKey = `${orgKey}:::${clientLower}`;
+      let portal = portalsByOrgClient.get(mapKey);
+
+      const jdRecord: ClientJdRecord = {
+        id: job.id,
+        jobId: job.id,
+        title: job.position,
+        description: job.jd_text || '',
+        location: job.location || 'Remote / Hybrid',
+        workMode: job.work_mode || 'Hybrid',
+        mode: job.work_mode || 'Hybrid',
+        salary: job.salary || 'Competitive Market Rate',
+        status: 'Open for CV Submissions',
+        createdAt: job.created_at
+          ? job.created_at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+          : 'Recent',
+        mandatoryRequirementsCount: (job.requirements || []).filter((r) => r.is_mandatory).length,
+        totalRequirementsCount: (job.requirements || []).length,
+        uploadedBy: 'ADMIN',
+        uploadedByName: job.user?.name || job.user?.email || 'Admin',
+      };
+
+      if (!portal) {
+        const digest = crypto.createHash('sha256').update(mapKey).digest('hex').slice(0, 10);
+        const slug = clientLower.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'client';
+        const token = `client_${slug}_${digest}`;
+        portal = {
+          id: `portal-${digest}`,
+          clientName: rawClient,
+          targetRole: job.position,
+          token,
+          shareUrl: `/share/${token}`,
+          expiresAt: 'Never',
+          createdAt: job.created_at
+            ? job.created_at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+            : 'Active',
+          views: 0,
+          organizationId: job.organizationId || orgKey,
+          createdBy: job.created_by || undefined,
+          jds: [jdRecord],
+        };
+        restored.push(portal);
+        portalsByOrgClient.set(mapKey, portal);
+        newlySyncedPortals.push(portal);
+      } else {
+        portal.jds = Array.isArray(portal.jds) ? portal.jds : [];
+        const hasJob = portal.jds.some(
+          (j) =>
+            j.jobId === job.id ||
+            j.id === job.id ||
+            j.title.toLowerCase().trim() === job.position.toLowerCase().trim()
+        );
+        if (!hasJob) {
+          portal.jds.push(jdRecord);
+        }
+      }
+    }
+
+    portalCache = restored;
+    if (!process.env.VERCEL) {
       savePortals(portalCache);
-    } else if (portalCache.length === 0) {
-      savePortals([]);
+    }
+
+    for (const p of newlySyncedPortals) {
+      await persistPortalToDb(p);
     }
   } catch (err: any) {
     console.warn('[ClientPortals] Failed to restore from PostgreSQL:', err?.message || err);
