@@ -275,7 +275,6 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
         // Asynchronously persist skills into database for permanent caching
         prisma.candidateSkill.createMany({
           data: skills.map((s: string) => ({ candidate_id: c.id, skill: s })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 
@@ -291,7 +290,6 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
             start_date: ex.startDate || '',
             end_date: ex.endDate || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 
@@ -304,7 +302,6 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
             institution: edu.institution || 'University',
             field: edu.field || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 
@@ -2370,7 +2367,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
               await prisma.candidateSkill.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
               await prisma.candidateSkill.createMany({
                 data: newRecord.skills.map(s => ({ candidate_id: targetId, skill: s })),
-                skipDuplicates: true,
               }).catch(() => null);
             }
             // Save child experiences
@@ -2386,7 +2382,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                   start_date: ex.startDate || '',
                   end_date: ex.endDate || '',
                 })),
-                skipDuplicates: true,
               }).catch(() => null);
             }
             // Save child education
@@ -2399,7 +2394,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                   institution: e.institution || 'Institution',
                   field: e.field || '',
                 })),
-                skipDuplicates: true,
               }).catch(() => null);
             }
           }

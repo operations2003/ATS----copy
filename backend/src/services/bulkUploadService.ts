@@ -603,7 +603,6 @@ export class BulkUploadService {
       if (Array.isArray(structuredProfile.skills) && structuredProfile.skills.length > 0) {
         await prisma.candidateSkill.createMany({
           data: structuredProfile.skills.map((s: string) => ({ candidate_id: dbCandidate.id, skill: s })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 
@@ -618,7 +617,6 @@ export class BulkUploadService {
             start_date: ex.startDate || ex.start_date || '',
             end_date: ex.endDate || ex.end_date || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 
@@ -630,7 +628,6 @@ export class BulkUploadService {
             institution: edu.institution || 'Institution',
             field: edu.field || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 

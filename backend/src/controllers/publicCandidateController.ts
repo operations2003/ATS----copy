@@ -130,7 +130,7 @@ export const getOrCreateJobPublicLink = async (req: AuthRequest, res: Response):
       let isUnique = false;
       let attempts = 0;
       while (!isUnique && attempts < 5) {
-        const existing = await prisma.job.findUnique({ where: { publicToken: token } }).catch(() => null);
+        const existing = await prisma.job.findFirst({ where: { publicToken: token } }).catch(() => null);
         if (!existing || existing.id === job.id) {
           isUnique = true;
         } else {
@@ -352,7 +352,7 @@ export const getPublicJobByToken = async (req: Request, res: Response): Promise<
     }
 
     // 1. Search in database
-    let job: any = await prisma.job.findUnique({
+    let job: any = await prisma.job.findFirst({
       where: { publicToken: token },
       include: {
         requirements: {
@@ -452,7 +452,7 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
     }
 
     // 1. Resolve Job from token
-    let job: any = await prisma.job.findUnique({
+    let job: any = await prisma.job.findFirst({
       where: { publicToken: token },
       include: {
         requirements: true,
@@ -728,7 +728,6 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
       if (candidateRecord.skills && candidateRecord.skills.length > 0) {
         await prisma.candidateSkill.createMany({
           data: candidateRecord.skills.map(s => ({ candidate_id: createdDbCand.id, skill: s })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
       if (candidateRecord.experience && candidateRecord.experience.length > 0) {
@@ -742,7 +741,6 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
             start_date: ex.startDate || '',
             end_date: ex.endDate || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
       if (candidateRecord.education && candidateRecord.education.length > 0) {
@@ -753,7 +751,6 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
             institution: e.institution || 'Institution',
             field: e.field || '',
           })),
-          skipDuplicates: true,
         }).catch(() => null);
       }
 

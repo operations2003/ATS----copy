@@ -3,9 +3,8 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
 }
 
 enum UserRole {
@@ -18,13 +17,13 @@ enum UserRole {
 }
 
 model User {
-  id                  String       @id @default(uuid()) @db.Uuid
+  id                  String       @id @default(uuid()) @map("_id")
   email               String       @unique
   password            String
   name                String?
   role                UserRole     @default(MEMBER)
   isActive            Boolean      @default(true) @map("is_active")
-  teamId              String?      @map("team_id") @db.Uuid
+  teamId              String?      @map("team_id")
   team                String?      @default("General")
   customRole          String?      @map("custom_role")
   organizationId      String?      @default("org-tasknera") @map("organization_id")
@@ -40,14 +39,13 @@ model User {
   bulkBatches         BulkUploadBatch[]
   clientShares        ClientCandidateShare[]
 
-
   @@index([role], map: "idx_users_role")
   @@index([organizationId], map: "idx_users_organization_id")
   @@map("users")
 }
 
 model Job {
-  id                    String      @id @default(uuid()) @db.Uuid
+  id                    String      @id @default(uuid()) @map("_id")
   client                String
   position              String
   jd_file_url           String?     @map("jd_file_url")
@@ -61,10 +59,10 @@ model Job {
   work_mode             String?     @map("work_mode")
   salary                String?
   status                String      @default("draft")
-  evaluation_profile_id String?     @map("evaluation_profile_id") @db.Uuid
-  created_by            String      @map("created_by") @db.Uuid
+  evaluation_profile_id String?     @map("evaluation_profile_id")
+  created_by            String      @map("created_by")
   organizationId        String?     @default("org-tasknera") @map("organization_id")
-  publicToken           String?     @unique @map("public_token")
+  publicToken           String?     @map("public_token")
   isPublicLinkActive    Boolean     @default(true) @map("is_public_link_active")
   created_at            DateTime    @default(now()) @map("created_at")
   updated_at            DateTime    @updatedAt @map("updated_at")
@@ -80,12 +78,13 @@ model Job {
   @@index([created_by], map: "idx_jobs_created_by")
   @@index([status], map: "idx_jobs_status")
   @@index([organizationId], map: "idx_jobs_organization_id")
+  @@index([publicToken], map: "idx_jobs_public_token")
   @@map("jobs")
 }
 
 model Requirement {
-  id                  String   @id @default(uuid()) @db.Uuid
-  job_id              String   @map("job_id") @db.Uuid
+  id                  String   @id @default(uuid()) @map("_id")
+  job_id              String   @map("job_id")
   requirement         String
   category            String?
   weight              Float    @default(1.0)
@@ -114,8 +113,8 @@ enum ParsingStatus {
 }
 
 model Candidate {
-  id               String                 @id @default(uuid()) @db.Uuid
-  job_id           String?                @map("job_id") @db.Uuid
+  id               String                 @id @default(uuid()) @map("_id")
+  job_id           String?                @map("job_id")
   organizationId   String?                @default("org-tasknera") @map("organization_id")
   name             String?
   email            String?
@@ -131,22 +130,22 @@ model Candidate {
   parsing_status   ParsingStatus          @default(UPLOADED) @map("parsing_status")
   error_message    String?                @map("error_message")
   source           String?                @default("manual_upload")
-  created_by       String                 @map("created_by") @db.Uuid
+  created_by       String                 @map("created_by")
   created_at       DateTime               @default(now()) @map("created_at")
   updated_at       DateTime               @updatedAt @map("updated_at")
 
-  job            Job?                     @relation(fields: [job_id], references: [id], onDelete: Cascade)
-  user           User                     @relation(fields: [created_by], references: [id], onDelete: Cascade)
-  applications   CandidateApplication[]
-  evaluations    Evaluation[]
-  experiences    CandidateExperience[]
-  education      CandidateEducation[]
-  skills         CandidateSkill[]
-  certifications CandidateCertification[]
-  languages      CandidateLanguage[]
-  projects       CandidateProject[]
-  bulkItems      BulkCvItem[]
-  shareItems     ClientCandidateShareItem[]
+  job              Job?                     @relation(fields: [job_id], references: [id], onDelete: Cascade)
+  user             User                     @relation(fields: [created_by], references: [id], onDelete: Cascade)
+  applications     CandidateApplication[]
+  evaluations      Evaluation[]
+  experiences      CandidateExperience[]
+  education        CandidateEducation[]
+  skills           CandidateSkill[]
+  certifications   CandidateCertification[]
+  languages        CandidateLanguage[]
+  projects         CandidateProject[]
+  bulkItems        BulkCvItem[]
+  shareItems       ClientCandidateShareItem[]
   hiringActivities CandidateHiringActivity[]
 
   @@index([job_id], map: "idx_candidates_job_id")
@@ -158,9 +157,9 @@ model Candidate {
 }
 
 model CandidateApplication {
-  id           String    @id @default(uuid()) @db.Uuid
-  job_id       String    @map("job_id") @db.Uuid
-  candidate_id String    @map("candidate_id") @db.Uuid
+  id           String    @id @default(uuid()) @map("_id")
+  job_id       String    @map("job_id")
+  candidate_id String    @map("candidate_id")
   stage        String    @default("SOURCED")
   match_score  Float?    @map("match_score")
   status       String    @default("active")
@@ -177,8 +176,8 @@ model CandidateApplication {
 }
 
 model CandidateExperience {
-  id              String   @id @default(uuid()) @db.Uuid
-  candidate_id    String   @map("candidate_id") @db.Uuid
+  id              String   @id @default(uuid()) @map("_id")
+  candidate_id    String   @map("candidate_id")
   company         String?
   title           String?
   start_date      String?  @map("start_date")
@@ -195,8 +194,8 @@ model CandidateExperience {
 }
 
 model CandidateEducation {
-  id           String   @id @default(uuid()) @db.Uuid
-  candidate_id String   @map("candidate_id") @db.Uuid
+  id           String   @id @default(uuid()) @map("_id")
+  candidate_id String   @map("candidate_id")
   degree       String?
   institution  String?
   field        String?
@@ -211,8 +210,8 @@ model CandidateEducation {
 }
 
 model CandidateSkill {
-  id           String   @id @default(uuid()) @db.Uuid
-  candidate_id String   @map("candidate_id") @db.Uuid
+  id           String   @id @default(uuid()) @map("_id")
+  candidate_id String   @map("candidate_id")
   skill        String
   created_at   DateTime @default(now()) @map("created_at")
 
@@ -223,8 +222,8 @@ model CandidateSkill {
 }
 
 model CandidateCertification {
-  id            String   @id @default(uuid()) @db.Uuid
-  candidate_id  String   @map("candidate_id") @db.Uuid
+  id            String   @id @default(uuid()) @map("_id")
+  candidate_id  String   @map("candidate_id")
   certification String
   created_at    DateTime @default(now()) @map("created_at")
 
@@ -235,8 +234,8 @@ model CandidateCertification {
 }
 
 model CandidateLanguage {
-  id           String   @id @default(uuid()) @db.Uuid
-  candidate_id String   @map("candidate_id") @db.Uuid
+  id           String   @id @default(uuid()) @map("_id")
+  candidate_id String   @map("candidate_id")
   language     String
   created_at   DateTime @default(now()) @map("created_at")
 
@@ -247,8 +246,8 @@ model CandidateLanguage {
 }
 
 model CandidateProject {
-  id           String   @id @default(uuid()) @db.Uuid
-  candidate_id String   @map("candidate_id") @db.Uuid
+  id           String   @id @default(uuid()) @map("_id")
+  candidate_id String   @map("candidate_id")
   name         String?
   description  String?
   technologies String[] @default([])
@@ -261,14 +260,14 @@ model CandidateProject {
 }
 
 model Evaluation {
-  id                  String   @id @default(uuid()) @db.Uuid
+  id                  String   @id @default(uuid()) @map("_id")
   organizationId      String   @default("org-tasknera") @map("organization_id")
-  candidateId         String   @map("candidate_id") @db.Uuid
-  jobId               String   @map("job_id") @db.Uuid
+  candidateId         String   @map("candidate_id")
+  jobId               String   @map("job_id")
   candidateJobId      String?  @map("candidate_job_id")
-  createdByUserId     String   @map("created_by_user_id") @db.Uuid
-  evaluatedBy         String?  @map("evaluated_by") @db.Uuid
-  assignedToUserId    String?  @map("assigned_to_user_id") @db.Uuid
+  createdByUserId     String   @map("created_by_user_id")
+  evaluatedBy         String?  @map("evaluated_by")
+  assignedToUserId    String?  @map("assigned_to_user_id")
   score               Float
   atsScore            Float?   @map("ats_score")
   matchLevel          String?  @map("match_level")
@@ -303,7 +302,7 @@ enum OrgStatus {
 }
 
 model Organization {
-  id                  String      @id @default(uuid())
+  id                  String      @id @default(uuid()) @map("_id")
   name                String
   companyEmail        String?     @map("company_email")
   contactPhone        String?     @map("contact_phone")
@@ -325,14 +324,13 @@ model Organization {
 
   auditLogs           AuditLog[]
 
-
   @@map("organizations")
 }
 
 model AuditLog {
-  id             String        @id @default(uuid()) @db.Uuid
+  id             String        @id @default(uuid()) @map("_id")
   organizationId String?       @map("organization_id")
-  userId         String?       @map("user_id") @db.Uuid
+  userId         String?       @map("user_id")
   action         String
   targetType     String?       @map("target_type")
   targetId       String?       @map("target_id")
@@ -349,12 +347,11 @@ model AuditLog {
   @@map("audit_logs")
 }
 
-
 model BulkUploadBatch {
-  id              String       @id @default(uuid()) @db.Uuid
-  jobId           String?      @map("job_id") @db.Uuid
+  id              String       @id @default(uuid()) @map("_id")
+  jobId           String?      @map("job_id")
   organizationId  String       @default("org-tasknera") @map("organization_id")
-  uploadedBy      String       @map("uploaded_by") @db.Uuid
+  uploadedBy      String       @map("uploaded_by")
   status          String       @default("PENDING")
   totalFiles      Int          @default(0) @map("total_files")
   uploadedCount   Int          @default(0) @map("uploaded_count")
@@ -381,9 +378,9 @@ model BulkUploadBatch {
 }
 
 model BulkCvItem {
-  id                 String          @id @default(uuid()) @db.Uuid
-  batchId            String          @map("batch_id") @db.Uuid
-  candidateId        String?         @map("candidate_id") @db.Uuid
+  id                 String          @id @default(uuid()) @map("_id")
+  batchId            String          @map("batch_id")
+  candidateId        String?         @map("candidate_id")
   fileName           String          @map("file_name")
   fileSize           Int             @map("file_size")
   fileMime           String          @map("file_mime")
@@ -418,11 +415,11 @@ model BulkCvItem {
 }
 
 model ClientCandidateShare {
-  id             String                     @id @default(uuid()) @db.Uuid
+  id             String                     @id @default(uuid()) @map("_id")
   organizationId String                     @default("org-tasknera") @map("organization_id")
-  jobId          String                     @map("job_id") @db.Uuid
+  jobId          String                     @map("job_id")
   clientName     String?                    @map("client_name")
-  createdBy      String                     @map("created_by") @db.Uuid
+  createdBy      String                     @map("created_by")
   tokenHash      String                     @unique @map("token_hash")
   rawToken       String?                    @map("raw_token")
   status         String                     @default("active")
@@ -438,15 +435,14 @@ model ClientCandidateShare {
 
   @@index([jobId], map: "idx_client_shares_job_id")
   @@index([organizationId], map: "idx_client_shares_org_id")
-  @@index([tokenHash], map: "idx_client_shares_token_hash")
   @@map("client_candidate_shares")
 }
 
 model ClientCandidateShareItem {
-  id          String               @id @default(uuid()) @db.Uuid
-  shareId     String               @map("share_id") @db.Uuid
-  candidateId String               @map("candidate_id") @db.Uuid
-  addedBy     String?              @map("added_by") @db.Uuid
+  id          String               @id @default(uuid()) @map("_id")
+  shareId     String               @map("share_id")
+  candidateId String               @map("candidate_id")
+  addedBy     String?              @map("added_by")
   isActive    Boolean              @default(true) @map("is_active")
   addedAt     DateTime             @default(now()) @map("added_at")
 
@@ -460,11 +456,11 @@ model ClientCandidateShareItem {
 }
 
 model CandidateHiringActivity {
-  id                  String                @id @default(uuid()) @db.Uuid
+  id                  String                @id @default(uuid()) @map("_id")
   organizationId      String                @default("org-tasknera") @map("organization_id")
-  jobId               String                @map("job_id") @db.Uuid
-  candidateId         String                @map("candidate_id") @db.Uuid
-  shareId             String?               @map("share_id") @db.Uuid
+  jobId               String                @map("job_id")
+  candidateId         String                @map("candidate_id")
+  shareId             String?               @map("share_id")
   status              String
   previousStatus      String?               @map("previous_status")
   interviewDate       DateTime?             @map("interview_date")

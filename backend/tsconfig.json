@@ -14,5 +14,10 @@
       "@prisma/client": ["node_modules/.prisma/client"]
     }
   },
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  "exclude": [
+    "src/scripts/migrateJdUploadPermission.ts",
+    "src/scripts/runMultiTenantMigration.ts",
+    "src/scripts/runPublicLinkMigration.ts"
+  ]
 }
