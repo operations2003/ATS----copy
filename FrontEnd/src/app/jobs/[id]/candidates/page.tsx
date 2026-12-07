@@ -155,6 +155,87 @@ const formatDate = (isoString: string): string => {
   }
 };
 
+/**
+ * Merge and deduplicate candidate records across any shared identifier
+ * (id, fileHash, email, normalized fileName, non-generic name).
+ * Later arrays / items take precedence while preserving non-empty enriched fields.
+ */
+const mergeAndDeduplicateCandidates = (
+  baseList: CandidateRecord[],
+  ...incomingLists: CandidateRecord[][]
+): CandidateRecord[] => {
+  const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
+  const normalizeFile = (f?: string | null) => {
+    const v = String(f || '').trim().toLowerCase();
+    return v && v !== 'cv.pdf' ? v : '';
+  };
+
+  const keysFor = (c: any): string[] => {
+    const keys: string[] = [];
+    if (c?.id) keys.push(`id:${String(c.id).trim()}`);
+    if (c?.fileHash && String(c.fileHash).trim()) keys.push(`hash:${String(c.fileHash).trim().toLowerCase()}`);
+    if (c?.email && String(c.email).includes('@')) keys.push(`email:${String(c.email).trim().toLowerCase()}`);
+    const normFile = normalizeFile(c?.fileName || c?.resume_file_url);
+    if (normFile) keys.push(`file:${normFile}`);
+    const cleanName = String(c?.name || '').trim().toLowerCase();
+    if (cleanName.length > 2 && !genericNames.has(cleanName)) {
+      keys.push(`name:${cleanName}`);
+    }
+    return keys;
+  };
+
+  const unique: CandidateRecord[] = [];
+  const keyToIndex = new Map<string, number>();
+
+  for (const list of [baseList, ...incomingLists]) {
+    if (!Array.isArray(list)) continue;
+    for (const c of list) {
+      if (!c) continue;
+      const keys = keysFor(c);
+      let existingIdx: number | undefined;
+      for (const k of keys) {
+        const idx = keyToIndex.get(k);
+        if (idx !== undefined) {
+          existingIdx = idx;
+          break;
+        }
+      }
+
+      if (existingIdx !== undefined) {
+        const prev: any = unique[existingIdx];
+        const next: any = c;
+        const merged: any = {
+          ...prev,
+          ...next,
+          email: next.email || prev.email || '',
+          phone: next.phone || prev.phone || '',
+          location: next.location || prev.location || '',
+          currentTitle: next.currentTitle || prev.currentTitle || '',
+          currentCompany: next.currentCompany || prev.currentCompany || '',
+          fileHash: next.fileHash || prev.fileHash,
+          skills: (next.skills && next.skills.length > 0) ? next.skills : (prev.skills || []),
+          experience: (next.experience && next.experience.length > 0) ? next.experience : (prev.experience || []),
+          education: (next.education && next.education.length > 0) ? next.education : (prev.education || []),
+          rawText: (next.rawText && next.rawText.length >= (prev.rawText || '').length) ? next.rawText : (prev.rawText || ''),
+          parsingStatus: prev.parsingStatus === 'PARSED' && next.parsingStatus === 'FAILED' ? 'PARSED' : next.parsingStatus,
+        };
+        unique[existingIdx] = merged;
+        for (const k of keysFor(merged)) {
+          keyToIndex.set(k, existingIdx);
+        }
+      } else {
+        const idx = unique.length;
+        unique.push(c);
+        for (const k of keys) {
+          keyToIndex.set(k, idx);
+        }
+      }
+    }
+  }
+
+  return unique;
+};
+
 const parseMonthsFromText = (text?: string | null): number => {
   if (!text) return 0;
   const t = text.trim();
@@ -233,13 +314,10 @@ const getNumericExperienceDetails = (cand: {
     months = cand.totalExperienceMonths;
     years = parseFloat((months / 12).toFixed(1));
   } else if (cand.totalExperience) {
-    const m = String(cand.totalExperience).match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?|y\b)?/i);
-    if (m) {
-      const parsedY = parseFloat(m[1]);
-      if (parsedY > 0 && parsedY < 80) {
-        years = parsedY;
-        months = Math.round(years * 12);
-      }
+    const parsedM = parseMonthsFromText(cand.totalExperience);
+    if (parsedM > 0) {
+      months = parsedM;
+      years = parseFloat((months / 12).toFixed(1));
     }
   }
 
@@ -1309,26 +1387,13 @@ export default function JobCandidatesPage() {
         );
       } catch {}
 
-      // Combine and deduplicate across all sources
-      const candidateMap = new Map<string, any>();
-      for (const c of localSaved) {
-        const key = (c.email && c.email.trim().toLowerCase()) || (c.fileHash && c.fileHash.trim()) || c.id;
-        if (key) candidateMap.set(key, c);
-      }
-      for (const c of publicApplied) {
-        const key = (c.email && c.email.trim().toLowerCase()) || (c.fileHash && c.fileHash.trim()) || c.id;
-        if (key) {
-          candidateMap.set(key, { ...(candidateMap.get(key) || {}), ...c });
-        }
-      }
-      for (const c of fetchedCandidates) {
-        const key = (c.email && c.email.trim().toLowerCase()) || (c.fileHash && c.fileHash.trim()) || c.id;
-        if (key) {
-          candidateMap.set(key, { ...(candidateMap.get(key) || {}), ...c });
-        }
-      }
+      // Combine and deduplicate across all sources (authoritative DB records take precedence over caches;
+      // when backend succeeds, only retain offline caches when no backend list exists or they merge cleanly)
+      const dedupedList = backendSuccessful
+        ? mergeAndDeduplicateCandidates(publicApplied, fetchedCandidates)
+        : mergeAndDeduplicateCandidates(localSaved, publicApplied, fetchedCandidates);
 
-      const finalList = Array.from(candidateMap.values()).map(c => {
+      const finalList = dedupedList.map(c => {
         const clean = resolveCandidateDisplayName(c.name, c.fileName || (c as any).resume_file_url);
         return { ...c, name: clean };
       });
@@ -1387,20 +1452,7 @@ export default function JobCandidatesPage() {
 
   // ── Compute Match Scores & Rank Candidates (Unique candidates only) ─────────
   const uniqueCandidates = useMemo(() => {
-    const seen = new Set<string>();
-    const list: CandidateRecord[] = [];
-    for (const c of candidates) {
-      const key = (c.email && c.email.trim().toLowerCase()) ||
-                  (c.fileHash && c.fileHash.trim()) ||
-                  (c.fileName && c.fileName.trim().toLowerCase()) ||
-                  (c.name && c.name.trim().toLowerCase()) ||
-                  c.id;
-      if (!seen.has(key)) {
-        seen.add(key);
-        list.push(c);
-      }
-    }
-    return list;
+    return mergeAndDeduplicateCandidates(candidates);
   }, [candidates]);
 
   const candidatesWithMatch = useMemo(() => {
@@ -1701,17 +1753,22 @@ export default function JobCandidatesPage() {
         ];
 
       // Authoritative ATS Score: Read official evaluated ATS score directly from backend
+      const isFailedParse = c.parsingStatus === 'FAILED';
       const storedScore = (c as any).atsScore ?? (c as any).matchScore ?? (c as any).evaluation?.atsScore ?? (c as any).evaluation?.score ?? (c as any).score;
-      const hasStoredScore = typeof storedScore === 'number' && !isNaN(storedScore);
-      const finalScore = hasStoredScore ? Math.round(storedScore) : matchResult.overallScore;
+      const hasStoredScore = !isFailedParse && typeof storedScore === 'number' && !isNaN(storedScore);
+      const finalScore = isFailedParse
+        ? undefined
+        : (hasStoredScore ? Math.round(storedScore) : matchResult.overallScore);
 
-      const finalLevel = (c as any).matchLevel || (c as any).evaluation?.matchLevel || (
-        finalScore >= 85 ? 'EXCELLENT MATCH' :
-        finalScore >= 70 ? 'STRONG MATCH' :
-        finalScore >= 50 ? 'MODERATE MATCH' :
-        finalScore >= 35 ? 'LOW MATCH' :
-        'MINIMAL MATCH'
-      );
+      const finalLevel = isFailedParse
+        ? 'NOT EVALUATED'
+        : ((c as any).matchLevel || (c as any).evaluation?.matchLevel || (
+          (finalScore ?? 0) >= 85 ? 'EXCELLENT MATCH' :
+          (finalScore ?? 0) >= 70 ? 'STRONG MATCH' :
+          (finalScore ?? 0) >= 50 ? 'MODERATE MATCH' :
+          (finalScore ?? 0) >= 35 ? 'LOW MATCH' :
+          'MINIMAL MATCH'
+        ));
 
       const rawStored = String((c as any).decision || '').toUpperCase().trim();
       const effectiveDecision =
@@ -1886,20 +1943,11 @@ export default function JobCandidatesPage() {
 
           if (result.candidates && result.candidates.length > 0) {
             setCandidates(prevCandidates => {
-              const map = new Map<string, CandidateRecord>();
-              for (const rawC of result.candidates) {
-                const c = {
-                  ...rawC,
-                  name: resolveCandidateDisplayName(rawC.name, rawC.fileName || rawC.resume_file_url),
-                };
-                const key = (c.fileName || c.id || `${c.name}_${c.email}`).toLowerCase();
-                map.set(key, c);
-              }
-              for (const c of prevCandidates) {
-                const key = (c.fileName || c.id || `${c.name}_${c.email}`).toLowerCase();
-                if (!map.has(key)) map.set(key, c);
-              }
-              const updatedList = Array.from(map.values());
+              const incoming = result.candidates.map((rawC: CandidateRecord) => ({
+                ...rawC,
+                name: resolveCandidateDisplayName(rawC.name, rawC.fileName || (rawC as any).resume_file_url),
+              }));
+              const updatedList = mergeAndDeduplicateCandidates(prevCandidates, incoming);
 
               if (typeof window !== 'undefined') {
                 try {
@@ -1955,21 +2003,25 @@ export default function JobCandidatesPage() {
 
   const handleRetryCandidate = async (candidateId: string) => {
     try {
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}/retry`, {
         method: 'POST',
+        headers: {
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
       });
       if (res.ok) {
         const data = await res.json();
         if (data.candidate) {
-          setCandidates(prev =>
-            prev.map(c => (c.id === candidateId ? data.candidate : c))
-          );
+          setCandidates(prev => mergeAndDeduplicateCandidates(prev, [data.candidate]));
           if (selectedCandidate?.id === candidateId) {
             setSelectedCandidate(data.candidate);
           }
+          await fetchJobAndCandidates();
         }
       } else {
-        alert('Retry attempt failed. Please check document text readability.');
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.error || 'Retry attempt failed. Please re-upload the CV file to re-parse with AI.');
       }
     } catch (err) {
       console.error('Error retrying candidate:', err);
@@ -2702,7 +2754,30 @@ export default function JobCandidatesPage() {
                         {/* ATS Score (Not auto deciding the decision tag) */}
                         <td className="px-4 py-4 text-center whitespace-nowrap">
                           {(() => {
-                            const score = Math.round(c.matchScore ?? (c as any).atsScore ?? 0);
+                            if (c.parsingStatus === 'FAILED') {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRetryCandidate(c.id)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer whitespace-nowrap"
+                                  title={c.errorMessage || 'CV text could not be read — click to retry AI parsing'}
+                                >
+                                  <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" />
+                                  </svg>
+                                  <span>Parse Failed • Retry</span>
+                                </button>
+                              );
+                            }
+                            const rawScore = c.matchScore ?? (c as any).atsScore;
+                            if (typeof rawScore !== 'number' || isNaN(rawScore)) {
+                              return (
+                                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-500 border border-slate-200 whitespace-nowrap">
+                                  Not Evaluated
+                                </span>
+                              );
+                            }
+                            const score = Math.round(rawScore);
                             const isHigh = score >= 80;
                             const isLow = score < 60;
                             return (
@@ -2726,7 +2801,7 @@ export default function JobCandidatesPage() {
 
                         {/* Direct Submit / Reject actions once CV evaluation completes */}
                         <td className="px-4 py-4 text-center whitespace-nowrap">
-                          {(c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') ? (
+                          {c.parsingStatus !== 'FAILED' && (c.parsingStatus === 'PARSED' || typeof c.matchScore === 'number' || typeof (c as any).atsScore === 'number') ? (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"

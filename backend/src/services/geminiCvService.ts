@@ -198,13 +198,13 @@ function parseRetryAfter(response: Response): number | undefined {
 }
 
 /**
- * Extracts structured candidate profile using Gemini API with rate limiting,
- * exponential backoff, model fallback, and output validation.
+ * Shared Gemini CV extraction runner with rate limiting, retries, and model fallback.
  */
-export async function extractCvWithGemini(
-  rawText: string,
-  fileName: string
-): Promise<ExtractedCvResult> {
+async function runGeminiCvExtractionRequest(
+  contents: Array<{ parts: any[] }>,
+  systemPrompt: string,
+  originalTextForValidation: string
+): Promise<ExtractedCvResult & { rawText?: string }> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
 
   if (!apiKey) {
@@ -217,30 +217,18 @@ export async function extractCvWithGemini(
     };
   }
 
-  if (!rawText || rawText.trim().length < 25) {
-    return {
-      success: false,
-      isFallback: true,
-      confidence: 'LOW',
-      fieldWarnings: { general: 'CV text is too short for extraction.' },
-      error: 'CV text insufficient',
-    };
-  }
-
   // Build candidate models: Primary then Fallback
   const candidateModels: string[] = [PRIMARY_GEMINI_MODEL];
   const isFallbackSupported = await isGeminiModelSupported(FALLBACK_GEMINI_MODEL, apiKey);
   if (isFallbackSupported) {
     candidateModels.push(FALLBACK_GEMINI_MODEL);
   } else {
-    candidateModels.push('gemini-3.5-flash-lite');
+    candidateModels.push('gemini-2.5-flash');
   }
 
-  const prompt = `Extract all structured fields from this candidate resume:\n\n--- RESUME TEXT (${fileName}) ---\n${rawText}\n--- END RESUME TEXT ---`;
-
   const requestBody = {
-    contents: [{ parts: [{ text: prompt }] }],
-    systemInstruction: { parts: [{ text: CV_EXTRACTION_SYSTEM_PROMPT }] },
+    contents,
+    systemInstruction: { parts: [{ text: systemPrompt }] },
     generationConfig: {
       responseMimeType: 'application/json',
       temperature: 0.1,
@@ -288,10 +276,13 @@ export async function extractCvWithGemini(
             else throw new Error('Malformed JSON output from model');
           }
 
-          const validated = validateAndSanitizeCvJson(parsedJson, rawText);
+          const modelRawText = typeof parsedJson?.raw_text === 'string' ? parsedJson.raw_text.trim() : '';
+          const validationText = originalTextForValidation || modelRawText;
+          const validated = validateAndSanitizeCvJson(parsedJson, validationText);
           return {
             success: true,
             profile: validated.profile,
+            rawText: modelRawText || undefined,
             modelUsed: modelName,
             isFallback: isModelFallback,
             confidence: validated.confidence,
@@ -356,6 +347,84 @@ export async function extractCvWithGemini(
     fieldWarnings: { general: 'Gemini extraction attempts exhausted. Engaging deterministic fallback.' },
     error: 'ALL_GEMINI_ATTEMPTS_EXHAUSTED',
   };
+}
+
+/**
+ * Extracts structured candidate profile using Gemini API with rate limiting,
+ * exponential backoff, model fallback, and output validation.
+ */
+export async function extractCvWithGemini(
+  rawText: string,
+  fileName: string
+): Promise<ExtractedCvResult> {
+  if (!rawText || rawText.trim().length < 25) {
+    return {
+      success: false,
+      isFallback: true,
+      confidence: 'LOW',
+      fieldWarnings: { general: 'CV text is too short for extraction.' },
+      error: 'CV text insufficient',
+    };
+  }
+
+  const prompt = `Extract all structured fields from this candidate resume:\n\n--- RESUME TEXT (${fileName}) ---\n${rawText}\n--- END RESUME TEXT ---`;
+  return runGeminiCvExtractionRequest(
+    [{ parts: [{ text: prompt }] }],
+    CV_EXTRACTION_SYSTEM_PROMPT,
+    rawText
+  );
+}
+
+/**
+ * Multimodal fallback for scanned/image/complex PDF CVs where plain-text extractors return empty/garbled output.
+ * Extracts both a clean plain-text transcript (`rawText`) and the structured CV JSON profile in one pass.
+ */
+export async function extractCvFromPdfWithGemini(
+  pdfBuffer: Buffer,
+  fileName: string
+): Promise<ExtractedCvResult & { rawText?: string }> {
+  if (!pdfBuffer || pdfBuffer.length === 0) {
+    return {
+      success: false,
+      isFallback: true,
+      confidence: 'LOW',
+      fieldWarnings: { general: 'Empty PDF buffer.' },
+      error: 'Empty PDF buffer',
+    };
+  }
+
+  if (pdfBuffer.length > 15 * 1024 * 1024) {
+    return {
+      success: false,
+      isFallback: true,
+      confidence: 'LOW',
+      fieldWarnings: { general: 'PDF exceeds 15MB inline multimodal limit.' },
+      error: 'PDF too large for inline extraction',
+    };
+  }
+
+  const pdfSystemPrompt = `${CV_EXTRACTION_SYSTEM_PROMPT}\n\nADDITIONAL FIELD FOR PDF EXTRACTION:\nAlso include a top-level string field "raw_text" containing an accurate, complete plain-text transcription of all readable text on every page of this resume PDF.`;
+  const base64Pdf = pdfBuffer.toString('base64');
+
+  return runGeminiCvExtractionRequest(
+    [
+      {
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: base64Pdf,
+            },
+          },
+          {
+            text: `Read every page of the attached candidate resume PDF (${fileName}) thoroughly—including scanned images, columns, headers, contact info, work dates, skills, and education—and return the structured JSON object with "raw_text" included.`,
+          },
+        ],
+      },
+    ],
+    pdfSystemPrompt,
+    ''
+  );
 }
 
 /**

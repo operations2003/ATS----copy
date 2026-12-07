@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../config/prisma';
 import { extractDocumentTextViaPython, extractDocumentTextLocally, PythonDocumentResponse } from '../services/pythonDocumentClient';
+import { extractCvWithGemini, extractCvFromPdfWithGemini } from '../services/geminiCvService';
 import { AuthRequest } from '../middleware/authMiddleware';
 import {
   extractStructuredCandidateFromText,
@@ -432,12 +433,12 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
     name: cleanName,
     email: c.email || '',
     phone: c.phone || '',
-    location: location || 'Remote',
+    location: location || '',
     totalExperience: finalExpString,
     totalExperienceMonths: effectiveMonths > 0 ? effectiveMonths : undefined,
     totalExperienceYears: effectiveYears,
     relevantExperience: finalExpString,
-    currentTitle: title || 'Software Professional',
+    currentTitle: title || '',
     currentCompany: company || '',
     summary: summary || '',
     professionalSummary: summary || '',
@@ -459,6 +460,7 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
     })) || [],
     rawText: c.raw_text || '',
     parsingStatus: (c.parsing_status as any) || 'PARSED',
+    errorMessage: c.error_message || undefined,
     validationErrors: [],
     parsingMetadata: {
       fileName: c.resume_file_url || 'cv.pdf',
@@ -554,7 +556,9 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           summary: true,
           resume_file_url: true,
           raw_text: true,
+          file_hash: true,
           parsing_status: true,
+          error_message: true,
           source: true,
           created_at: true,
           organizationId: true,
@@ -747,7 +751,9 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         summary: true,
         resume_file_url: true,
         raw_text: true,
+        file_hash: true,
         parsing_status: true,
+        error_message: true,
         source: true,
         created_at: true,
         organizationId: true,
@@ -894,27 +900,10 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       return true;
     });
 
-    // Combine unique candidates (DB + Memory)
-    const combinedMap = new Map<string, CandidateRecord>();
-    for (const c of memCandidates) combinedMap.set(c.id, c);
-    for (const c of dbCandidates) combinedMap.set(c.id, c);
-
-    const rawList = Array.from(combinedMap.values());
-    const seenKeys = new Set<string>();
-    const resultList: CandidateRecord[] = [];
-
-    for (const c of rawList) {
-      const key = (c.email && c.email.trim().toLowerCase()) ||
-        (c.fileHash && c.fileHash.trim()) ||
-        (c.fileName && c.fileName.trim().toLowerCase()) ||
-        (c.name && c.name.trim().toLowerCase()) ||
-        c.id;
-
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        resultList.push(c);
-      }
-    }
+    // Combine unique candidates (DB + Memory), deduplicating across ANY shared identifier
+    // Preferring DB records over in-memory copies and PARSED records over FAILED copies.
+    const rawList = [...memCandidates, ...dbCandidates];
+    const resultList = deduplicateCandidateRecords(rawList);
 
     // Enrich candidates with evaluations from DB or memory store (supports custom non-UUID IDs)
     let targetJob: any = await getJobFromStoreOrDb(jobId);
@@ -1507,6 +1496,308 @@ export async function evaluateAndEnrichCandidateRecord(
   return candidateRecord;
 }
 
+/**
+ * Deduplicate candidate records across any shared identifier (id, fileHash, email, normalized fileName, non-generic name).
+ * Merges matching entries so later authoritative records (e.g. DB rows) enrich/supersede earlier ones.
+ */
+function deduplicateCandidateRecords(records: CandidateRecord[]): CandidateRecord[] {
+  const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
+  const normalizeFile = (f?: string | null) => {
+    const v = String(f || '').trim().toLowerCase();
+    return v && v !== 'cv.pdf' ? v : '';
+  };
+
+  const keysFor = (c: CandidateRecord): string[] => {
+    const keys: string[] = [];
+    if (c.id) keys.push(`id:${c.id}`);
+    if (c.fileHash && c.fileHash.trim()) keys.push(`hash:${c.fileHash.trim().toLowerCase()}`);
+    if (c.email && c.email.includes('@')) keys.push(`email:${c.email.trim().toLowerCase()}`);
+    const normFile = normalizeFile(c.fileName || (c as any).resume_file_url);
+    if (normFile) keys.push(`file:${normFile}`);
+    const cleanName = String(c.name || '').trim().toLowerCase();
+    if (cleanName.length > 2 && !genericNames.has(cleanName)) {
+      keys.push(`name:${cleanName}`);
+    }
+    return keys;
+  };
+
+  const unique: CandidateRecord[] = [];
+  const keyToIndex = new Map<string, number>();
+
+  for (const c of records) {
+    const keys = keysFor(c);
+    let existingIdx: number | undefined;
+    for (const k of keys) {
+      const found = keyToIndex.get(k);
+      if (found !== undefined) {
+        existingIdx = found;
+        break;
+      }
+    }
+
+    if (existingIdx !== undefined) {
+      const prev = unique[existingIdx];
+      const merged: CandidateRecord = {
+        ...prev,
+        ...c,
+        email: c.email || prev.email,
+        phone: c.phone || prev.phone,
+        location: c.location || prev.location,
+        currentTitle: c.currentTitle || prev.currentTitle,
+        currentCompany: c.currentCompany || prev.currentCompany,
+        fileHash: c.fileHash || prev.fileHash,
+        skills: (c.skills && c.skills.length > 0) ? c.skills : prev.skills,
+        experience: (c.experience && c.experience.length > 0) ? c.experience : prev.experience,
+        education: (c.education && c.education.length > 0) ? c.education : prev.education,
+        rawText: (c.rawText && c.rawText.length >= (prev.rawText || '').length) ? c.rawText : prev.rawText,
+        parsingStatus: prev.parsingStatus === 'PARSED' && c.parsingStatus === 'FAILED' ? 'PARSED' : c.parsingStatus,
+      };
+      unique[existingIdx] = merged;
+      for (const k of keysFor(merged)) {
+        keyToIndex.set(k, existingIdx);
+      }
+    } else {
+      const idx = unique.length;
+      unique.push(c);
+      for (const k of keys) {
+        keyToIndex.set(k, idx);
+      }
+    }
+  }
+
+  return unique;
+}
+
+/**
+ * Reconstruct clean readable resume text when multimodal Gemini PDF extraction returns structured data without verbatim raw_text.
+ */
+function buildSyntheticCvTextFromProfile(profile: Partial<CandidateParsedProfile>, fileName: string): string {
+  const parts: string[] = [];
+  if (profile.name) parts.push(profile.name);
+  if (profile.currentTitle || profile.currentCompany) {
+    parts.push([profile.currentTitle, profile.currentCompany].filter(Boolean).join(' at '));
+  }
+  const contact = [profile.email, profile.phone, profile.location].filter(Boolean).join(' | ');
+  if (contact) parts.push(contact);
+  if (profile.summary) parts.push(`Summary: ${profile.summary}`);
+  if (profile.totalExperience) parts.push(`Total Experience: ${profile.totalExperience}`);
+  if (profile.skills && profile.skills.length > 0) {
+    parts.push(`Skills: ${profile.skills.join(', ')}`);
+  }
+  if (profile.experience && profile.experience.length > 0) {
+    parts.push('Experience:');
+    for (const ex of profile.experience) {
+      parts.push(`- ${ex.title || ''} at ${ex.company || ''} (${[ex.startDate, ex.endDate].filter(Boolean).join(' - ') || ex.duration || ''}) ${ex.description || ''}`.trim());
+    }
+  }
+  if (profile.education && profile.education.length > 0) {
+    parts.push('Education:');
+    for (const ed of profile.education) {
+      parts.push(`- ${ed.degree || ''} ${ed.field || ''} - ${ed.institution || ''} ${ed.year || ''}`.trim());
+    }
+  }
+  if (profile.certifications && profile.certifications.length > 0) {
+    parts.push(`Certifications: ${profile.certifications.map((c: any) => (typeof c === 'string' ? c : c.name)).filter(Boolean).join(', ')}`);
+  }
+  return parts.join('\n').trim() || fileName;
+}
+
+/**
+ * Merges Gemini AI structured CV extraction with deterministic/Python baseline extraction for maximum accuracy.
+ */
+function enrichProfileWithGeminiAndPython(
+  structuredProfile: CandidateParsedProfile,
+  geminiProfile: Partial<CandidateParsedProfile> | null | undefined,
+  pythonResult: Partial<PythonDocumentResponse> | null | undefined,
+  fileName: string
+): CandidateParsedProfile {
+  const merged: CandidateParsedProfile = { ...structuredProfile };
+
+  if (geminiProfile) {
+    if (geminiProfile.name && !isInvalidCandidateName(geminiProfile.name)) {
+      merged.name = geminiProfile.name.trim();
+    }
+    if (geminiProfile.email && geminiProfile.email.includes('@')) {
+      merged.email = geminiProfile.email.trim().toLowerCase();
+    }
+    if (geminiProfile.phone && geminiProfile.phone.replace(/[^0-9]/g, '').length >= 7) {
+      merged.phone = geminiProfile.phone.trim();
+    }
+    if (geminiProfile.location && geminiProfile.location.trim()) {
+      merged.location = geminiProfile.location.trim();
+    }
+    if (geminiProfile.currentTitle && geminiProfile.currentTitle.trim()) {
+      merged.currentTitle = geminiProfile.currentTitle.trim();
+    }
+    if (geminiProfile.currentCompany && geminiProfile.currentCompany.trim()) {
+      merged.currentCompany = geminiProfile.currentCompany.trim();
+    }
+    if (geminiProfile.summary && geminiProfile.summary.trim().length > 15) {
+      merged.summary = geminiProfile.summary.trim();
+      merged.professionalSummary = merged.summary;
+    }
+    if (Array.isArray(geminiProfile.experience) && geminiProfile.experience.length > 0) {
+      merged.experience = geminiProfile.experience;
+      if (!merged.currentTitle && geminiProfile.experience[0]?.title) {
+        merged.currentTitle = geminiProfile.experience[0].title;
+      }
+      if (!merged.currentCompany && geminiProfile.experience[0]?.company) {
+        merged.currentCompany = geminiProfile.experience[0].company;
+      }
+    }
+    if (Array.isArray(geminiProfile.education) && geminiProfile.education.length > 0) {
+      merged.education = geminiProfile.education;
+    }
+    if (Array.isArray(geminiProfile.projects) && geminiProfile.projects.length > 0) {
+      merged.projects = geminiProfile.projects;
+    }
+    if (Array.isArray(geminiProfile.certifications) && geminiProfile.certifications.length > 0) {
+      merged.certifications = geminiProfile.certifications;
+    }
+    if (Array.isArray(geminiProfile.languages) && geminiProfile.languages.length > 0) {
+      merged.languages = geminiProfile.languages;
+    }
+    if (Array.isArray(geminiProfile.industries) && geminiProfile.industries.length > 0) {
+      merged.industries = geminiProfile.industries;
+    }
+    if (Array.isArray(geminiProfile.tools) && geminiProfile.tools.length > 0) {
+      merged.tools = Array.from(new Set([...(merged.tools || []), ...geminiProfile.tools]));
+    }
+    if (Array.isArray(geminiProfile.skills) && geminiProfile.skills.length > 0) {
+      const combinedSkills = Array.from(new Set([...geminiProfile.skills, ...(merged.skills || [])]));
+      merged.skills = combinedSkills;
+      merged.technologies = combinedSkills;
+    }
+  }
+
+  // Blend Python microservice extractions where helpful
+  if (pythonResult) {
+    if ((!merged.name || isInvalidCandidateName(merged.name)) && pythonResult.candidateName && !isInvalidCandidateName(pythonResult.candidateName)) {
+      merged.name = pythonResult.candidateName.trim();
+    }
+    if (!merged.email && pythonResult.email && pythonResult.email.includes('@')) {
+      merged.email = pythonResult.email.trim().toLowerCase();
+    }
+    if (!merged.phone && pythonResult.phone) {
+      merged.phone = pythonResult.phone.trim();
+    }
+    if (pythonResult.skills && pythonResult.skills.length > 0) {
+      const combinedSkills = Array.from(new Set([...(merged.skills || []), ...pythonResult.skills]));
+      merged.skills = combinedSkills;
+      merged.technologies = combinedSkills;
+    }
+    if (!merged.currentTitle && pythonResult.currentTitle) {
+      merged.currentTitle = pythonResult.currentTitle.trim();
+    }
+    if (!merged.currentCompany && pythonResult.currentCompany) {
+      merged.currentCompany = pythonResult.currentCompany.trim();
+    }
+    if (!merged.summary && pythonResult.summary) {
+      merged.summary = pythonResult.summary.trim();
+      merged.professionalSummary = merged.summary;
+    }
+  }
+
+  if (isInvalidCandidateName(merged.name)) {
+    merged.name = cleanFileNameForDisplay(fileName);
+  }
+
+  // Reconcile accurate experience tenure across non-overlapping roles, Gemini tenure, Python tenure, and heuristic tenure
+  let bestMonths = 0;
+  if (Array.isArray(merged.experience) && merged.experience.length > 0) {
+    const nonOverlap = calculateNonOverlappingExperienceMonths(merged.experience.map(e => ({
+      title: e.title || '',
+      company: e.company || '',
+      startDate: e.startDate,
+      endDate: e.endDate,
+      duration: e.duration || '',
+    })));
+    bestMonths = Math.max(bestMonths, nonOverlap.totalMonths);
+  }
+  if (geminiProfile?.totalExperienceMonths && geminiProfile.totalExperienceMonths > 0) {
+    bestMonths = Math.max(bestMonths, geminiProfile.totalExperienceMonths);
+  } else if (geminiProfile?.totalExperience) {
+    bestMonths = Math.max(bestMonths, parseTenureStringToMonthsAndYears(geminiProfile.totalExperience).totalMonths);
+  }
+  if (pythonResult?.yearsOfExperience) {
+    bestMonths = Math.max(bestMonths, parseTenureStringToMonthsAndYears(pythonResult.yearsOfExperience).totalMonths);
+  }
+  const heuristicTenure = parseTenureStringToMonthsAndYears(merged.totalExperience);
+  bestMonths = Math.max(bestMonths, heuristicTenure.totalMonths);
+
+  if (bestMonths > 0) {
+    const formatted = formatNumericExperience(bestMonths);
+    const bestYears = parseFloat((bestMonths / 12).toFixed(1));
+    merged.totalExperience = formatted;
+    merged.relevantExperience = formatted;
+    merged.totalExperienceYears = bestYears;
+    merged.totalExperienceMonths = bestMonths;
+  }
+
+  return merged;
+}
+
+/**
+ * Loads original uploaded resume bytes from RESUME_STORAGE_DIR for retry/recovery flows.
+ */
+function findStoredResumeBuffer(candidateId?: string, fileHash?: string | null, fileName?: string | null): Buffer | null {
+  try {
+    if (!fs.existsSync(RESUME_STORAGE_DIR)) return null;
+    const ext = (fileName ? path.extname(fileName) : '.pdf').toLowerCase() || '.pdf';
+    const baseName = fileName ? path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_') : '';
+    const candidates: string[] = [];
+    if (fileHash) candidates.push(path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`), path.join(RESUME_STORAGE_DIR, `${fileHash}.pdf`));
+    if (candidateId && baseName) candidates.push(path.join(RESUME_STORAGE_DIR, `${candidateId}_${baseName}`));
+    if (candidateId) candidates.push(path.join(RESUME_STORAGE_DIR, `${candidateId}${ext}`), path.join(RESUME_STORAGE_DIR, `${candidateId}.pdf`));
+
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        const buf = fs.readFileSync(p);
+        if (buf.length > 0) return buf;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+/**
+ * Persists child candidate records (skills, experiences, education) idempotently in Prisma.
+ */
+async function persistCandidateChildRecords(targetId: string, record: CandidateParsedProfile): Promise<void> {
+  if (!targetId || targetId.length !== 36) return;
+  if (record.skills && record.skills.length > 0) {
+    await prisma.candidateSkill.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
+    await prisma.candidateSkill.createMany({
+      data: record.skills.map(s => ({ candidate_id: targetId, skill: s })),
+    }).catch(() => null);
+  }
+  if (record.experience && record.experience.length > 0) {
+    await prisma.candidateExperience.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
+    await prisma.candidateExperience.createMany({
+      data: record.experience.map(ex => ({
+        candidate_id: targetId,
+        company: ex.company || 'Company',
+        title: ex.title || 'Role',
+        duration: ex.duration || '',
+        description: ex.description || '',
+        start_date: ex.startDate || '',
+        end_date: ex.endDate || '',
+      })),
+    }).catch(() => null);
+  }
+  if (record.education && record.education.length > 0) {
+    await prisma.candidateEducation.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
+    await prisma.candidateEducation.createMany({
+      data: record.education.map(e => ({
+        candidate_id: targetId,
+        degree: e.degree || 'Degree',
+        institution: e.institution || 'Institution',
+        field: e.field || '',
+      })),
+    }).catch(() => null);
+  }
+}
+
 const RESUME_STORAGE_DIR = process.env.VERCEL
   ? path.resolve('/tmp', 'uploads', 'resumes')
   : path.resolve(process.cwd(), 'uploads', 'resumes');
@@ -1964,6 +2255,27 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           }
         }
 
+        // Tertiary AI multimodal fallback for scanned/image/complex PDFs
+        let geminiProfile: Partial<CandidateParsedProfile> | null = null;
+        const isPdfUpload = fileMime === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+        if ((!rawText || !validateCvTextQuality(rawText).isValid) && isPdfUpload && file.buffer) {
+          console.log(`[CV Processing Multimodal] Invoking Gemini multimodal PDF reader for ${fileName}...`);
+          const pdfGemini = await extractCvFromPdfWithGemini(file.buffer, fileName);
+          if (pdfGemini.success && pdfGemini.profile) {
+            geminiProfile = pdfGemini.profile;
+            const candidateText = pdfGemini.rawText && pdfGemini.rawText.trim().length >= 25
+              ? pdfGemini.rawText.trim()
+              : buildSyntheticCvTextFromProfile(pdfGemini.profile, fileName);
+            if (candidateText.trim().length >= 25) {
+              rawText = candidateText;
+              extractionMethod = 'gemini-multimodal-pdf';
+              ocrUsed = true;
+              charCount = rawText.length;
+              wordCount = rawText.split(/\s+/).filter(Boolean).length;
+            }
+          }
+        }
+
         // Step 2: Quality validation of raw extracted text
         const textQuality = validateCvTextQuality(rawText || '');
         console.log(`[CV Processing Step 2] Extracted ${(rawText || '').length} chars. Quality check valid: ${textQuality.isValid} (Reason: ${textQuality.reason || 'OK'})`);
@@ -2026,12 +2338,20 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           }
 
           console.warn(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=failed reason="${textQuality.reason || 'Insufficient readable text'}"`);
-          existingCandidates.unshift(failRecord);
+          existingCandidates = deduplicateCandidateRecords([failRecord, ...existingCandidates]);
           return { candidate: failRecord, candidateId: dbCandidateId || candidateId };
         }
 
-        // Step 3: Extract structured fields from validated text
-        const structuredProfile = extractStructuredCandidateFromText(rawText, fileName, {
+        // Step 3: Extract structured fields (Gemini AI primary + deterministic baseline)
+        if (!geminiProfile) {
+          const geminiTextRes = await extractCvWithGemini(rawText, fileName);
+          if (geminiTextRes.success && geminiTextRes.profile) {
+            geminiProfile = geminiTextRes.profile;
+            extractionMethod = `${extractionMethod}+gemini-ai`;
+          }
+        }
+
+        const baseStructuredProfile = extractStructuredCandidateFromText(rawText, fileName, {
           fileType: fileMime,
           pageCount,
           extractionMethod,
@@ -2040,48 +2360,12 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           wordCount,
         });
 
-        // Step 3a: Prioritize and blend document processor extractions if available
-        if (pythonResult.candidateName && pythonResult.candidateName.trim() && !isInvalidCandidateName(pythonResult.candidateName)) {
-          structuredProfile.name = pythonResult.candidateName.trim();
-        }
-        if (isInvalidCandidateName(structuredProfile.name)) {
-          structuredProfile.name = cleanFileNameForDisplay(fileName);
-        }
-        if (pythonResult.email && pythonResult.email.includes('@')) {
-          structuredProfile.email = pythonResult.email.trim();
-        }
-        if (pythonResult.phone) {
-          structuredProfile.phone = pythonResult.phone.trim();
-        }
-        if (pythonResult.skills && pythonResult.skills.length > 0) {
-          const mergedSkills = Array.from(new Set([...(pythonResult.skills || []), ...structuredProfile.skills]));
-          structuredProfile.skills = mergedSkills;
-          structuredProfile.technologies = mergedSkills;
-        }
-        if (pythonResult.yearsOfExperience) {
-          const pyTenure = parseTenureStringToMonthsAndYears(pythonResult.yearsOfExperience);
-          const spTenure = parseTenureStringToMonthsAndYears(structuredProfile.totalExperience);
-
-          const bestMonths = Math.max(pyTenure.totalMonths, spTenure.totalMonths);
-          if (bestMonths > 0) {
-            const formatted = formatNumericExperience(bestMonths);
-            const bestYears = parseFloat((bestMonths / 12).toFixed(1));
-            structuredProfile.totalExperience = formatted;
-            structuredProfile.relevantExperience = formatted;
-            structuredProfile.totalExperienceYears = bestYears;
-            structuredProfile.totalExperienceMonths = bestMonths;
-          }
-        }
-        if (pythonResult.currentTitle) {
-          structuredProfile.currentTitle = pythonResult.currentTitle;
-        }
-        if (pythonResult.currentCompany) {
-          structuredProfile.currentCompany = pythonResult.currentCompany;
-        }
-        if (pythonResult.summary) {
-          structuredProfile.summary = pythonResult.summary;
-          structuredProfile.professionalSummary = pythonResult.summary;
-        }
+        const structuredProfile = enrichProfileWithGeminiAndPython(
+          baseStructuredProfile,
+          geminiProfile,
+          pythonResult,
+          fileName
+        );
 
         // Step 3b: Check if candidate already exists in current job by extracted details
         const dupInJob = existingCandidates.find(ec =>
@@ -2290,6 +2574,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                 summary: newRecord.summary,
                 raw_text: rawText,
                 parsing_status: 'PARSED',
+                error_message: null,
                 source: 'bulk_upload',
                 organizationId: userOrgId,
                 job_id: dbJobId,
@@ -2362,42 +2647,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           }
 
           const targetId = dbCandidateId || newRecord.id;
-          if (targetId && targetId.length === 36) {
-            // Save child skills
-            if (newRecord.skills && newRecord.skills.length > 0) {
-              await prisma.candidateSkill.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-              await prisma.candidateSkill.createMany({
-                data: newRecord.skills.map(s => ({ candidate_id: targetId, skill: s })),
-              }).catch(() => null);
-            }
-            // Save child experiences
-            if (newRecord.experience && newRecord.experience.length > 0) {
-              await prisma.candidateExperience.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-              await prisma.candidateExperience.createMany({
-                data: newRecord.experience.map(ex => ({
-                  candidate_id: targetId,
-                  company: ex.company || 'Company',
-                  title: ex.title || 'Role',
-                  duration: ex.duration || '',
-                  description: ex.description || '',
-                  start_date: ex.startDate || '',
-                  end_date: ex.endDate || '',
-                })),
-              }).catch(() => null);
-            }
-            // Save child education
-            if (newRecord.education && newRecord.education.length > 0) {
-              await prisma.candidateEducation.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-              await prisma.candidateEducation.createMany({
-                data: newRecord.education.map(e => ({
-                  candidate_id: targetId,
-                  degree: e.degree || 'Degree',
-                  institution: e.institution || 'Institution',
-                  field: e.field || '',
-                })),
-              }).catch(() => null);
-            }
-          }
+          await persistCandidateChildRecords(targetId, newRecord);
         } catch (dbSaveErr) {
           console.warn('[Prisma DB Save Notice] Candidate metadata stored in memory cache:', dbSaveErr);
         }
@@ -2412,7 +2662,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         }
 
         console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=success`);
-        existingCandidates.unshift(newRecord);
+        existingCandidates = deduplicateCandidateRecords([newRecord, ...existingCandidates]);
 
         // Keep candidate attached to poolStore so it's always queryable in candidate pool
         const poolStore = CANDIDATE_STORE.get('pool') || [];
@@ -2660,22 +2910,51 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
       return;
     }
 
+    let geminiRetryProfile: Partial<CandidateParsedProfile> | null = null;
     if (!candidate.rawText || candidate.rawText.length < 20) {
-      res.status(400).json({ error: 'Candidate has no raw text available for retry.' });
-      return;
+      const storedBuffer = findStoredResumeBuffer(candidate.id, candidate.fileHash, candidate.fileName);
+      if (storedBuffer && (candidate.fileName || '').toLowerCase().endsWith('.pdf')) {
+        const pdfGemini = await extractCvFromPdfWithGemini(storedBuffer, candidate.fileName || 'resume.pdf');
+        if (pdfGemini.success && pdfGemini.profile) {
+          geminiRetryProfile = pdfGemini.profile;
+          const recoveredText = pdfGemini.rawText && pdfGemini.rawText.trim().length >= 25
+            ? pdfGemini.rawText.trim()
+            : buildSyntheticCvTextFromProfile(pdfGemini.profile, candidate.fileName || 'resume.pdf');
+          if (recoveredText.trim().length >= 25) {
+            candidate.rawText = recoveredText;
+          }
+        }
+      }
+      if (!candidate.rawText || candidate.rawText.length < 20) {
+        res.status(400).json({ error: 'Candidate has no readable resume text or stored PDF available for retry.' });
+        return;
+      }
+    } else {
+      const geminiRes = await extractCvWithGemini(candidate.rawText, candidate.fileName || 'resume.pdf');
+      if (geminiRes.success && geminiRes.profile) {
+        geminiRetryProfile = geminiRes.profile;
+      }
     }
 
-    const recovered = extractStructuredCandidateFromText(candidate.rawText, candidate.fileName, {
+    const baseRecovered = extractStructuredCandidateFromText(candidate.rawText, candidate.fileName, {
       fileType: candidate.parsingMetadata?.fileType || 'application/pdf',
       pageCount: Math.max(1, candidate.parsingMetadata?.pageCount || 1),
-      extractionMethod: 'retry-recovered',
+      extractionMethod: geminiRetryProfile ? 'retry-gemini-recovered' : 'retry-recovered',
       ocrUsed: true,
       characterCount: candidate.rawText.length,
       wordCount: candidate.rawText.split(/\s+/).filter(Boolean).length,
     });
+    const recovered = enrichProfileWithGeminiAndPython(
+      baseRecovered,
+      geminiRetryProfile,
+      null,
+      candidate.fileName || 'resume.pdf'
+    );
 
     Object.assign(candidate, {
       ...recovered,
+      rawText: candidate.rawText,
+      parsingStatus: 'PARSED',
       errorMessage: undefined,
     });
 
@@ -2691,10 +2970,16 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
           current_title: candidate.currentTitle || undefined,
           current_company: candidate.currentCompany || undefined,
           summary: candidate.summary || undefined,
+          raw_text: candidate.rawText || undefined,
           parsing_status: 'PARSED',
           error_message: null,
         },
       }).catch(() => null);
+      await persistCandidateChildRecords(candidateId, candidate);
+    }
+
+    if (jobId && jobId !== 'pool') {
+      await evaluateAndEnrichCandidateRecord(candidate, jobId, req, req.user?.userId || req.user?.id || null).catch(() => null);
     }
 
     res.json({

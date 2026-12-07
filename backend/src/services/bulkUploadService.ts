@@ -15,7 +15,7 @@ import path from 'path';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { bulkQueue } from './bulkQueueService';
-import { extractCvWithGemini } from './geminiCvService';
+import { extractCvWithGemini, extractCvFromPdfWithGemini } from './geminiCvService';
 import {
   extractDocumentTextViaPython,
   extractDocumentTextLocally,
@@ -254,6 +254,8 @@ export class BulkUploadService {
 
       // Check if intermediate text is already available (e.g. from prior retry)
       const cached = item.intermediateResult as any;
+      let cachedGeminiProfile: any = cached?.structuredProfile || null;
+      let cachedFieldWarnings: Record<string, string> = cached?.fieldWarnings || {};
       if (cached?.rawText && typeof cached.rawText === 'string' && cached.rawText.length > 20) {
         rawText = cached.rawText;
         extractionMethod = cached.extractionMethod || 'cached';
@@ -283,6 +285,36 @@ export class BulkUploadService {
         }
       }
 
+      // 3b. Gemini Multimodal PDF fallback for scanned / image / complex PDFs
+      const isPdfFile = item.fileMime === 'application/pdf' || item.fileName.toLowerCase().endsWith('.pdf');
+      if ((!rawText || !validateCvTextQuality(rawText).isValid) && isPdfFile) {
+        const pdfGemini = await extractCvFromPdfWithGemini(fileBuffer, item.fileName);
+        if (pdfGemini.success && pdfGemini.profile) {
+          const reconstructed = pdfGemini.rawText && pdfGemini.rawText.trim().length > 20
+            ? pdfGemini.rawText.trim()
+            : [
+                pdfGemini.profile.name,
+                pdfGemini.profile.currentTitle,
+                pdfGemini.profile.currentCompany,
+                pdfGemini.profile.email,
+                pdfGemini.profile.phone,
+                pdfGemini.profile.location,
+                pdfGemini.profile.summary,
+                (pdfGemini.profile.skills || []).join(', '),
+                ...(pdfGemini.profile.experience || []).map((e) => `${e.title || ''} at ${e.company || ''} (${e.duration || ''}) ${e.description || ''}`),
+                ...(pdfGemini.profile.education || []).map((ed) => `${ed.degree || ''} ${ed.field || ''} ${ed.institution || ''}`),
+              ].filter(Boolean).join('\n');
+
+          if (reconstructed.trim().length >= 25) {
+            rawText = reconstructed;
+            extractionMethod = 'gemini-multimodal-pdf';
+            ocrUsed = true;
+            cachedGeminiProfile = pdfGemini.profile;
+            cachedFieldWarnings = pdfGemini.fieldWarnings || {};
+          }
+        }
+      }
+
       // 4. Quality threshold check on extracted text
       const textQuality = validateCvTextQuality(rawText);
       if (!rawText || !textQuality.isValid) {
@@ -297,9 +329,9 @@ export class BulkUploadService {
       let structuredProfile: any = null;
       let extractionWarnings: Record<string, string> = {};
 
-      if (cached?.structuredProfile) {
-        structuredProfile = cached.structuredProfile;
-        extractionWarnings = cached.fieldWarnings || {};
+      if (cachedGeminiProfile) {
+        structuredProfile = cachedGeminiProfile;
+        extractionWarnings = cachedFieldWarnings;
       } else {
         const geminiResult = await extractCvWithGemini(rawText, item.fileName);
 

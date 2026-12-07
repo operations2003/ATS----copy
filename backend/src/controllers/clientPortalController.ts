@@ -978,7 +978,7 @@ export const deleteClientPortal = async (req: AuthRequest, res: Response): Promi
       try {
         const { GLOBAL_JOB_STORE } = await import('./jobController');
         for (const id of idsToDelete) GLOBAL_JOB_STORE.delete(id);
-      } catch {}
+      } catch { }
     }
 
     portalCache = portalCache.filter((p) => p.id !== rawId);
@@ -1307,7 +1307,7 @@ export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response):
       for (const id of idsToDelete) {
         GLOBAL_JOB_STORE.delete(id);
       }
-    } catch {}
+    } catch { }
 
     portal.jds = (portal.jds || []).filter(
       (j) => j.id !== targetJd.id && j.jobId !== rawJdId && (!targetJd.jobId || j.jobId !== targetJd.jobId)
