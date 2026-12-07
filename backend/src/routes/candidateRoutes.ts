@@ -7,6 +7,8 @@ import {
 } from '../controllers/bulkUploadController';
 
 import { Router } from 'express';
+import multer from 'multer';
+import path from 'path';
 import { createDocumentUpload } from '../middleware/securityMiddleware';
 import {
   getAllCandidates,
@@ -28,20 +30,39 @@ import {
   getAllCandidateSubmissionDetails,
   getCandidateSubmissionDetailById,
   deleteCandidateSubmissionDetail,
+  uploadCandidateDetailFiles,
+  getCandidateDetailFile,
+  deleteCandidateDetailFile,
 } from '../controllers/candidateDetailsController';
 
 import { protect, optionalProtect } from '../middleware/authMiddleware';
 
 const upload = createDocumentUpload({ maxFileSizeMb: 25, maxFiles: 50 });
+const ALLOWED_DETAIL_FILE_EXTS = new Set(['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp']);
+const detailFileUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 10 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_DETAIL_FILE_EXTS.has(ext)) {
+      cb(new Error(`Unsupported file type "${ext || 'unknown'}". Allowed: PDF, DOC, DOCX, TXT, PNG, JPG, WEBP`));
+      return;
+    }
+    cb(null, true);
+  },
+});
 
 const router = Router();
 
 // Retrieve all candidates in central candidate pool (scoped to organization)
 router.get('/', protect, getAllCandidates);
 
-// Candidate Submission Details (15-field form saved on Submit)
+// Candidate Submission Details (15-field form + attached files)
 router.get('/submission-details', protect, getAllCandidateSubmissionDetails);
 router.post('/submission-details', protect, saveCandidateSubmissionDetails);
+router.post('/submission-details/:detailId/files', protect, detailFileUpload.any(), uploadCandidateDetailFiles);
+router.get('/submission-details/:detailId/files/:fileId', protect, getCandidateDetailFile);
+router.delete('/submission-details/:detailId/files/:fileId', protect, deleteCandidateDetailFile);
 router.delete('/submission-details/:id', protect, deleteCandidateSubmissionDetail);
 router.get('/:candidateId/submission-details', protect, getCandidateSubmissionDetailById);
 router.post('/:candidateId/submission-details', protect, saveCandidateSubmissionDetails);

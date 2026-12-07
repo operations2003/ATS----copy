@@ -1,15 +1,23 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import CandidateSubmitDetailsModal, {
+  CandidateDetailAttachment,
   CandidateSubmissionDetails,
 } from '@/components/evaluation/CandidateSubmitDetailsModal';
 
 const LOCAL_DETAILS_KEY = 'tasknera_candidate_details_v1';
+
+const formatFileSize = (bytes?: number) => {
+  const b = Number(bytes || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 export default function CandidateDetailsPage() {
   const { token, isAuthenticated } = useAuth();
@@ -20,6 +28,150 @@ export default function CandidateDetailsPage() {
   const [processFilter, setProcessFilter] = useState('ALL');
   const [selectedDetail, setSelectedDetail] = useState<CandidateSubmissionDetails | null>(null);
   const [editingDetail, setEditingDetail] = useState<CandidateSubmissionDetails | null>(null);
+  const [uploadingDetailId, setUploadingDetailId] = useState<string | null>(null);
+  const [fileBusyId, setFileBusyId] = useState<string | null>(null);
+  const uploadTargetDetailRef = useRef<CandidateSubmissionDetails | null>(null);
+  const rowFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const requestFileEndpoint = useCallback(
+    async (detailId: string, subPath = '', init?: RequestInit): Promise<Response> => {
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const primaryBase = getResolvedBackendUrl();
+      const encodedId = encodeURIComponent(detailId);
+      const backendPath = `${primaryBase}/candidates/submission-details/${encodedId}/files${subPath}`;
+      const proxyPath = `/api/candidate-details/${encodedId}/files${subPath}`;
+      const headers = {
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(init?.headers || {}),
+      };
+      try {
+        const res = await fetch(backendPath, { ...init, headers });
+        if (primaryBase !== '/api' && (res.status === 404 || res.status >= 502)) {
+          return fetch(proxyPath, { ...init, headers });
+        }
+        return res;
+      } catch (err) {
+        if (primaryBase !== '/api') {
+          return fetch(proxyPath, { ...init, headers });
+        }
+        throw err;
+      }
+    },
+    [token]
+  );
+
+  const applyUpdatedDetail = useCallback((updated: CandidateSubmissionDetails) => {
+    setDetails((prev) => {
+      const next = prev.map((d) => (d.id === updated.id ? updated : d));
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(LOCAL_DETAILS_KEY, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
+    setSelectedDetail((prev) => (prev && prev.id === updated.id ? updated : prev));
+  }, []);
+
+  const triggerUploadForCandidate = (detail: CandidateSubmissionDetails) => {
+    uploadTargetDetailRef.current = detail;
+    rowFileInputRef.current?.click();
+  };
+
+  const handleUploadFilesForDetail = async (detail: CandidateSubmissionDetails, fileList: FileList | null) => {
+    if (!detail || !fileList || fileList.length === 0) return;
+    const filesArr = Array.from(fileList);
+    for (const f of filesArr) {
+      if (f.size > 10 * 1024 * 1024) {
+        alert(`File "${f.name}" exceeds the 10MB limit.`);
+        return;
+      }
+    }
+
+    setUploadingDetailId(detail.id);
+    setError(null);
+    try {
+      const fd = new FormData();
+      filesArr.forEach((f) => fd.append('files', f));
+      const res = await requestFileEndpoint(detail.id, '', {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to upload file.');
+      }
+      if (data?.detail) {
+        applyUpdatedDetail(data.detail);
+      } else {
+        await fetchDetails();
+      }
+    } catch (err: any) {
+      setError(err?.message || 'File upload failed.');
+    } finally {
+      setUploadingDetailId(null);
+      uploadTargetDetailRef.current = null;
+      if (rowFileInputRef.current) rowFileInputRef.current.value = '';
+    }
+  };
+
+  const handleOpenOrDownloadFile = async (
+    detail: CandidateSubmissionDetails,
+    file: CandidateDetailAttachment,
+    download = false
+  ) => {
+    setFileBusyId(file.id);
+    setError(null);
+    try {
+      const qs = download ? '?download=1' : '';
+      const res = await requestFileEndpoint(detail.id, `/${encodeURIComponent(file.id)}${qs}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || 'Could not load file.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      if (download) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.fileName || 'candidate-file';
+        a.click();
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to open saved file.');
+    } finally {
+      setFileBusyId(null);
+    }
+  };
+
+  const handleDeleteDetailFile = async (detail: CandidateSubmissionDetails, file: CandidateDetailAttachment) => {
+    if (!confirm(`Delete "${file.fileName}" from ${detail.name}'s saved files?`)) return;
+    setFileBusyId(file.id);
+    setError(null);
+    try {
+      const res = await requestFileEndpoint(detail.id, `/${encodeURIComponent(file.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to delete file.');
+      }
+      if (data?.detail) {
+        applyUpdatedDetail(data.detail);
+      } else {
+        await fetchDetails();
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Could not remove file.');
+    } finally {
+      setFileBusyId(null);
+    }
+  };
 
   const fetchDetails = useCallback(async () => {
     const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
@@ -298,6 +450,7 @@ export default function CandidateDetailsPage() {
                     <th className="py-3.5 px-4">Process / Client</th>
                     <th className="py-3.5 px-4">Exp & Current CTC</th>
                     <th className="py-3.5 px-4">KYC (Aadhaar / PAN)</th>
+                    <th className="py-3.5 px-4">Saved Files</th>
                     <th className="py-3.5 px-4 text-right">Action</th>
                   </tr>
                 </thead>
@@ -336,6 +489,36 @@ export default function CandidateDetailsPage() {
                         <div className="text-slate-800">{d.aadhaarNumber || '—'}</div>
                         <div className="text-slate-500 mt-0.5">{d.panNumber || '—'}</div>
                       </td>
+                      <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex flex-col items-start gap-1.5 max-w-[200px]">
+                          {Array.isArray(d.files) && d.files.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {d.files.map((f) => (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  disabled={fileBusyId === f.id}
+                                  onClick={() => handleOpenOrDownloadFile(d, f, false)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-semibold cursor-pointer max-w-[175px]"
+                                  title={`View ${f.fileName} (${formatFileSize(f.fileSize)})`}
+                                >
+                                  <span className="truncate">{f.fileName}</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">No files saved</span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={uploadingDetailId === d.id}
+                            onClick={() => triggerUploadForCandidate(d)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-brand-orange border border-slate-200 hover:border-brand-orange/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <span>{uploadingDetailId === d.id ? 'Uploading...' : '+ Upload File'}</span>
+                          </button>
+                        </div>
+                      </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
                           <button
@@ -362,6 +545,19 @@ export default function CandidateDetailsPage() {
           </div>
         )}
       </main>
+
+      <input
+        ref={rowFileInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          if (uploadTargetDetailRef.current) {
+            handleUploadFilesForDetail(uploadTargetDetailRef.current, e.target.files);
+          }
+        }}
+      />
 
       {/* Detailed Candidate View Drawer */}
       {selectedDetail && (
@@ -493,6 +689,72 @@ export default function CandidateDetailsPage() {
                     <div className="text-slate-400 font-semibold">PAN Number</div>
                     <div className="text-slate-900 font-mono font-bold mt-0.5">{selectedDetail.panNumber || '—'}</div>
                   </div>
+                </div>
+              </section>
+
+              {/* Saved Candidate Files & Documents */}
+              <section>
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Uploaded Files &amp; Documents ({selectedDetail.files?.length || 0})
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={uploadingDetailId === selectedDetail.id}
+                    onClick={() => triggerUploadForCandidate(selectedDetail)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {uploadingDetailId === selectedDetail.id ? 'Uploading...' : '+ Upload File'}
+                  </button>
+                </div>
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2.5 text-xs">
+                  {!selectedDetail.files || selectedDetail.files.length === 0 ? (
+                    <div className="text-slate-500 text-center py-3">
+                      No files uploaded for {selectedDetail.name} yet. Upload PDF, image, or document files to share with everyone.
+                    </div>
+                  ) : (
+                    selectedDetail.files.map((f) => (
+                      <div
+                        key={f.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white p-3 rounded-xl border border-slate-200"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{f.fileName}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {formatFileSize(f.fileSize)}
+                            {f.uploadedByName ? ` • Uploaded by ${f.uploadedByName}` : ''}
+                            {f.uploadedAt ? ` • ${new Date(f.uploadedAt).toLocaleString()}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={fileBusyId === f.id}
+                            onClick={() => handleOpenOrDownloadFile(selectedDetail, f, false)}
+                            className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] cursor-pointer"
+                          >
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            disabled={fileBusyId === f.id}
+                            onClick={() => handleOpenOrDownloadFile(selectedDetail, f, true)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                          >
+                            Download
+                          </button>
+                          <button
+                            type="button"
+                            disabled={fileBusyId === f.id}
+                            onClick={() => handleDeleteDetailFile(selectedDetail, f)}
+                            className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </section>
 

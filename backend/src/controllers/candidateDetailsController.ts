@@ -1,10 +1,22 @@
 import { Response } from 'express';
+import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as orgsMatch, resolveAuditOrgId } from '../utils/orgUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
 
 const TARGET_TYPE = 'CANDIDATE_SUBMISSION_DETAILS';
+const FILE_TARGET_TYPE = 'CANDIDATE_DETAIL_FILE';
+
+export interface CandidateDetailFileMeta {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedAt: string;
+  uploadedByName?: string;
+  uploadedByEmail?: string;
+}
 
 const isAdminRole = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
@@ -44,6 +56,7 @@ export interface CandidateSubmissionDetailsPayload {
   submittedByEmail?: string;
   submittedAt: string;
   updatedAt: string;
+  files?: CandidateDetailFileMeta[];
 }
 
 const buildTargetKey = (candidateId: string, jobId?: string): string => {
@@ -85,6 +98,19 @@ const sanitizeRecord = (raw: any, fallbackOrg: string): CandidateSubmissionDetai
     submittedByEmail: raw.submittedByEmail ? String(raw.submittedByEmail) : undefined,
     submittedAt: String(raw.submittedAt || new Date().toISOString()),
     updatedAt: String(raw.updatedAt || new Date().toISOString()),
+    files: Array.isArray(raw.files)
+      ? raw.files
+          .filter((f: any) => f && f.id && f.fileName)
+          .map((f: any) => ({
+            id: String(f.id),
+            fileName: String(f.fileName),
+            mimeType: String(f.mimeType || 'application/octet-stream'),
+            fileSize: Number(f.fileSize || 0),
+            uploadedAt: String(f.uploadedAt || new Date().toISOString()),
+            uploadedByName: f.uploadedByName ? String(f.uploadedByName) : undefined,
+            uploadedByEmail: f.uploadedByEmail ? String(f.uploadedByEmail) : undefined,
+          }))
+      : [],
   };
 };
 
@@ -171,6 +197,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       submittedByEmail: submitterUser?.email || existingDetails.submittedByEmail || req.user.email || '',
       submittedAt: existingDetails.submittedAt || nowIso,
       updatedAt: nowIso,
+      files: Array.isArray(existingDetails.files) ? existingDetails.files : [],
     };
 
     if (existingLog) {
@@ -416,9 +443,232 @@ export const deleteCandidateSubmissionDetail = async (req: AuthRequest, res: Res
       where: { targetType: TARGET_TYPE, targetId },
     });
 
+    const attachedIds = Array.isArray(parsed?.files) ? parsed.files.map((f) => f.id).filter(Boolean) : [];
+    if (attachedIds.length > 0) {
+      await prisma.auditLog.deleteMany({
+        where: { targetType: FILE_TARGET_TYPE, targetId: { in: attachedIds } },
+      }).catch(() => null);
+    }
+
     res.status(200).json({ success: true, message: 'Candidate detail removed' });
   } catch (err: any) {
     console.error('[Delete Candidate Detail Error]', err);
     res.status(500).json({ error: 'Failed to delete candidate detail' });
+  }
+};
+
+/**
+ * Resolves an authorized CANDIDATE_SUBMISSION_DETAILS AuditLog entry by targetId or candidateId.
+ */
+async function findAuthorizedDetailLog(detailIdOrCandId: string, user: AuthRequest['user']) {
+  const cleanId = decodeURIComponent(String(detailIdOrCandId || '').trim());
+  if (!cleanId || !user) return null;
+
+  const isSuperAdmin =
+    String(user.role || '').toUpperCase() === 'SUPER_ADMIN' ||
+    user.email?.toLowerCase().trim() === 'operations@tasknera.com' ||
+    user.email?.toLowerCase().trim() === 'admin@gmail.com';
+  const callerOrg = user.organizationId || 'org-tasknera';
+
+  const logs = await prisma.auditLog.findMany({
+    where: {
+      targetType: TARGET_TYPE,
+      OR: [
+        { targetId: cleanId },
+        { targetId: { startsWith: `${cleanId}:::` } },
+      ],
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  for (const log of logs) {
+    const parsed = sanitizeRecord(log.details, callerOrg);
+    if (!parsed) continue;
+    if (!isSuperAdmin && !orgsMatch(parsed.organizationId, callerOrg)) continue;
+    if (!isSuperAdmin && !isAdminRole(user) && parsed.submittedByUserId && parsed.submittedByUserId !== user.userId) {
+      continue;
+    }
+    return { log, parsed };
+  }
+  return null;
+}
+
+// POST /api/candidates/submission-details/:detailId/files
+export const uploadCandidateDetailFiles = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const detailId = decodeURIComponent(String(req.params.detailId || '').trim());
+    const found = await findAuthorizedDetailLog(detailId, req.user);
+    if (!found) {
+      res.status(404).json({ error: 'Candidate detail record not found' });
+      return;
+    }
+
+    const files = (Array.isArray(req.files) ? req.files : req.file ? [req.file] : []) as Express.Multer.File[];
+    if (files.length === 0) {
+      res.status(400).json({ error: 'No files provided to upload.' });
+      return;
+    }
+
+    const userOrgId = req.user.organizationId || found.parsed.organizationId || 'org-tasknera';
+    const validOrgId = await resolveValidAuditOrgId(userOrgId);
+    const uploaderUser = isUuid(req.user.userId)
+      ? await prisma.user.findUnique({ where: { id: req.user.userId }, select: { id: true, name: true, email: true } }).catch(() => null)
+      : null;
+    const uploaderName = uploaderUser?.name || req.user.email || 'Recruiter';
+    const uploaderEmail = uploaderUser?.email || req.user.email || '';
+    const nowIso = new Date().toISOString();
+
+    const uploadedMeta: CandidateDetailFileMeta[] = [];
+    for (const file of files) {
+      const fileId = crypto.randomUUID();
+      const fileName = file.originalname || 'document.pdf';
+      const mimeType = file.mimetype || 'application/octet-stream';
+      const fileSize = file.size || file.buffer.length;
+
+      await prisma.auditLog.create({
+        data: {
+          organizationId: validOrgId,
+          userId: uploaderUser?.id || null,
+          action: 'CANDIDATE_DETAIL_FILE_UPLOADED',
+          targetType: FILE_TARGET_TYPE,
+          targetId: fileId,
+          details: {
+            id: fileId,
+            detailId: found.parsed.id,
+            candidateId: found.parsed.candidateId,
+            organizationId: found.parsed.organizationId || userOrgId,
+            fileName,
+            mimeType,
+            fileSize,
+            dataBase64: file.buffer.toString('base64'),
+            uploadedByUserId: req.user.userId,
+            uploadedByName: uploaderName,
+            uploadedByEmail: uploaderEmail,
+            uploadedAt: nowIso,
+          } as any,
+        },
+      });
+
+      uploadedMeta.push({
+        id: fileId,
+        fileName,
+        mimeType,
+        fileSize,
+        uploadedAt: nowIso,
+        uploadedByName: uploaderName,
+        uploadedByEmail: uploaderEmail,
+      });
+    }
+
+    const updatedRecord: CandidateSubmissionDetailsPayload = {
+      ...found.parsed,
+      updatedAt: nowIso,
+      files: [...uploadedMeta, ...(found.parsed.files || [])],
+    };
+
+    await prisma.auditLog.update({
+      where: { id: found.log.id },
+      data: { details: updatedRecord as any },
+    });
+
+    res.status(201).json({
+      success: true,
+      uploadedFiles: uploadedMeta,
+      detail: updatedRecord,
+    });
+  } catch (err: any) {
+    console.error('[Upload Candidate Detail Files Error]', err);
+    res.status(500).json({ error: err?.message || 'Failed to upload candidate file(s)' });
+  }
+};
+
+// GET /api/candidates/submission-details/:detailId/files/:fileId
+export const getCandidateDetailFile = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const detailId = decodeURIComponent(String(req.params.detailId || '').trim());
+    const fileId = decodeURIComponent(String(req.params.fileId || '').trim());
+
+    const found = await findAuthorizedDetailLog(detailId, req.user);
+    if (!found) {
+      res.status(404).json({ error: 'Candidate detail record not found' });
+      return;
+    }
+
+    const fileLog = await prisma.auditLog.findFirst({
+      where: { targetType: FILE_TARGET_TYPE, targetId: fileId },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const details: any = fileLog?.details;
+    if (!details || !details.dataBase64) {
+      res.status(404).json({ error: 'Uploaded file not found' });
+      return;
+    }
+
+    if (details.detailId && details.detailId !== found.parsed.id && details.candidateId !== found.parsed.candidateId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const buffer = Buffer.from(String(details.dataBase64), 'base64');
+    const safeName = String(details.fileName || 'candidate-file').replace(/["\r\n]/g, '_');
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', String(details.mimeType || 'application/octet-stream'));
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    res.status(200).send(buffer);
+  } catch (err: any) {
+    console.error('[Get Candidate Detail File Error]', err);
+    res.status(500).json({ error: 'Failed to retrieve candidate file' });
+  }
+};
+
+// DELETE /api/candidates/submission-details/:detailId/files/:fileId
+export const deleteCandidateDetailFile = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const detailId = decodeURIComponent(String(req.params.detailId || '').trim());
+    const fileId = decodeURIComponent(String(req.params.fileId || '').trim());
+
+    const found = await findAuthorizedDetailLog(detailId, req.user);
+    if (!found) {
+      res.status(404).json({ error: 'Candidate detail record not found' });
+      return;
+    }
+
+    await prisma.auditLog.deleteMany({
+      where: { targetType: FILE_TARGET_TYPE, targetId: fileId },
+    });
+
+    const updatedRecord: CandidateSubmissionDetailsPayload = {
+      ...found.parsed,
+      updatedAt: new Date().toISOString(),
+      files: (found.parsed.files || []).filter((f) => f.id !== fileId),
+    };
+
+    await prisma.auditLog.update({
+      where: { id: found.log.id },
+      data: { details: updatedRecord as any },
+    });
+
+    res.status(200).json({ success: true, detail: updatedRecord });
+  } catch (err: any) {
+    console.error('[Delete Candidate Detail File Error]', err);
+    res.status(500).json({ error: 'Failed to delete candidate file' });
   }
 };

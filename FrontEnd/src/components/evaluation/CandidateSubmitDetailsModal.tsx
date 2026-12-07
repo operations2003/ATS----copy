@@ -5,6 +5,16 @@ import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 const LOCAL_DETAILS_KEY = 'tasknera_candidate_details_v1';
 
+export interface CandidateDetailAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedAt: string;
+  uploadedByName?: string;
+  uploadedByEmail?: string;
+}
+
 export interface CandidateSubmissionDetails {
   id: string;
   candidateId: string;
@@ -31,6 +41,7 @@ export interface CandidateSubmissionDetails {
   submittedByEmail?: string;
   submittedAt?: string;
   updatedAt?: string;
+  files?: CandidateDetailAttachment[];
 }
 
 interface CandidateSubmitDetailsModalProps {
@@ -121,6 +132,8 @@ export default function CandidateSubmitDetailsModal({
   token,
 }: CandidateSubmitDetailsModalProps) {
   const [form, setForm] = useState(INITIAL_FORM);
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const [savedFiles, setSavedFiles] = useState<CandidateDetailAttachment[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoadingExisting, setIsLoadingExisting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,6 +142,8 @@ export default function CandidateSubmitDetailsModal({
     if (!isOpen || !candidate) return;
 
     setError(null);
+    setQueuedFiles([]);
+    setSavedFiles([]);
     setForm({
       ...INITIAL_FORM,
       name: candidate.name || '',
@@ -170,6 +185,7 @@ export default function CandidateSubmitDetailsModal({
           } catch {}
         }
         if (!d) return;
+        setSavedFiles(Array.isArray(d.files) ? d.files : []);
         setForm({
           name: d.name || candidate.name || '',
           fatherName: d.fatherName || '',
@@ -252,6 +268,27 @@ export default function CandidateSubmitDetailsModal({
       if (data?.detail) {
         savedDetail = data.detail;
       }
+
+      if (queuedFiles.length > 0 && authToken) {
+        const fd = new FormData();
+        queuedFiles.forEach((file) => fd.append('files', file));
+        const uploadRes = await requestDetailsEndpoint(
+          `/candidates/submission-details/${encodeURIComponent(savedDetail.id)}/files`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${authToken}` },
+            body: fd,
+          }
+        );
+        const uploadData = await uploadRes.json().catch(() => ({}));
+        if (!uploadRes.ok) {
+          throw new Error(uploadData?.error || 'Candidate details saved, but file upload failed.');
+        }
+        if (uploadData?.detail) {
+          savedDetail = uploadData.detail;
+        }
+      }
+
       saveLocalCandidateDetail(savedDetail);
       if (typeof window !== 'undefined') {
         try {
@@ -558,6 +595,67 @@ export default function CandidateSubmitDetailsModal({
                 <option value="Widowed">Widowed</option>
                 <option value="Other">Other</option>
               </select>
+            </div>
+
+            <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Upload Candidate Documents / Files (Optional)
+              </label>
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3 space-y-2">
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => {
+                    const selected = Array.from(e.target.files || []);
+                    if (selected.length > 0) {
+                      setQueuedFiles((prev) => [...prev, ...selected]);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-slate-900 file:text-white hover:file:bg-slate-800 file:cursor-pointer cursor-pointer"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Saved files remain visible for every authorized viewer under Candidate Details (PDF, DOC, DOCX, TXT, PNG, JPG, WEBP up to 10MB each).
+                </p>
+
+                {queuedFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {queuedFiles.map((qf, idx) => (
+                      <span
+                        key={`${qf.name}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-800 border border-orange-200 text-[11px] font-semibold"
+                      >
+                        <span className="truncate max-w-[180px]">{qf.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-orange-700 hover:text-rose-700 font-bold cursor-pointer"
+                          title="Remove from queue"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {savedFiles.length > 0 && (
+                  <div className="pt-1 space-y-1">
+                    <div className="text-[11px] font-bold text-slate-600">Already Saved Files:</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {savedFiles.map((sf) => (
+                        <span
+                          key={sf.id}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold"
+                        >
+                          <span className="truncate max-w-[180px]">{sf.fileName}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
