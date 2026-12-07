@@ -12,6 +12,7 @@ import {
   deleteJdFromClientPortal,
   getClientPortalJds,
   getClientJdCandidates,
+  deleteClientJdCandidate,
   updateClientJdCandidateDecision
 } from '../controllers/clientPortalController';
 
@@ -29,6 +30,7 @@ router.get('/:id/jds', protect, getClientPortalJds);
 router.post('/:id/jds', protect, addJdToClientPortalAuth);
 router.delete('/:id/jds/:jdId', protect, deleteJdFromClientPortal);
 router.get('/:id/jds/:jdId/candidates', protect, getClientJdCandidates);
+router.delete('/:id/jds/:jdId/candidates/:candidateId', protect, deleteClientJdCandidate);
 router.post('/:id/jds/:jdId/decision', protect, updateClientJdCandidateDecision);
 router.put('/:id', protect, updateClientPortal);
 router.delete('/:id', protect, deleteClientPortal);

@@ -9,6 +9,7 @@ import { parseJobDescription } from '../services/jdParsingService';
 import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
 import { isSuperAdminUser, isSameOrg, resolveAuditOrgId } from '../utils/orgUtils';
 import { persistJobDocumentBinary, cascadeDeleteJobsFromDb } from '../services/jobDocumentService';
+import { deleteCandidate } from './candidateController';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -1470,28 +1471,71 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       : [[], [], []];
 
     const candMap = new Map<string, any>();
+    const dedupKeyToId = new Map<string, string>();
+    const normFileKey = (f?: string | null) => {
+      const s = String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+      return s && s !== 'cv.pdf' ? s : '';
+    };
+    const getCandKeys = (cand: any) => {
+      const keys: string[] = [];
+      if (cand?.id) keys.push(`id:${cand.id}`);
+      if (cand?.file_hash && String(cand.file_hash).trim()) keys.push(`hash:${String(cand.file_hash).trim().toLowerCase()}`);
+      if (cand?.email && String(cand.email).includes('@')) keys.push(`email:${String(cand.email).trim().toLowerCase()}`);
+      const fn = normFileKey(cand?.resume_file_url || cand?.fileName);
+      if (fn) keys.push(`file:${fn}`);
+      const resolvedNm = resolveValidCandidateName(cand?.name, cand?.raw_text, cand?.resume_file_url).trim().toLowerCase();
+      if (resolvedNm.length > 2 && !['candidate', 'candidate profile', 'applicant', 'unknown'].includes(resolvedNm)) {
+        keys.push(`name:${resolvedNm}`);
+      }
+      return keys;
+    };
+    const upsertCandEntry = (cand: any, appStage: string | null, appScore: number | null) => {
+      if (!cand || !cand.id) return;
+      const keys = getCandKeys(cand);
+      let existingId: string | undefined;
+      for (const k of keys) {
+        const hit = dedupKeyToId.get(k);
+        if (hit) {
+          existingId = hit;
+          break;
+        }
+      }
+      if (existingId && candMap.has(existingId)) {
+        const prev = candMap.get(existingId);
+        const merged = {
+          ...prev,
+          ...cand,
+          appStage: prev.appStage || appStage,
+          appScore: prev.appScore ?? appScore,
+        };
+        candMap.set(existingId, merged);
+        for (const k of keys) dedupKeyToId.set(k, existingId);
+      } else {
+        candMap.set(cand.id, { ...cand, appStage, appScore });
+        for (const k of keys) dedupKeyToId.set(k, cand.id);
+      }
+    };
+
     for (const ev of evalRows) {
-      if (ev.candidate && !candMap.has(ev.candidate.id)) {
-        candMap.set(ev.candidate.id, {
-          ...ev.candidate,
-          appStage: ev.candidate.applications?.[0]?.stage || null,
-          appScore: ev.atsScore ?? ev.score ?? null,
-        });
+      if (ev.candidate) {
+        upsertCandEntry(
+          ev.candidate,
+          ev.candidate.applications?.[0]?.stage || null,
+          ev.atsScore ?? ev.score ?? null
+        );
       }
     }
     for (const app of applications) {
-      if (app.candidate && !candMap.has(app.candidate.id)) {
-        candMap.set(app.candidate.id, { ...app.candidate, appStage: app.stage, appScore: app.match_score });
+      if (app.candidate) {
+        upsertCandEntry(app.candidate, app.stage, app.match_score ?? null);
       }
     }
     for (const cand of directCandidates) {
-      if (!candMap.has(cand.id)) {
-        candMap.set(cand.id, {
-          ...cand,
-          appStage: cand.applications?.[0]?.stage || null,
-          appScore: cand.applications?.[0]?.match_score || null,
-        });
-      }
+      upsertCandEntry(
+        cand,
+        cand.applications?.[0]?.stage || null,
+        cand.applications?.[0]?.match_score ?? null
+      );
     }
 
     const candIdsList = Array.from(candMap.keys());
@@ -1539,9 +1583,9 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
         name: resolveValidCandidateName(c.name, c.raw_text, c.resume_file_url),
         email: c.email || '',
         phone: c.phone || '',
-        location: c.location || 'Remote',
+        location: c.location || '',
         totalExperience: c.total_experience || '0 yrs',
-        currentTitle: c.current_title || 'Candidate',
+        currentTitle: c.current_title || '',
         currentCompany: c.current_company || '',
         summary: c.summary || '',
         fileName: c.resume_file_url || '',
@@ -1592,6 +1636,32 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
   } catch (err: any) {
     console.error('[Get Client JD Candidates Error]', err);
     res.status(500).json({ error: 'Failed to fetch submitted CVs for JD' });
+  }
+};
+
+// DELETE /api/client-portals/:id/jds/:jdId/candidates/:candidateId
+export const deleteClientJdCandidate = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    const rawJdId = String(req.params.jdId || '').trim();
+
+    loadPortals();
+    await restorePortalsFromDb();
+
+    const portal = findAuthorizedPortal(rawId, req.user);
+    if (!portal) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
+
+    const targetJd = (portal.jds || []).find((j) => j.id === rawJdId || j.jobId === rawJdId);
+    req.params.jobId = targetJd?.jobId || rawJdId;
+    await deleteCandidate(req, res);
+  } catch (err: any) {
+    console.error('[Delete Client JD Candidate Error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to delete candidate' });
+    }
   }
 };
 

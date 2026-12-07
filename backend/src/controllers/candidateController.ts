@@ -23,7 +23,7 @@ import { calculateCentralizedATSScore } from '../services/centralizedATSScoringS
 import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluationController';
 import { getJobFromStoreOrDb, GLOBAL_JOB_STORE } from './jobController';
 import { getEffectiveSkills, deduplicateRequirements } from '../utils/requirementUtils';
-import { isSameOrg } from '../utils/orgUtils';
+import { isSameOrg, buildOrgFilter } from '../utils/orgUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
 import {
   getConsumedJdCount,
@@ -3079,24 +3079,30 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     const candEmail = existingCandidate?.email;
     const candFileName = existingCandidate?.fileName || existingCandidate?.resume_file_url;
 
-    // 1. Comprehensive cascading delete from Prisma database
+    // 1. Comprehensive cascading delete from Prisma database (including matching duplicate rows & orphaned child records)
     const dbTargetIds = new Set<string>();
     if (isCandUuid) {
       dbTargetIds.add(candidateId);
     }
 
-    // Find any DB candidate rows matching candidate UUID, file_hash, or email
     try {
       const orClauses: any[] = [];
       if (isCandUuid) orClauses.push({ id: candidateId });
       if (candFileHash) orClauses.push({ file_hash: candFileHash });
       if (candEmail && candEmail.includes('@')) orClauses.push({ email: candEmail.toLowerCase().trim() });
+      if (candFileName && candFileName.trim() && candFileName.trim().toLowerCase() !== 'cv.pdf') {
+        const decodedName = decodeUploadedFileName(candFileName);
+        orClauses.push({ resume_file_url: candFileName });
+        if (decodedName !== candFileName) {
+          orClauses.push({ resume_file_url: decodedName });
+        }
+      }
 
       if (orClauses.length > 0) {
         const dbMatches = await prisma.candidate.findMany({
           where: {
             OR: orClauses,
-            ...(!isSuperAdmin ? { organizationId: userOrgId } : {})
+            ...(!isSuperAdmin ? { organizationId: buildOrgFilter(userOrgId) } : {})
           },
           select: { id: true }
         });
@@ -3109,37 +3115,49 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     }
 
     const targetIdsArr = Array.from(dbTargetIds);
-    if (targetIdsArr.length > 0) {
-      try {
-        // Explicitly delete child relations first to prevent foreign key errors
-        await prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateProject.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: targetIdsArr } } }).catch(() => null);
-        await prisma.evaluation.deleteMany({
-          where: {
-            OR: [
-              { candidateId: { in: targetIdsArr } },
-              { candidateJobId: { in: targetIdsArr } },
-              { candidateJobId: candidateId }
-            ]
-          }
-        }).catch(() => null);
-        await prisma.candidate.deleteMany({ where: { id: { in: targetIdsArr } } }).catch(() => null);
-      } catch (dbErr) {
-        console.warn('[Delete Candidate] Prisma cascade delete error:', dbErr);
-      }
+    const uuidTargets = targetIdsArr.filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+    if (uuidTargets.length > 0) {
+      // Explicitly delete ALL child and cross-reference records before deleting Candidate rows
+      await prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateProject.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
+      await prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null);
+      await prisma.candidateHiringActivity.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null);
+      await prisma.bulkCvItem.updateMany({ where: { candidateId: { in: uuidTargets } }, data: { candidateId: null } }).catch(() => null);
+      await prisma.evaluation.deleteMany({
+        where: {
+          OR: [
+            { candidateId: { in: uuidTargets } },
+            { candidateJobId: { in: uuidTargets } },
+            { candidateJobId: candidateId }
+          ]
+        }
+      }).catch(() => null);
+      await prisma.auditLog.deleteMany({
+        where: {
+          targetType: { in: ['CANDIDATE_SUBMISSION_DETAILS', 'CANDIDATE_RESUME'] },
+          OR: uuidTargets.flatMap(tid => [
+            { targetId: tid },
+            { targetId: { startsWith: `${tid}:::` } }
+          ])
+        }
+      }).catch(() => null);
+      await prisma.candidate.deleteMany({ where: { id: { in: uuidTargets } } });
     }
 
-    // 2. Delete from memory store (across all jobs and talent pool)
+    // 2. Delete from memory store (across all jobs and talent pool, including normalized filename duplicates)
+    const normCandFile = candFileName ? decodeUploadedFileName(candFileName).toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim() : '';
     for (const [jId, list] of CANDIDATE_STORE.entries()) {
       CANDIDATE_STORE.set(jId, list.filter(c => {
         if (c.id === candidateId || targetIdsArr.includes(c.id)) return false;
         if (candFileHash && c.fileHash && c.fileHash === candFileHash) return false;
         if (candEmail && c.email && candEmail.includes('@') && c.email.toLowerCase().trim() === candEmail.toLowerCase().trim()) return false;
+        const cNormFile = c.fileName ? decodeUploadedFileName(c.fileName).toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim() : '';
+        if (normCandFile && normCandFile !== 'cv.pdf' && cNormFile === normCandFile) return false;
         return true;
       }));
     }

@@ -1046,58 +1046,104 @@ export default function JobCandidatesPage() {
     }
   };
 
-  // Handler to delete a candidate
+  // Handler to delete a candidate cleanly across DB, caches, and duplicate local copies
   const handleDeleteCandidate = async (candidateId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (!confirm('Are you sure you want to remove this candidate?')) return;
 
+    const targetCand = candidates.find(c => c.id === candidateId);
+
     try {
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-      
-      // Delete candidate from job requisition and platform
-      const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}`, {
-        method: 'DELETE',
-        headers: {
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-        }
-      });
+      const reqHeaders: Record<string, string> = authToken ? { Authorization: `Bearer ${authToken}` } : {};
 
-      // Also call /candidates/:candidateId to ensure global candidate pool is also synchronized
-      if (!res.ok) {
-        await fetch(`${backendUrl}/candidates/${candidateId}`, {
-          method: 'DELETE',
-          headers: {
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      const endpoints = [
+        `${backendUrl}/jobs/${jobId}/candidates/${encodeURIComponent(candidateId)}`,
+        ...(backendUrl !== '/api' ? [`/api/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}`] : []),
+        `${backendUrl}/candidates/${encodeURIComponent(candidateId)}`,
+        ...(backendUrl !== '/api' ? [`/api/candidates/${encodeURIComponent(candidateId)}`] : []),
+      ];
+
+      let deleteRes: Response | null = null;
+      let deleteSucceeded = false;
+      for (const endpoint of endpoints) {
+        try {
+          const r = await fetch(endpoint, { method: 'DELETE', headers: reqHeaders });
+          deleteRes = r;
+          if (r.ok || r.status === 404) {
+            deleteSucceeded = true;
+            break;
           }
-        }).catch(() => null);
+          if (r.status === 401 || r.status === 403) break;
+        } catch { }
       }
 
+      if (!deleteSucceeded) {
+        const errBody = await deleteRes?.json().catch(() => ({}));
+        alert(errBody?.error || 'Failed to delete candidate from server. Please check permissions and try again.');
+        return;
+      }
+
+      const resData = await deleteRes?.json().catch(() => ({}));
+      const removedIds = new Set<string>([
+        candidateId,
+        ...(Array.isArray(resData?.deletedIds) ? resData.deletedIds : []),
+      ]);
+      const targetHash = targetCand?.fileHash ? String(targetCand.fileHash).trim().toLowerCase() : '';
+      const normFile = (f?: string | null) =>
+        String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+      const targetFile = normFile(targetCand?.fileName);
+      const isMatchingDeleted = (c: any) => {
+        if (!c) return false;
+        if (c.id && removedIds.has(String(c.id))) return true;
+        if (targetHash && c.fileHash && String(c.fileHash).trim().toLowerCase() === targetHash) return true;
+        if (targetFile && targetFile !== 'cv.pdf' && normFile(c.fileName || c.resume_file_url) === targetFile) return true;
+        return false;
+      };
+
       setCandidates(prev => {
-        const updated = prev.filter(c => c.id !== candidateId);
+        const updated = prev.filter(c => !isMatchingDeleted(c));
         if (typeof window !== 'undefined') {
-          localStorage.setItem(`tasknera_candidates_${jobId}`, JSON.stringify(updated));
-          localStorage.setItem(`tasknera_candidates_count_${jobId}`, String(updated.length));
-          const created = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
-          const updatedCreated = created.map((cj: any) => {
-            if (String(cj.id) === String(jobId)) {
-              return { ...cj, candidatesCount: updated.length, candidates: updated.length };
-            }
-            return cj;
-          });
-          localStorage.setItem('tasknera_created_jobs', JSON.stringify(updatedCreated));
           try {
-            localStorage.removeItem(`tasknera_decision_${jobId}_${candidateId}`);
-            localStorage.removeItem(`tasknera_decision_${candidateId}`);
+            localStorage.setItem(`tasknera_candidates_${jobId}`, JSON.stringify(updated));
+            localStorage.setItem(`tasknera_candidates_count_${jobId}`, String(updated.length));
+
+            const created = JSON.parse(localStorage.getItem('tasknera_created_jobs') || '[]');
+            if (Array.isArray(created)) {
+              localStorage.setItem('tasknera_created_jobs', JSON.stringify(created.map((cj: any) =>
+                String(cj.id) === String(jobId) ? { ...cj, candidatesCount: updated.length, candidates: updated.length } : cj
+              )));
+            }
+
+            // Record ID tombstones and purge from all cross-page caches so duplicates/deleted rows cannot resurrect
+            const existingTombstones: string[] = JSON.parse(localStorage.getItem('tasknera_deleted_candidate_ids') || '[]');
+            localStorage.setItem('tasknera_deleted_candidate_ids', JSON.stringify(Array.from(new Set([...existingTombstones, ...removedIds]))));
+
+            for (const key of ['tasknera_candidates_pool', 'tasknera_public_applied_candidates', 'tasknera_recruitment_pipeline_v1', 'tasknera_candidate_details_v1']) {
+              const rawArr = JSON.parse(localStorage.getItem(key) || '[]');
+              if (Array.isArray(rawArr)) {
+                localStorage.setItem(key, JSON.stringify(rawArr.filter((item: any) => !isMatchingDeleted(item) && !removedIds.has(String(item?.candidateId || '')))));
+              }
+            }
+
+            for (const remId of removedIds) {
+              localStorage.removeItem(`tasknera_decision_${jobId}_${remId}`);
+              localStorage.removeItem(`tasknera_decision_${remId}`);
+            }
           } catch {}
         }
         return updated;
       });
 
-      if (selectedCandidate?.id === candidateId) {
+      if (selectedCandidate && isMatchingDeleted(selectedCandidate)) {
         setSelectedCandidate(null);
       }
+
+      window.dispatchEvent(new CustomEvent('tasknera_candidates_updated', { detail: { jobId, deletedCandidateId: candidateId } }));
+      await fetchJobAndCandidates();
     } catch (err) {
       console.error('Failed to delete candidate:', err);
+      alert('Network error while deleting candidate.');
     }
   };
 
@@ -1376,16 +1422,28 @@ export default function JobCandidatesPage() {
         localSaved = JSON.parse(localStorage.getItem(`tasknera_candidates_${jobId}`) || '[]');
       } catch {}
 
-      // 2d. Check global public applied candidates for this job
+      // 2d. Check global public applied candidates for this job (excluding deleted IDs)
+      let deletedIdSet = new Set<string>();
+      try {
+        const rawTomb = JSON.parse(localStorage.getItem('tasknera_deleted_candidate_ids') || '[]');
+        if (Array.isArray(rawTomb)) deletedIdSet = new Set(rawTomb.map((id: any) => String(id)));
+      } catch {}
+
       let publicApplied: any[] = [];
       try {
         const allPublic = JSON.parse(localStorage.getItem('tasknera_public_applied_candidates') || '[]');
         publicApplied = allPublic.filter((c: any) =>
-          String(c.jobId) === String(jobId) ||
-          String(c.job_id) === String(jobId) ||
-          (jobInfo.id && String(c.jobId) === String(jobInfo.id))
+          !deletedIdSet.has(String(c?.id || '')) && (
+            String(c.jobId) === String(jobId) ||
+            String(c.job_id) === String(jobId) ||
+            (jobInfo.id && String(c.jobId) === String(jobInfo.id))
+          )
         );
       } catch {}
+
+      localSaved = Array.isArray(localSaved)
+        ? localSaved.filter((c: any) => !deletedIdSet.has(String(c?.id || '')))
+        : [];
 
       // Combine and deduplicate across all sources (authoritative DB records take precedence over caches;
       // when backend succeeds, only retain offline caches when no backend list exists or they merge cleanly)

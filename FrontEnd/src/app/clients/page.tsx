@@ -1720,6 +1720,64 @@ export default function ClientsPage() {
     }
   };
 
+  const handleDeleteClientCandidate = async (cand: SubmittedCandidate) => {
+    if (!activeClient || !activeJd || !cand?.id) return;
+    if (!confirm(`Remove "${cand.name}" from "${activeJd.title}"?`)) return;
+
+    const targetJobId = activeJd.jobId || activeJd.id;
+    try {
+      let res = await requestClientApi(
+        `/client-portals/${encodeURIComponent(activeClient.id)}/jds/${encodeURIComponent(activeJd.id)}/candidates/${encodeURIComponent(cand.id)}`,
+        {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+        }
+      );
+
+      if (!res.ok && res.status === 404) {
+        res = await requestClientApi(`/jobs/${encodeURIComponent(targetJobId)}/candidates/${encodeURIComponent(cand.id)}`, {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+        });
+      }
+
+      if (!res.ok && res.status !== 404) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to remove candidate (HTTP ${res.status})`);
+      }
+
+      const normF = (f?: string) => String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+      const targetFile = normF(cand.fileName);
+      const updated = candidates.filter((c) => c.id !== cand.id && !(targetFile && normF(c.fileName) === targetFile));
+      writeLocalJdCandidates(activeJd.id, updated);
+      setCandidates(updated);
+      const updatedStats = computeSubmissionStats(updated);
+      setJdStats(updatedStats);
+      syncClientJdStatsLocal(activeClient.id, activeJd.id, updatedStats);
+
+      if (typeof window !== 'undefined') {
+        try {
+          const rawCands = JSON.parse(localStorage.getItem(`tasknera_candidates_${targetJobId}`) || '[]');
+          if (Array.isArray(rawCands)) {
+            const nextCands = rawCands.filter((c: any) => c.id !== cand.id && !(targetFile && normF(c.fileName) === targetFile));
+            localStorage.setItem(`tasknera_candidates_${targetJobId}`, JSON.stringify(nextCands));
+            localStorage.setItem(`tasknera_candidates_count_${targetJobId}`, String(nextCands.length));
+          }
+          const existingTomb: string[] = JSON.parse(localStorage.getItem('tasknera_deleted_candidate_ids') || '[]');
+          localStorage.setItem('tasknera_deleted_candidate_ids', JSON.stringify(Array.from(new Set([...existingTomb, cand.id]))));
+        } catch { }
+      }
+
+      await Promise.all([
+        fetchJdCandidates(activeClient.id, activeJd.id, activeJd.jobId),
+        fetchClients(),
+      ]);
+      showToast(`Removed ${cand.name}`);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete candidate', 'error');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F7F8FC] text-[#182230] flex flex-col">
       <Header />
@@ -2247,13 +2305,25 @@ export default function ClientsPage() {
                                           </td>
 
                                           <td className="pl-3 pr-5 py-3.5 text-right whitespace-nowrap">
-                                            <button
-                                              type="button"
-                                              onClick={() => setProfileModalCandidate(cand)}
-                                              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                                            >
-                                              View CV
-                                            </button>
+                                            <div className="inline-flex items-center justify-end gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setProfileModalCandidate(cand)}
+                                                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                              >
+                                                View CV
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDeleteClientCandidate(cand)}
+                                                className="p-1.5 rounded-xl text-rose-500 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer shrink-0"
+                                                title="Delete CV"
+                                              >
+                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                </svg>
+                                              </button>
+                                            </div>
                                           </td>
                                         </tr>
                                       );
