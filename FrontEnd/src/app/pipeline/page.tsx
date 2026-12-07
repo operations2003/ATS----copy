@@ -394,6 +394,27 @@ export default function PipelinePage() {
       }
 
       // Merge candidates saved in browser localStorage across jobs and pool
+      const genericPipeNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
+      const normPipeFile = (f?: string | null) => {
+        const v = String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+        return v && v !== 'cv.pdf' ? v : '';
+      };
+      const isDuplicateRawCand = (cand: any) => {
+        const cId = cand?.id ? String(cand.id).trim() : '';
+        const cHash = cand?.fileHash ? String(cand.fileHash).trim().toLowerCase() : '';
+        const cEmail = cand?.email && String(cand.email).includes('@') ? String(cand.email).trim().toLowerCase() : '';
+        const cFile = normPipeFile(cand?.fileName || cand?.resume_file_url);
+        const cName = String(cand?.name || '').trim().toLowerCase();
+        const hasRealName = cName.length > 2 && !genericPipeNames.has(cName);
+        return rawCandidates.some((r: any) =>
+          (cId && r.id && String(r.id).trim() === cId) ||
+          (cHash && r.fileHash && String(r.fileHash).trim().toLowerCase() === cHash) ||
+          (cEmail && r.email && String(r.email).trim().toLowerCase() === cEmail) ||
+          (cFile && normPipeFile(r.fileName || r.resume_file_url) === cFile) ||
+          (hasRealName && r.name && String(r.name).trim().toLowerCase() === cName && String(r.job_id || r.jobId || '') === String(cand?.job_id || cand?.jobId || ''))
+        );
+      };
+
       if (typeof window !== 'undefined') {
         try {
           const localPool = JSON.parse(localStorage.getItem('tasknera_candidates_pool') || '[]');
@@ -401,7 +422,7 @@ export default function PipelinePage() {
             for (const lc of localPool) {
               const lcOrgId = lc.organizationId || 'org-tasknera';
               if (!isSuperAdmin && lcOrgId !== currentOrgId) continue;
-              if (!rawCandidates.some((r: any) => r.id === lc.id || (r.fileName && r.fileName === lc.fileName))) {
+              if (!isDuplicateRawCand(lc)) {
                 rawCandidates.unshift(lc);
               }
             }
@@ -410,14 +431,14 @@ export default function PipelinePage() {
           // Scan all job-specific storage keys
           for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i);
-            if (key && key.startsWith('tasknera_candidates_') && key !== 'tasknera_candidates_pool') {
+            if (key && key.startsWith('tasknera_candidates_') && key !== 'tasknera_candidates_pool' && !key.startsWith('tasknera_candidates_count_')) {
               try {
                 const jobCands = JSON.parse(localStorage.getItem(key) || '[]');
                 if (Array.isArray(jobCands)) {
                   for (const jc of jobCands) {
                     const jcOrgId = jc.organizationId || 'org-tasknera';
                     if (!isSuperAdmin && jcOrgId !== currentOrgId) continue;
-                    if (!rawCandidates.some((r: any) => r.id === jc.id || (r.fileName && r.fileName === jc.fileName))) {
+                    if (!isDuplicateRawCand(jc)) {
                       rawCandidates.push(jc);
                     }
                   }
@@ -429,7 +450,7 @@ export default function PipelinePage() {
           // Ingest from atsStore
           const storeCands = atsStore.getCandidates();
           for (const sc of storeCands) {
-            if (!rawCandidates.some((r: any) => r.id === sc.id)) {
+            if (!isDuplicateRawCand(sc)) {
               rawCandidates.push(sc);
             }
           }
@@ -441,7 +462,7 @@ export default function PipelinePage() {
               const savedList = JSON.parse(savedPipeRaw);
               if (Array.isArray(savedList)) {
                 for (const sc of savedList) {
-                  if (sc && (sc.id || sc.name) && !rawCandidates.some((r: any) => (sc.id && r.id === sc.id) || (sc.name && r.name && r.name.toLowerCase().trim() === sc.name.toLowerCase().trim()))) {
+                  if (sc && (sc.id || sc.name) && !isDuplicateRawCand(sc)) {
                     rawCandidates.push(sc);
                   }
                 }

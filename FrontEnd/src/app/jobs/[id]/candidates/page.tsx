@@ -166,7 +166,7 @@ const mergeAndDeduplicateCandidates = (
 ): CandidateRecord[] => {
   const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
   const normalizeFile = (f?: string | null) => {
-    const v = String(f || '').trim().toLowerCase();
+    const v = String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
     return v && v !== 'cv.pdf' ? v : '';
   };
 
@@ -1829,8 +1829,10 @@ export default function JobCandidatesPage() {
       seenBatchKeys.add(batchKey);
 
       // Check if file is already in current candidates list for this job (allow re-upload if previous attempt failed)
+      const normAsciiName = normName.replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
       const alreadyInCandidates = candidates.some(c => {
-        const matches = c.fileName && c.fileName.trim().toLowerCase() === normName && (c.fileSize ? c.fileSize === file.size : true);
+        const cNorm = String(c.fileName || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+        const matches = Boolean(cNorm && cNorm === normAsciiName && (c.fileSize && c.fileSize !== 100000 ? c.fileSize === file.size : true));
         if (!matches) return false;
         const isFailed = c.parsingStatus === 'FAILED' || (c as any).status === 'FAILED' || (!c.skills?.length && (!c.rawText || c.rawText.length < 30));
         return !isFailed;

@@ -683,12 +683,25 @@ export default function ClientsPage() {
 
         if (isFallbackResponse || serverList.length === 0) {
           const localList = readLocalJdCandidates(jdId);
-          const byId = new Map<string, SubmittedCandidate>();
-          for (const c of serverList) byId.set(c.id, c);
-          for (const c of localList) {
-            if (!byId.has(c.id)) byId.set(c.id, c);
+          const merged: SubmittedCandidate[] = [];
+          const seenKeys = new Set<string>();
+          const getKeys = (c: any) => {
+            const k: string[] = [];
+            if (c?.id) k.push(`id:${c.id}`);
+            if (c?.email && String(c.email).includes('@')) k.push(`email:${String(c.email).trim().toLowerCase()}`);
+            const fn = String(c?.fileName || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+            if (fn && fn !== 'cv.pdf') k.push(`file:${fn}`);
+            const nm = String(c?.name || '').trim().toLowerCase();
+            if (nm.length > 2 && nm !== 'candidate') k.push(`name:${nm}`);
+            return k;
+          };
+          for (const c of [...serverList, ...localList]) {
+            const keys = getKeys(c);
+            if (!keys.some((k) => seenKeys.has(k))) {
+              keys.forEach((k) => seenKeys.add(k));
+              merged.push(c);
+            }
           }
-          const merged = Array.from(byId.values());
           const mergedStats = computeSubmissionStats(merged);
           writeLocalJdCandidates(jdId, merged);
           setCandidates(merged);
@@ -1569,10 +1582,15 @@ export default function ClientsPage() {
 
       if (usedFallback || loadedFromServer.length === 0) {
         const existingLocal = readLocalJdCandidates(activeJd.id);
+        const normClientFile = (f?: string) => String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
         const existingIds = new Set(existingLocal.map((c) => c.id));
-        const existingNames = new Set(existingLocal.map((c) => (c.fileName || '').toLowerCase().trim()).filter(Boolean));
+        const existingNames = new Set(existingLocal.map((c) => normClientFile(c.fileName)).filter(Boolean));
+        const existingCandNames = new Set(existingLocal.map((c) => (c.name || '').toLowerCase().trim()).filter((n) => n.length > 2));
         const uniqueIncoming = newFallbackCandidates.filter(
-          (c) => !existingIds.has(c.id) && !(c.fileName && existingNames.has(c.fileName.toLowerCase().trim()))
+          (c) =>
+            !existingIds.has(c.id) &&
+            !(c.fileName && existingNames.has(normClientFile(c.fileName))) &&
+            !(c.name && existingCandNames.has(c.name.toLowerCase().trim()))
         );
         const merged = [...uniqueIncoming, ...existingLocal];
         writeLocalJdCandidates(activeJd.id, merged);

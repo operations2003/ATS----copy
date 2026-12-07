@@ -352,7 +352,7 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
         if (extracted.name && !isInvalidCandidateName(extracted.name)) {
           cleanName = extracted.name;
         }
-      } catch {}
+      } catch { }
     }
 
     // 2. Fallback to smart filename extraction
@@ -492,8 +492,8 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
         rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT' || rawAppStage === 'SHORTLISTED' || rawAppStage === 'SENT_FOR_INTERVIEW' || rawAppStage === 'SELECTED'
           ? 'SUBMIT'
           : rawDbDecision === 'REJECT' || rawAppStage === 'REJECTED'
-          ? 'REJECT'
-          : 'REVIEW';
+            ? 'REJECT'
+            : 'REVIEW';
       return {
         matchScore: hasScore ? Math.round(rawScore) : undefined,
         atsScore: hasScore ? Math.round(rawScore) : undefined,
@@ -1103,10 +1103,10 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       const resolvedDecision = isFailed
         ? 'REJECT'
         : rawHumanDecision === 'SUBMIT' || rawHumanDecision === 'ACCEPT'
-        ? 'SUBMIT'
-        : rawHumanDecision === 'REJECT'
-        ? 'REJECT'
-        : 'REVIEW';
+          ? 'SUBMIT'
+          : rawHumanDecision === 'REJECT'
+            ? 'REJECT'
+            : 'REVIEW';
       const resolvedLevel = isFailed ? 'NOT EVALUATED' : (matchLevel || (c as any).matchLevel || (resolvedScore !== undefined ? (resolvedScore >= 75 ? 'STRONG MATCH' : (resolvedScore >= 50 ? 'MODERATE MATCH' : 'LOW FIT')) : undefined));
 
       return {
@@ -1497,14 +1497,30 @@ export async function evaluateAndEnrichCandidateRecord(
 }
 
 /**
+ * Repairs multer's latin1-decoded UTF-8 filenames (e.g. "â€“" -> "–") and normalizes comparison keys.
+ */
+function decodeUploadedFileName(rawName?: string | null): string {
+  const s = String(rawName || '').trim();
+  if (!s) return 'uploaded_cv.pdf';
+  if (/[\xC2-\xF4][\x80-\xBF]/.test(s)) {
+    try {
+      const decoded = Buffer.from(s, 'latin1').toString('utf8');
+      if (decoded && !decoded.includes('\uFFFD')) return decoded;
+    } catch { }
+  }
+  return s;
+}
+
+/**
  * Deduplicate candidate records across any shared identifier (id, fileHash, email, normalized fileName, non-generic name).
  * Merges matching entries so later authoritative records (e.g. DB rows) enrich/supersede earlier ones.
  */
 function deduplicateCandidateRecords(records: CandidateRecord[]): CandidateRecord[] {
   const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
   const normalizeFile = (f?: string | null) => {
-    const v = String(f || '').trim().toLowerCase();
-    return v && v !== 'cv.pdf' ? v : '';
+    const decoded = decodeUploadedFileName(f).toLowerCase();
+    const asciiNorm = decoded.replace(/[^a-z0-9.]+/g, ' ').trim();
+    return asciiNorm && asciiNorm !== 'cv.pdf' ? asciiNorm : '';
   };
 
   const keysFor = (c: CandidateRecord): string[] => {
@@ -1902,7 +1918,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       candidateId: string;
       singleFileResponse?: { status: number; body: any };
     }> => {
-      const fileName = file.originalname || 'uploaded_cv.pdf';
+      const fileName = decodeUploadedFileName(file.originalname || 'uploaded_cv.pdf');
       const fileSize = file.size;
       const fileMime = file.mimetype || 'application/pdf';
       const fileHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
@@ -1917,6 +1933,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
 
       // ── DUPLICATE CANDIDATE CHECK (FILE HASH / FILENAME / CLIENT VALIDATION) ──
       const normalizedFileName = fileName.trim().toLowerCase();
+      const asciiFileName = normalizedFileName.replace(/[^a-z0-9.]+/g, ' ').trim();
       let dbCandidateId: string | null = null;
 
       const isValidProfile = (p: any): boolean => {
@@ -1936,11 +1953,14 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         return clean.length <= 2 || genericNames.includes(clean);
       };
 
-      let existingInJob: CandidateRecord | undefined = existingCandidates.find(c =>
-        (c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)) ||
-        (c.fileName && c.fileName.trim().toLowerCase() === normalizedFileName && (c.fileSize ? c.fileSize === fileSize : true)) ||
-        (!isGeneric(c.name) && normalizedFileName.replace(/[^a-z0-9]/gi, '').includes((c.name || '').trim().toLowerCase().replace(/[^a-z0-9]/gi, '')) && (c.name || '').trim().length > 4)
-      );
+      let existingInJob: CandidateRecord | undefined = existingCandidates.find(c => {
+        const cNormFile = decodeUploadedFileName(c.fileName || (c as any).resume_file_url).toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim();
+        return (
+          (c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)) ||
+          (cNormFile && cNormFile === asciiFileName && (c.fileSize && c.fileSize !== 100000 ? c.fileSize === fileSize : true)) ||
+          (!isGeneric(c.name) && normalizedFileName.replace(/[^a-z0-9]/gi, '').includes((c.name || '').trim().toLowerCase().replace(/[^a-z0-9]/gi, '')) && (c.name || '').trim().length > 4)
+        );
+      });
 
       // If candidate in job previously failed, clear it out so it can be cleanly re-parsed with results
       if (existingInJob && !isValidProfile(existingInJob)) {
@@ -1958,9 +1978,10 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
               OR: [
                 { file_hash: fileHash },
                 { file_hash: fileMd5 },
-                { resume_file_url: fileName }
+                { resume_file_url: fileName },
+                ...(file.originalname && file.originalname !== fileName ? [{ resume_file_url: file.originalname }] : [])
               ]
-              
+
             },
             include: {
               applications: true,
