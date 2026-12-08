@@ -399,10 +399,9 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       );
       const score = Number.isFinite(rawScore) ? Math.round(rawScore) : 0;
 
-      const latestAct = c.hiringActivities?.[0] || null;
-      const baseStage =
-        savedState.stage ||
-        (latestAct ? mapDbStageToUiStage(latestAct.status, score) : mapDbStageToUiStage(app?.stage, score));
+      // Never auto-advance stages from hiring activities, interviews, or scores;
+      // only explicit Admin moves saved in savedState.stage move a candidate forward.
+      const uiStage = savedState.stage || 'Screening';
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
@@ -413,8 +412,6 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           : decisionRaw === 'DO NOT SUBMIT' || decisionRaw === 'REJECT'
           ? 'DO NOT SUBMIT'
           : 'REVIEW';
-
-      const uiStage = baseStage || 'Screening';
 
       return {
         ...savedState,
@@ -465,6 +462,11 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
   try {
     if (!req.user?.userId) {
       res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({ error: 'Only admins can move candidates across recruitment pipeline stages.' });
       return;
     }
 
@@ -710,14 +712,6 @@ export const saveInterviewController = async (req: AuthRequest, res: Response): 
 
     if (isUuid(body.candidateId) && isUuid(body.requisitionId)) {
       const fkOrgId = (await resolveAuditFkOrgId(getCallerOrgId(req.user))) || 'org-tasknera';
-      const dbStage = mapStageToDbStage(entry.round);
-      await prisma.candidateApplication
-        .upsert({
-          where: { job_id_candidate_id: { job_id: body.requisitionId, candidate_id: body.candidateId } },
-          update: { stage: dbStage, status: 'active' },
-          create: { job_id: body.requisitionId, candidate_id: body.candidateId, stage: dbStage, status: 'active' },
-        })
-        .catch(() => null);
       await prisma.candidateHiringActivity
         .create({
           data: {

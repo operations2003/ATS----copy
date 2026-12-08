@@ -204,6 +204,17 @@ function getMatchPresentation(candidate: PipelineCandidate) {
 
 export default function PipelinePage() {
   const { user } = useAuth();
+  const canManageStages = useMemo(() => {
+    const role = String(user?.role || '').toUpperCase().trim();
+    const email = String(user?.email || '').toLowerCase().trim();
+    return (
+      role === 'SUPER_ADMIN' ||
+      role === 'CLIENT_ADMIN' ||
+      role === 'ADMIN' ||
+      email === 'admin@gmail.com' ||
+      email === 'operations@tasknera.com'
+    );
+  }, [user]);
   const [candidates, setCandidates] = useState<PipelineCandidate[]>([]);
   const [requisitions, setRequisitions] = useState<Array<{ id: string; label: string }>>([
     { id: 'all', label: 'All requisitions' },
@@ -1309,19 +1320,15 @@ export default function PipelinePage() {
   // Open 30-point submission dossier modal for assigned recruiter data entry
   const handleOpenDossierModal = (candidate: PipelineCandidate, targetStage?: PipelineStage) => {
     setDossierCandidate(candidate);
-    setDossierTargetStage(targetStage || (candidate.stage === 'Screening' ? 'Shortlisted' : null));
+    setDossierTargetStage(targetStage || null);
     setIsDossierOpen(true);
   };
 
-  // Save 30-point submission dossier filled by assigned recruiter
+  // Save 30-point submission dossier filled by assigned recruiter (no automatic stage promotion)
   const handleSaveDossier = (data: SubmissionDossierData) => {
     if (!dossierCandidate) return;
 
-    // When approved, candidate must never be kept in Screening - always move to Shortlisted
-    const isApproved = data.isRecruiterApproved === true;
-    const nextStage: PipelineStage =
-      dossierTargetStage ||
-      (isApproved || dossierCandidate.stage === 'Screening' ? 'Shortlisted' : dossierCandidate.stage);
+    const nextStage: PipelineStage = dossierTargetStage || dossierCandidate.stage;
     const assignedRecruiter = data.recruiterName || user?.name || user?.email || 'Agency Recruiter';
 
     const updatedCandidate: PipelineCandidate = {
@@ -1378,36 +1385,19 @@ export default function PipelinePage() {
     setDossierTargetStage(null);
   };
 
-  // Move candidate between stages
+  // Manual Admin-only stage advancement across the pipeline (no automated transitions)
   const moveCandidate = (candidateId: string, direction: -1 | 1) => {
+    if (!canManageStages) {
+      alert('Only admins can move candidates across recruitment pipeline stages.');
+      return;
+    }
+
     const candidate = candidates.find(c => c.id === candidateId);
     if (!candidate) return;
 
     const currentIndex = stages.indexOf(candidate.stage);
     const nextStage = stages[currentIndex + direction];
     if (!nextStage) return;
-
-    // ── SPECIFIC TRIGGER 1: When moving to Shortlisted (submitting to client portal), open the 30-Field Dossier Modal so the assigned recruiter can fill the data! ──
-    if (nextStage === 'Shortlisted') {
-      handleOpenDossierModal(candidate, 'Shortlisted');
-      return;
-    }
-
-    // ── SPECIFIC TRIGGER 2: When moving to Round 1 Phase OR Round 2 Phase, show Schedule Interview modal ──
-    if (nextStage === 'Round 1 Phase' || nextStage === 'Round 2 Phase') {
-      setSchedulingCandidate(candidate);
-      setSchedulingTargetStage(nextStage);
-      setScheduleError('');
-      setScheduleForm({
-        round: nextStage === 'Round 2 Phase' ? 'Round 2 Phase' : 'Round 1 Phase',
-        startAt: getDefaultStartAt(),
-        interviewer: user?.name || user?.email || '',
-        meetingPlace: '',
-        notes: '',
-      });
-      setIsScheduleOpen(true);
-      return;
-    }
 
     applyStageMove(candidateId, nextStage);
   };
@@ -1825,9 +1815,9 @@ export default function PipelinePage() {
                               <button
                                 type="button"
                                 onClick={() => moveCandidate(candidate.id, -1)}
-                                disabled={stageIndex === 0}
+                                disabled={!canManageStages || stageIndex === 0}
                                 aria-label={`Move ${candidate.name} to previous stage`}
-                                title="Move to previous stage"
+                                title={canManageStages ? 'Move to previous stage' : 'Only admin can move candidates'}
                                 className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 text-slate-500 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-35 shrink-0 cursor-pointer"
                               >
                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1835,16 +1825,16 @@ export default function PipelinePage() {
                                 </svg>
                               </button>
 
-                              {/* Only show Review & Approve tag in Screening stage before moved into Shortlisted */}
+                              {/* Optional dossier review in Screening stage without auto-advancing */}
                               {candidate.stage === 'Screening' && (
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenDossierModal(candidate, 'Shortlisted')}
+                                  onClick={() => handleOpenDossierModal(candidate)}
                                   className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold transition flex items-center justify-center gap-1 cursor-pointer truncate ${candidate.isRecruiterApproved
                                     ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                                     : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                                     }`}
-                                  title="Assigned Recruiter: Click to review, fill 30 fields, and certify profile for client portal"
+                                  title="Assigned Recruiter: Click to review and fill submission dossier"
                                 >
                                   <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
@@ -1858,9 +1848,9 @@ export default function PipelinePage() {
                               <button
                                 type="button"
                                 onClick={() => moveCandidate(candidate.id, 1)}
-                                disabled={stageIndex === stages.length - 1}
+                                disabled={!canManageStages || stageIndex === stages.length - 1}
                                 aria-label={`Move ${candidate.name} to next stage`}
-                                title="Move to next stage"
+                                title={canManageStages ? 'Move to next stage' : 'Only admin can move candidates'}
                                 className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 text-slate-500 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-35 shrink-0 cursor-pointer"
                               >
                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
