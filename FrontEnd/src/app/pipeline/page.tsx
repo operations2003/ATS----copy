@@ -100,8 +100,10 @@ export interface CandidateRoundOutcome {
   when: string;
   outcome: string;
   finalRecommendation?: string;
+  failureReason?: string;
   averageRating?: number;
   ratings?: InterviewFeedbackRatings;
+  
   comments: string;
   interviewer?: string;
 }
@@ -124,13 +126,21 @@ function isRound3(roundName?: string) {
   return lower.includes('round 3') || lower.includes('(round 3)') || lower.includes('phase 3') || lower.includes('leadership') || lower.includes('final');
 }
 
-const defaultFeedbackRatings: InterviewFeedbackRatings = {
-  technicalKnowledge: 4,
-  communication: 4,
-  problemSolving: 4,
-  roleSpecificSkills: 4,
-  experience: 4,
-};
+function getOutcomeDecision(outcome?: CandidateRoundOutcome | null): 'Pass' | 'Fail' | null {
+  if (!outcome) return null;
+  const raw = String(outcome.finalRecommendation || outcome.outcome || '').trim().toLowerCase();
+  if (!raw) return null;
+  if (['fail', 'no', 'do not hire', 'rejected', 'hold', 'maybe'].includes(raw)) return 'Fail';
+  if (['pass', 'yes', 'strong yes', 'hire', 'strong hire'].includes(raw)) return 'Pass';
+  return 'Pass';
+}
+
+function getNextStageAfterPass(roundName: string, currentStage?: PipelineStage): PipelineStage | null {
+  if (isRound1(roundName) && (!currentStage || currentStage === 'Round 1')) return 'Round 2';
+  if (isRound2(roundName) && (!currentStage || currentStage === 'Round 2' || currentStage === 'Round 1')) return 'Round 3';
+  if (isRound3(roundName) && (!currentStage || currentStage === 'Round 3' || currentStage === 'Round 2' || currentStage === 'Round 1')) return 'Selected';
+  return null;
+}
 
 const STORAGE_KEY = 'tasknera_recruitment_pipeline_v1';
 const INTERVIEW_STORAGE_KEY = 'tasknera_interviews_frontend_v1';
@@ -241,13 +251,13 @@ export default function PipelinePage() {
     notes: '',
   });
 
-  // Interviewer Feedback & Multi-Round History State (Round 1, Round 2 & Round 3 tracking)
+  // Interviewer Feedback & Multi-Round History State (Round 1, Round 2 & Round 3 Pass/Fail tracking)
   const [feedbackCandidate, setFeedbackCandidate] = useState<PipelineCandidate | null>(null);
   const [feedbackRound, setFeedbackRound] = useState<string>('Round 1');
-  const [feedbackRatings, setFeedbackRatings] = useState<InterviewFeedbackRatings>(defaultFeedbackRatings);
-  const [feedbackRecommendation, setFeedbackRecommendation] = useState<'Strong Hire' | 'Hire' | 'Hold' | 'Do Not Hire'>('Hire');
+  const [feedbackResult, setFeedbackResult] = useState<'Pass' | 'Fail'>('Pass');
   const [feedbackComments, setFeedbackComments] = useState('');
-  const [feedbackOutcomesMap, setFeedbackOutcomesMap] = useState<Record<string, { averageRating: number; recommendation: string; round: string }>>({});
+  const [feedbackError, setFeedbackError] = useState('');
+  const [feedbackOutcomesMap, setFeedbackOutcomesMap] = useState<Record<string, { averageRating?: number; recommendation: string; round: string }>>({});
   const [candidateRoundHistory, setCandidateRoundHistory] = useState<Record<string, CandidateRoundOutcome[]>>({});
   const [candidateInterviewsMap, setCandidateInterviewsMap] = useState<Record<string, any[]>>({});
   const [selectedHistoryCandidate, setSelectedHistoryCandidate] = useState<PipelineCandidate | null>(null);
@@ -338,21 +348,23 @@ export default function PipelinePage() {
               ...(Array.isArray(pipeRes.requisitions) ? pipeRes.requisitions : []),
             ];
 
-            const outMap: Record<string, { averageRating: number; recommendation: string; round: string }> = {};
+            const outMap: Record<string, { averageRating?: number; recommendation: string; round: string }> = {};
             const historyMap: Record<string, CandidateRoundOutcome[]> = {};
             const interviewsMap: Record<string, any[]> = {};
 
             for (const o of (pipeRes.outcomes || [])) {
               if (!o || isDummyCandidate({ id: o.candidateId, name: o.candidateName })) continue;
+              const normalizedDecision = getOutcomeDecision(o) || String(o.finalRecommendation || o.outcome || 'Pass');
               const entry: CandidateRoundOutcome = {
                 id: String(o.id || `outcome-${Math.random()}`),
-                round: String(o.round || 'Interview Round'),
+                round: String(o.round || 'Round 1'),
                 when: String(o.when || new Date().toISOString()),
-                outcome: String(o.outcome || 'Yes'),
-                finalRecommendation: o.finalRecommendation,
-                averageRating: typeof o.averageRating === 'number' ? o.averageRating : 4.0,
+                outcome: normalizedDecision,
+                finalRecommendation: normalizedDecision,
+                failureReason: o.failureReason ? String(o.failureReason) : undefined,
+                averageRating: typeof o.averageRating === 'number' ? o.averageRating : undefined,
                 ratings: o.ratings,
-                comments: String(o.comments || ''),
+                comments: String(o.failureReason || o.comments || ''),
                 interviewer: o.interviewer,
               };
               const keys = [
@@ -363,8 +375,8 @@ export default function PipelinePage() {
                 if (!historyMap[k]) historyMap[k] = [];
                 if (!historyMap[k].some(it => it.id === entry.id)) historyMap[k].push(entry);
                 outMap[k] = {
-                  averageRating: entry.averageRating || 4.0,
-                  recommendation: entry.finalRecommendation || entry.outcome || 'Hire',
+                  averageRating: entry.averageRating,
+                  recommendation: normalizedDecision,
                   round: entry.round,
                 };
               }
@@ -733,7 +745,7 @@ export default function PipelinePage() {
       }
 
       // 5. Ingest existing interview outcomes & history across rounds
-      const outMap: Record<string, { averageRating: number; recommendation: string; round: string }> = {};
+      const outMap: Record<string, { averageRating?: number; recommendation: string; round: string }> = {};
       const historyMap: Record<string, CandidateRoundOutcome[]> = {};
       const interviewsMap: Record<string, any[]> = {};
 
@@ -745,15 +757,17 @@ export default function PipelinePage() {
             if (parsedStore && Array.isArray(parsedStore.outcomes)) {
               for (const o of parsedStore.outcomes) {
                 if (o) {
+                  const normalizedDecision = getOutcomeDecision(o) || String(o.finalRecommendation || o.outcome || 'Pass');
                   const entry: CandidateRoundOutcome = {
                     id: String(o.id || `outcome-${Math.random()}`),
-                    round: String(o.round || 'Interview Round'),
+                    round: String(o.round || 'Round 1'),
                     when: String(o.when || new Date().toISOString()),
-                    outcome: String(o.outcome || 'Yes'),
-                    finalRecommendation: o.finalRecommendation,
-                    averageRating: typeof o.averageRating === 'number' ? o.averageRating : 4.0,
+                    outcome: normalizedDecision,
+                    finalRecommendation: normalizedDecision,
+                    failureReason: o.failureReason ? String(o.failureReason) : undefined,
+                    averageRating: typeof o.averageRating === 'number' ? o.averageRating : undefined,
                     ratings: o.ratings,
-                    comments: String(o.comments || ''),
+                    comments: String(o.failureReason || o.comments || ''),
                     interviewer: o.interviewer,
                   };
 
@@ -768,8 +782,8 @@ export default function PipelinePage() {
                       historyMap[k].push(entry);
                     }
                     outMap[k] = {
-                      averageRating: entry.averageRating || 4.0,
-                      recommendation: entry.finalRecommendation || entry.outcome || 'Hire',
+                      averageRating: entry.averageRating,
+                      recommendation: normalizedDecision,
                       round: entry.round,
                     };
                   }
@@ -1544,20 +1558,24 @@ export default function PipelinePage() {
     setSchedulingCandidate(null);
   };
 
-  // Handle Interviewer Feedback form submit
+  // Handle Round Evaluation form submit (Pass advances to next round, Fail requires reason)
   const handleSavePipelineFeedback = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!feedbackCandidate) return;
 
-    const sum =
-      feedbackRatings.technicalKnowledge +
-      feedbackRatings.communication +
-      feedbackRatings.problemSolving +
-      feedbackRatings.roleSpecificSkills +
-      feedbackRatings.experience;
-    const avgScore = Math.round((sum / 5) * 10) / 10;
+    const trimmedReason = feedbackComments.trim();
+    if (feedbackResult === 'Fail' && !trimmedReason) {
+      setFeedbackError('Please provide the reason for failing this round.');
+      return;
+    }
+    setFeedbackError('');
 
-    const outcome = {
+    const outcome: CandidateRoundOutcome & {
+      candidateId: string;
+      candidateName: string;
+      role: string;
+      requisitionId: string;
+    } = {
       id: `outcome-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       candidateId: feedbackCandidate.id,
       candidateName: feedbackCandidate.name,
@@ -1565,18 +1583,11 @@ export default function PipelinePage() {
       requisitionId: feedbackCandidate.requisitionId,
       round: feedbackRound,
       when: new Date().toISOString(),
-      outcome:
-        feedbackRecommendation === 'Strong Hire'
-          ? 'Strong Yes'
-          : feedbackRecommendation === 'Hire'
-            ? 'Yes'
-            : feedbackRecommendation === 'Hold'
-              ? 'Maybe'
-              : 'No',
-      finalRecommendation: feedbackRecommendation,
-      ratings: feedbackRatings,
-      averageRating: avgScore,
-      comments: feedbackComments.trim(),
+      outcome: feedbackResult,
+      finalRecommendation: feedbackResult,
+      failureReason: feedbackResult === 'Fail' ? trimmedReason : undefined,
+      comments: trimmedReason,
+      interviewer: user?.name || user?.email || undefined,
     };
 
     try {
@@ -1588,7 +1599,19 @@ export default function PipelinePage() {
         } catch { }
       }
 
-      store.outcomes = [outcome, ...(store.outcomes || [])];
+      const existingOutcomes = Array.isArray(store.outcomes) ? store.outcomes : [];
+      const cid = feedbackCandidate.id.toLowerCase();
+      const cname = feedbackCandidate.name.toLowerCase();
+      store.outcomes = [
+        outcome,
+        ...existingOutcomes.filter((it: any) => {
+          const sameCand =
+            String(it?.candidateId || '').toLowerCase() === cid ||
+            String(it?.candidateName || '').toLowerCase() === cname;
+          return !(sameCand && it?.round === feedbackRound);
+        }),
+      ];
+
       if (Array.isArray(store.interviews)) {
         store.interviews = store.interviews.map((item: any) =>
           item.candidateId === feedbackCandidate.id || item.candidateName === feedbackCandidate.name
@@ -1599,19 +1622,17 @@ export default function PipelinePage() {
 
       const activityItem = {
         id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        title: `${feedbackRound} feedback recorded`,
-        detail: `${feedbackCandidate.name} • ${feedbackRecommendation} (★ ${avgScore})`,
+        title: `${feedbackRound} ${feedbackResult}`,
+        detail: `${feedbackCandidate.name} • ${feedbackResult}${feedbackResult === 'Fail' && trimmedReason ? ` (${trimmedReason})` : ''}`,
         at: new Date().toISOString(),
       };
       store.activity = [activityItem, ...(store.activity || [])].slice(0, 25);
       localStorage.setItem(INTERVIEW_STORAGE_KEY, JSON.stringify(store));
 
-      const cid = feedbackCandidate.id.toLowerCase();
-      const cname = feedbackCandidate.name.toLowerCase();
       setFeedbackOutcomesMap(prev => ({
         ...prev,
-        [cid]: { averageRating: avgScore, recommendation: feedbackRecommendation, round: feedbackRound },
-        [cname]: { averageRating: avgScore, recommendation: feedbackRecommendation, round: feedbackRound },
+        [cid]: { recommendation: feedbackResult, round: feedbackRound },
+        [cname]: { recommendation: feedbackResult, round: feedbackRound },
       }));
 
       setCandidateRoundHistory(prev => {
@@ -1632,20 +1653,28 @@ export default function PipelinePage() {
       const activeToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
       if (activeToken) {
         const linkedInterviews = candidateInterviewsMap[cid] || candidateInterviewsMap[cname] || [];
-        const targetInterviewId = linkedInterviews[0]?.id;
-        if (targetInterviewId) {
-          fetchApi(`/interviews/${encodeURIComponent(targetInterviewId)}/feedback`, {
-            method: 'POST',
-            body: JSON.stringify(outcome),
-          }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist feedback outcome to DB:', err));
-        }
+        const targetInterviewId = linkedInterviews[0]?.id || `${feedbackCandidate.id}-${feedbackRound.toLowerCase().replace(/\s+/g, '-')}`;
+        fetchApi(`/interviews/${encodeURIComponent(targetInterviewId)}/feedback`, {
+          method: 'POST',
+          body: JSON.stringify(outcome),
+        }, activeToken).catch(err => console.warn('[Pipeline] Failed to persist feedback outcome to DB:', err));
       }
     } catch (saveErr) {
       console.warn('[Pipeline] Could not save feedback:', saveErr);
     }
 
+    const nextStage = feedbackResult === 'Pass'
+      ? getNextStageAfterPass(feedbackRound, feedbackCandidate.stage)
+      : null;
+    const candidateIdToMove = feedbackCandidate.id;
+
     setFeedbackCandidate(null);
     setFeedbackComments('');
+    setFeedbackError('');
+
+    if (nextStage && canManageStages) {
+      void applyStageMove(candidateIdToMove, nextStage);
+    }
   };
 
   return (
@@ -1764,113 +1793,87 @@ export default function PipelinePage() {
                                   </div>
 
                                   <div className="grid grid-cols-3 gap-1.5 text-xs">
-                                    {/* Round 1 pill */}
-                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r1Outcome
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : r1Interview
-                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : (stage === 'Round 1' || isPastR1)
-                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                          : 'border-slate-200 bg-white text-slate-400'
-                                      }`}>
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-[10px] font-bold">Round 1</span>
-                                        {r1Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r1Outcome.averageRating?.toFixed(1)}</span>}
-                                      </div>
-                                      <span className="text-[10px] font-medium truncate mt-0.5">
-                                        {r1Outcome
-                                          ? (r1Outcome.finalRecommendation || r1Outcome.outcome)
-                                          : r1Interview
-                                            ? (r1Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                            : stage === 'Round 1'
-                                              ? 'In Progress'
-                                              : 'Completed'}
-                                      </span>
-                                    </div>
+                                    {[
+                                      { label: 'Round 1', outcome: r1Outcome, interview: r1Interview, roundStage: 'Round 1' as PipelineStage, isPast: isPastR1 },
+                                      { label: 'Round 2', outcome: r2Outcome, interview: r2Interview, roundStage: 'Round 2' as PipelineStage, isPast: isPastR2 },
+                                      { label: 'Round 3', outcome: r3Outcome, interview: r3Interview, roundStage: 'Round 3' as PipelineStage, isPast: isPastR3 },
+                                    ].map(item => {
+                                      const decision = getOutcomeDecision(item.outcome);
+                                      const pillTone = decision === 'Fail'
+                                        ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                        : decision === 'Pass'
+                                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                          : item.interview
+                                            ? 'border-violet-200 bg-violet-50 text-violet-800'
+                                            : (stage === item.roundStage || item.isPast)
+                                              ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                              : 'border-slate-200 bg-white text-slate-400';
 
-                                    {/* Round 2 pill */}
-                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r2Outcome
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : r2Interview
-                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : (stage === 'Round 2' || isPastR2)
-                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                          : 'border-slate-200 bg-white text-slate-400'
-                                      }`}>
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-[10px] font-bold">Round 2</span>
-                                        {r2Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r2Outcome.averageRating?.toFixed(1)}</span>}
-                                      </div>
-                                      <span className="text-[10px] font-medium truncate mt-0.5">
-                                        {r2Outcome
-                                          ? (r2Outcome.finalRecommendation || r2Outcome.outcome)
-                                          : r2Interview
-                                            ? (r2Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                            : stage === 'Round 2'
-                                              ? 'In Progress'
-                                              : isPastR2
-                                                ? 'Completed'
-                                                : 'Pending'}
-                                      </span>
-                                    </div>
+                                      const statusLabel = decision
+                                        ? decision
+                                        : item.interview
+                                          ? (item.interview.status === 'completed' ? 'Completed' : 'Booked')
+                                          : stage === item.roundStage
+                                            ? 'In Progress'
+                                            : item.isPast
+                                              ? 'Completed'
+                                              : 'Pending';
 
-                                    {/* Round 3 pill */}
-                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r3Outcome
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : r3Interview
-                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : (stage === 'Round 3' || isPastR3)
-                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                          : 'border-slate-200 bg-white text-slate-400'
-                                      }`}>
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-[10px] font-bold">Round 3</span>
-                                        {r3Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r3Outcome.averageRating?.toFixed(1)}</span>}
-                                      </div>
-                                      <span className="text-[10px] font-medium truncate mt-0.5">
-                                        {r3Outcome
-                                          ? (r3Outcome.finalRecommendation || r3Outcome.outcome)
-                                          : r3Interview
-                                            ? (r3Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                            : stage === 'Round 3'
-                                              ? 'In Progress'
-                                              : isPastR3
-                                                ? 'Completed'
-                                                : 'Pending'}
-                                      </span>
-                                    </div>
+                                      return (
+                                        <div
+                                          key={item.label}
+                                          title={decision === 'Fail' && (item.outcome?.failureReason || item.outcome?.comments) ? `Fail reason: ${item.outcome?.failureReason || item.outcome?.comments}` : undefined}
+                                          className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${pillTone}`}
+                                        >
+                                          <div className="flex items-center justify-between">
+                                            <span className="text-[10px] font-bold">{item.label}</span>
+                                            {decision === 'Pass' && <span className="text-[10px] font-bold text-emerald-600">✓</span>}
+                                            {decision === 'Fail' && <span className="text-[10px] font-bold text-rose-600">✕</span>}
+                                          </div>
+                                          <span className="text-[10px] font-medium truncate mt-0.5">{statusLabel}</span>
+                                        </div>
+                                      );
+                                    })}
                                   </div>
 
                                   {/* Action button if currently in Round 1, Round 2, or Round 3 */}
-                                  {(stage === 'Round 1' || stage === 'Round 2' || stage === 'Round 3') && (
-                                    <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-                                      <span className="text-[10px] text-slate-500">
-                                        {stage === 'Round 1'
-                                          ? (r1Outcome ? 'R1 Rated' : 'R1 Feedback due')
-                                          : stage === 'Round 2'
-                                            ? (r2Outcome ? 'R2 Rated' : 'R2 Feedback due')
-                                            : (r3Outcome ? 'R3 Rated' : 'R3 Feedback due')}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setFeedbackCandidate(candidate);
-                                          const targetRound = stage;
-                                          setFeedbackRound(targetRound);
-                                          setFeedbackRatings(defaultFeedbackRatings);
-                                          const currOutcome = stage === 'Round 3' ? r3Outcome : stage === 'Round 2' ? r2Outcome : r1Outcome;
-                                          setFeedbackRecommendation(currOutcome?.finalRecommendation === 'Strong Hire' || currOutcome?.finalRecommendation === 'Hire' || currOutcome?.finalRecommendation === 'Hold' || currOutcome?.finalRecommendation === 'Do Not Hire' ? currOutcome.finalRecommendation : 'Hire');
-                                          setFeedbackComments(currOutcome?.comments || '');
-                                        }}
-                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition shadow-2xs"
-                                      >
-                                        <svg className="h-3 w-3 text-[#3563E9]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                        </svg>
-                                        {(stage === 'Round 3' ? r3Outcome : stage === 'Round 2' ? r2Outcome : r1Outcome) ? 'Edit feedback' : 'Record feedback'}
-                                      </button>
-                                    </div>
-                                  )}
+                                  {(stage === 'Round 1' || stage === 'Round 2' || stage === 'Round 3') && (() => {
+                                    const currOutcome = stage === 'Round 3' ? r3Outcome : stage === 'Round 2' ? r2Outcome : r1Outcome;
+                                    const currDecision = getOutcomeDecision(currOutcome);
+                                    const roundShort = stage === 'Round 3' ? 'R3' : stage === 'Round 2' ? 'R2' : 'R1';
+                                    const failReason = currDecision === 'Fail' ? (currOutcome?.failureReason || currOutcome?.comments) : '';
+
+                                    return (
+                                      <div className="mt-2 pt-2 border-t border-slate-200/60 space-y-1.5">
+                                        {failReason && (
+                                          <div className="rounded-lg bg-rose-50 border border-rose-200/80 px-2 py-1 text-[10px] text-rose-700 truncate" title={failReason}>
+                                            <span className="font-bold">Reason:</span> {failReason}
+                                          </div>
+                                        )}
+                                        <div className="flex items-center justify-between">
+                                          <span className={`text-[10px] font-semibold ${currDecision === 'Fail' ? 'text-rose-600' : currDecision === 'Pass' ? 'text-emerald-600' : 'text-slate-500'}`}>
+                                            {currDecision ? `${roundShort}: ${currDecision}` : `${roundShort} Feedback due`}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setFeedbackCandidate(candidate);
+                                              setFeedbackRound(stage);
+                                              setFeedbackResult(currDecision || 'Pass');
+                                              setFeedbackComments(currOutcome?.failureReason || currOutcome?.comments || '');
+                                              setFeedbackError('');
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition shadow-2xs"
+                                          >
+                                            <svg className="h-3 w-3 text-[#3563E9]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                            </svg>
+                                            {currOutcome ? 'Edit feedback' : 'Record feedback'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               );
                             })()}
@@ -2092,22 +2095,9 @@ export default function PipelinePage() {
         </div>
       )}
 
-      {/* ── INTERVIEWER FEEDBACK MODAL (FOR ROUND 1 & ROUND 2) ── */}
+      {/* ── ROUND PASS / FAIL MODAL ── */}
       {feedbackCandidate && (() => {
-        const sum =
-          feedbackRatings.technicalKnowledge +
-          feedbackRatings.communication +
-          feedbackRatings.problemSolving +
-          feedbackRatings.roleSpecificSkills +
-          feedbackRatings.experience;
-        const avgScore = Math.round((sum / 5) * 10) / 10;
-        const kpis = [
-          { key: 'technicalKnowledge' as const, label: 'Technical knowledge rating', desc: 'Understanding of core architecture, concepts, and technical depth' },
-          { key: 'communication' as const, label: 'Communication rating', desc: 'Clarity of articulation, active listening, and structured delivery' },
-          { key: 'problemSolving' as const, label: 'Problem-solving rating', desc: 'Analytical thinking, handling edge-cases, and logical reasoning' },
-          { key: 'roleSpecificSkills' as const, label: 'Role-specific skills rating', desc: 'Hands-on competency with required tools, domain knowledge & tasks' },
-          { key: 'experience' as const, label: 'Experience rating', desc: 'Depth of relevant track record, seniority, and demonstrated impact' },
-        ];
+        const nextStageOnPass = getNextStageAfterPass(feedbackRound, feedbackCandidate.stage);
 
         return (
           <div
@@ -2122,13 +2112,13 @@ export default function PipelinePage() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="pipeline-feedback-title"
-              className="flex flex-col w-full max-w-2xl max-h-[90vh] rounded-3xl bg-white shadow-2xl overflow-hidden"
+              className="flex flex-col w-full max-w-xl max-h-[90vh] rounded-3xl bg-white shadow-2xl overflow-hidden"
             >
               {/* Pinned Header */}
               <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4 sm:px-7 sm:py-4 bg-white shrink-0">
                 <div>
                   <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EFF4FF] px-2.5 py-0.5 text-[11px] font-bold text-[#3563E9]">
-                    Interviewer Feedback Form
+                    Round Evaluation
                   </div>
                   <h2 id="pipeline-feedback-title" className="mt-1 text-xl font-bold text-[#172033]">
                     {feedbackCandidate.name} — {feedbackRound}
@@ -2147,7 +2137,7 @@ export default function PipelinePage() {
                 </button>
               </div>
 
-              {/* Scrollable Form Body with Visible Scrollbar */}
+              {/* Scrollable Form Body */}
               <form
                 id="pipeline-feedback-form"
                 className="flex-1 overflow-y-auto px-6 py-4 sm:px-7 space-y-4"
@@ -2157,7 +2147,7 @@ export default function PipelinePage() {
                 }}
                 onSubmit={handleSavePipelineFeedback}
               >
-                {/* Previous Round History Context (Round 1 -> Round 2 tracking) */}
+                {/* Previous Round History Context */}
                 {(() => {
                   const cid = feedbackCandidate.id.toLowerCase();
                   const cname = feedbackCandidate.name.toLowerCase();
@@ -2173,74 +2163,36 @@ export default function PipelinePage() {
                           <svg className="h-4 w-4 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
-                          Previous Round Evaluation History ({priorEvaluations.length})
+                          Previous Round Results ({priorEvaluations.length})
                         </span>
-                        <span className="text-[11px] font-medium text-blue-700">Reference for Round 2</span>
                       </div>
 
                       <div className="space-y-2">
-                        {priorEvaluations.map(prev => (
-                          <div key={prev.id} className="rounded-xl border border-blue-200/80 bg-white/90 p-3 shadow-2xs space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <div>
-                                <span className="text-xs font-bold text-slate-800">{prev.round}</span>
-                                <div className="text-[11px] text-slate-500">
-                                  {prev.interviewer ? `Evaluated by ${prev.interviewer} · ` : ''}
-                                  {new Date(prev.when).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                        {priorEvaluations.map(prev => {
+                          const prevDecision = getOutcomeDecision(prev) || 'Pass';
+                          const prevReason = prev.failureReason || prev.comments;
+                          return (
+                            <div key={prev.id} className="rounded-xl border border-blue-200/80 bg-white/90 p-3 shadow-2xs space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <span className="text-xs font-bold text-slate-800">{prev.round}</span>
+                                  <div className="text-[11px] text-slate-500">
+                                    {prev.interviewer ? `Evaluated by ${prev.interviewer} · ` : ''}
+                                    {new Date(prev.when).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                {typeof prev.averageRating === 'number' && (
-                                  <span className="text-xs font-bold text-amber-600">
-                                    ★ {prev.averageRating.toFixed(1)} / 5.0
-                                  </span>
-                                )}
-                                <span className={`inline-flex rounded-lg px-2 py-0.5 text-xs font-bold ${prev.finalRecommendation === 'Strong Hire' || prev.outcome === 'Strong Yes'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : prev.finalRecommendation === 'Hire' || prev.outcome === 'Yes'
-                                    ? 'bg-teal-100 text-teal-800'
-                                    : prev.finalRecommendation === 'Hold' || prev.outcome === 'Maybe'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-rose-100 text-rose-800'
-                                  }`}>
-                                  {prev.finalRecommendation || prev.outcome}
+                                <span className={`inline-flex rounded-lg px-2.5 py-0.5 text-xs font-bold ${prevDecision === 'Pass' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                  {prevDecision}
                                 </span>
                               </div>
+                              {prevReason && (
+                                <p className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2 border border-slate-100">
+                                  {prevDecision === 'Fail' ? `Reason: ${prevReason}` : prevReason}
+                                </p>
+                              )}
                             </div>
-
-                            {/* KPI chips */}
-                            {prev.ratings && (
-                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1 text-[11px]">
-                                <div className="rounded-lg bg-slate-50 px-2 py-1 border border-slate-100">
-                                  <span className="text-slate-500 block text-[10px]">Technical</span>
-                                  <span className="font-bold text-slate-800">{prev.ratings.technicalKnowledge}/5</span>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 px-2 py-1 border border-slate-100">
-                                  <span className="text-slate-500 block text-[10px]">Communication</span>
-                                  <span className="font-bold text-slate-800">{prev.ratings.communication}/5</span>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 px-2 py-1 border border-slate-100">
-                                  <span className="text-slate-500 block text-[10px]">Problem-solving</span>
-                                  <span className="font-bold text-slate-800">{prev.ratings.problemSolving}/5</span>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 px-2 py-1 border border-slate-100">
-                                  <span className="text-slate-500 block text-[10px]">Role skills</span>
-                                  <span className="font-bold text-slate-800">{prev.ratings.roleSpecificSkills}/5</span>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 px-2 py-1 border border-slate-100">
-                                  <span className="text-slate-500 block text-[10px]">Experience</span>
-                                  <span className="font-bold text-slate-800">{prev.ratings.experience}/5</span>
-                                </div>
-                              </div>
-                            )}
-
-                            {prev.comments && (
-                              <p className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2 italic border border-slate-100">
-                                &ldquo;{prev.comments}&rdquo;
-                              </p>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -2251,7 +2203,10 @@ export default function PipelinePage() {
                   Interview Round
                   <select
                     value={feedbackRound}
-                    onChange={e => setFeedbackRound(e.target.value)}
+                    onChange={e => {
+                      setFeedbackRound(e.target.value);
+                      setFeedbackError('');
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
                   >
                     <option value="Round 1">Round 1</option>
@@ -2260,103 +2215,103 @@ export default function PipelinePage() {
                   </select>
                 </label>
 
-                {/* 1. KPIs Section */}
+                {/* Pass / Fail Decision */}
                 <div>
-                  <div className="flex items-center justify-between mb-2.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">Evaluation KPIs</h3>
-                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#EFF4FF] px-2.5 py-0.5 text-xs font-bold text-[#3563E9] border border-[#D1E0FF]">
-                      Overall KPI Average: {avgScore.toFixed(1)} / 5.0
-                    </span>
-                  </div>
+                  <label className="block text-xs font-bold text-slate-700 mb-2">
+                    Round Outcome
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeedbackResult('Pass');
+                        setFeedbackError('');
+                      }}
+                      className={`flex flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all ${feedbackResult === 'Pass'
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-500/20 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                    >
+                      <span className="text-base font-bold">✓ Pass</span>
+                      <span className="text-[11px] opacity-80 mt-0.5">
+                        {nextStageOnPass ? `Move to ${nextStageOnPass}` : 'Cleared this round'}
+                      </span>
+                    </button>
 
-                  <div className="space-y-2.5">
-                    {kpis.map(kpi => {
-                      const currentValue = feedbackRatings[kpi.key];
-                      return (
-                        <div key={kpi.key} className="rounded-2xl border border-slate-200 bg-slate-50/50 p-3 sm:py-2.5 sm:px-3.5 transition hover:border-slate-300">
-                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                            <div className="min-w-0">
-                              <label className="text-xs font-bold text-slate-800">{kpi.label}</label>
-                              <p className="text-[11px] text-slate-500 leading-tight">{kpi.desc}</p>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {[1, 2, 3, 4, 5].map(num => {
-                                const isSelected = currentValue === num;
-                                return (
-                                  <button
-                                    key={num}
-                                    type="button"
-                                    onClick={() => setFeedbackRatings(prev => ({ ...prev, [kpi.key]: num }))}
-                                    className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-bold transition-all ${isSelected
-                                      ? 'bg-[#3563E9] text-white shadow-sm ring-2 ring-[#3563E9]/20 scale-105'
-                                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                                      }`}
-                                  >
-                                    {num}
-                                  </button>
-                                );
-                              })}
-                              <span className="ml-1 text-[11px] font-semibold text-slate-600 w-16 text-right">
-                                {currentValue === 1 ? 'Poor' : currentValue === 2 ? 'Fair' : currentValue === 3 ? 'Good' : currentValue === 4 ? 'Very Good' : 'Excellent'}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeedbackResult('Fail');
+                        setFeedbackError('');
+                      }}
+                      className={`flex flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all ${feedbackResult === 'Fail'
+                        ? 'border-rose-500 bg-rose-50 text-rose-800 ring-2 ring-rose-500/20 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                    >
+                      <span className="text-base font-bold">✕ Fail</span>
+                      <span className="text-[11px] opacity-80 mt-0.5">
+                        Ask for failure reason
+                      </span>
+                    </button>
                   </div>
                 </div>
 
-                {/* 2. Comments */}
+                {/* Advance confirmation when Pass */}
+                {feedbackResult === 'Pass' && nextStageOnPass && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-800">
+                    {canManageStages
+                      ? `Saving Pass will automatically move ${feedbackCandidate.name} to ${nextStageOnPass}.`
+                      : `Saving Pass will record this round as passed. An Admin can advance ${feedbackCandidate.name} to ${nextStageOnPass}.`}
+                  </div>
+                )}
+
+                {/* Reason when Fail (required) or optional notes when Pass */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Comments &amp; interviewer notes
+                    {feedbackResult === 'Fail' ? (
+                      <>
+                        Reason for Fail <span className="text-rose-600">*</span>
+                      </>
+                    ) : (
+                      'Notes (optional)'
+                    )}
                   </label>
                   <textarea
                     rows={3}
+                    required={feedbackResult === 'Fail'}
                     value={feedbackComments}
-                    onChange={event => setFeedbackComments(event.target.value)}
-                    placeholder="Provide specific observations, candidate strengths, potential concerns, and next steps..."
-                    className="w-full resize-y rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 placeholder:text-slate-400"
+                    onChange={event => {
+                      setFeedbackComments(event.target.value);
+                      if (feedbackError && event.target.value.trim()) {
+                        setFeedbackError('');
+                      }
+                    }}
+                    placeholder={
+                      feedbackResult === 'Fail'
+                        ? 'Enter the specific reason the candidate did not clear this round...'
+                        : 'Optional feedback notes before moving to the next round...'
+                    }
+                    className={`w-full resize-y rounded-2xl border bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 placeholder:text-slate-400 ${feedbackError
+                      ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/15'
+                      : 'border-slate-200 focus:border-[#3563E9] focus:ring-[#3563E9]/15'
+                      }`}
                   />
-                </div>
-
-                {/* 3. Final Recommendation */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Final recommendation
-                  </label>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {[
-                      { val: 'Strong Hire', label: 'Strong Hire', sub: 'Strong Yes', bg: 'border-emerald-300 bg-emerald-50/70 text-emerald-800' },
-                      { val: 'Hire', label: 'Hire', sub: 'Yes / Meets Bar', bg: 'border-teal-300 bg-teal-50/70 text-teal-800' },
-                      { val: 'Hold', label: 'Hold', sub: 'Maybe / Borderline', bg: 'border-amber-300 bg-amber-50/70 text-amber-800' },
-                      { val: 'Do Not Hire', label: 'Do Not Hire', sub: 'No', bg: 'border-rose-300 bg-rose-50/70 text-rose-800' },
-                    ].map(rec => {
-                      const isSelected = feedbackRecommendation === rec.val;
-                      return (
-                        <button
-                          key={rec.val}
-                          type="button"
-                          onClick={() => setFeedbackRecommendation(rec.val as any)}
-                          className={`flex flex-col items-center justify-center rounded-2xl border p-2.5 text-center transition-all ${isSelected
-                            ? `${rec.bg} ring-2 ring-brand-orange shadow-sm font-bold`
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                            }`}
-                        >
-                          <span className="text-xs font-bold leading-tight">{rec.label}</span>
-                          <span className="text-[10px] opacity-75 mt-0.5">{rec.sub}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {feedbackError && (
+                    <p className="mt-1.5 text-xs font-semibold text-rose-600">
+                      {feedbackError}
+                    </p>
+                  )}
                 </div>
               </form>
 
               {/* Pinned Footer */}
               <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-6 py-3.5 sm:px-7 bg-white shrink-0 shadow-[0_-4px_16px_rgba(0,0,0,0.03)]">
                 <div className="text-xs font-semibold text-slate-500">
-                  Overall: <span className="text-sm font-bold text-[#3563E9]">★ {avgScore.toFixed(1)}</span> <span className="text-[11px] text-slate-400">/ 5.0</span>
+                  Decision:{' '}
+                  <span className={`font-bold ${feedbackResult === 'Pass' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {feedbackResult}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -2369,9 +2324,14 @@ export default function PipelinePage() {
                   <button
                     type="submit"
                     form="pipeline-feedback-form"
-                    className="rounded-xl bg-[#3563E9] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6]"
+                    className={`rounded-xl px-5 py-2.5 text-xs font-bold text-white shadow-sm ${feedbackResult === 'Pass'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                      }`}
                   >
-                    Save round feedback
+                    {feedbackResult === 'Pass' && nextStageOnPass && canManageStages
+                      ? `Pass & Move to ${nextStageOnPass}`
+                      : `Save ${feedbackResult}`}
                   </button>
                 </div>
               </div>
@@ -2453,92 +2413,46 @@ export default function PipelinePage() {
                     Interview Rounds Progress
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {/* Round 1 Card */}
-                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r1Outcome
-                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                      : r1Interview
-                        ? 'border-violet-200 bg-violet-50/70 text-violet-900'
-                        : (selectedHistoryCandidate.stage === 'Round 1' || isPastR1)
-                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
-                      }`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold uppercase tracking-wider">Round 1</span>
-                        {r1Outcome && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold text-amber-600 shadow-2xs">
-                            ★ {r1Outcome.averageRating?.toFixed(1)} / 5.0
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-2 text-sm font-bold">
-                        {r1Outcome ? 'Evaluation Recorded' : r1Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 1' ? 'In Round 1' : isPastR1 ? 'Completed' : 'Pending'}
-                      </div>
-                      <div className="mt-1 text-xs opacity-80">
-                        {r1Outcome
-                          ? `Recommendation: ${r1Outcome.finalRecommendation || r1Outcome.outcome}`
-                          : r1Interview
-                            ? `Date: ${new Date(r1Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
-                            : 'Not scheduled yet'}
-                      </div>
-                    </div>
+                    {[
+                      { label: 'Round 1', outcome: r1Outcome, interview: r1Interview, stageKey: 'Round 1' as PipelineStage, isPast: isPastR1, pendingText: 'Not scheduled yet' },
+                      { label: 'Round 2', outcome: r2Outcome, interview: r2Interview, stageKey: 'Round 2' as PipelineStage, isPast: isPastR2, pendingText: 'Awaiting Round 1 completion' },
+                      { label: 'Round 3', outcome: r3Outcome, interview: r3Interview, stageKey: 'Round 3' as PipelineStage, isPast: isPastR3, pendingText: 'Awaiting Round 2 completion' },
+                    ].map(card => {
+                      const decision = getOutcomeDecision(card.outcome);
+                      const tone = decision === 'Fail'
+                        ? 'border-rose-200 bg-rose-50/70 text-rose-900'
+                        : decision === 'Pass'
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                          : card.interview
+                            ? 'border-violet-200 bg-violet-50/70 text-violet-900'
+                            : (selectedHistoryCandidate.stage === card.stageKey || card.isPast)
+                              ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                              : 'border-slate-200 bg-slate-50/70 text-slate-500';
+                      const reason = card.outcome?.failureReason || card.outcome?.comments;
 
-                    {/* Round 2 Card */}
-                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r2Outcome
-                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                      : r2Interview
-                        ? 'border-violet-200 bg-violet-50/70 text-violet-900'
-                        : (selectedHistoryCandidate.stage === 'Round 2' || isPastR2)
-                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
-                      }`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold uppercase tracking-wider">Round 2</span>
-                        {r2Outcome && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold text-amber-600 shadow-2xs">
-                            ★ {r2Outcome.averageRating?.toFixed(1)} / 5.0
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-2 text-sm font-bold">
-                        {r2Outcome ? 'Evaluation Recorded' : r2Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 2' ? 'In Round 2' : isPastR2 ? 'Completed' : 'Pending'}
-                      </div>
-                      <div className="mt-1 text-xs opacity-80">
-                        {r2Outcome
-                          ? `Recommendation: ${r2Outcome.finalRecommendation || r2Outcome.outcome}`
-                          : r2Interview
-                            ? `Date: ${new Date(r2Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
-                            : 'Awaiting Round 1 completion'}
-                      </div>
-                    </div>
-
-                    {/* Round 3 Card */}
-                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r3Outcome
-                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                      : r3Interview
-                        ? 'border-violet-200 bg-violet-50/70 text-violet-900'
-                        : (selectedHistoryCandidate.stage === 'Round 3' || isPastR3)
-                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
-                      }`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold uppercase tracking-wider">Round 3</span>
-                        {r3Outcome && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold text-amber-600 shadow-2xs">
-                            ★ {r3Outcome.averageRating?.toFixed(1)} / 5.0
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-2 text-sm font-bold">
-                        {r3Outcome ? 'Evaluation Recorded' : r3Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 3' ? 'In Round 3' : isPastR3 ? 'Completed' : 'Pending'}
-                      </div>
-                      <div className="mt-1 text-xs opacity-80">
-                        {r3Outcome
-                          ? `Recommendation: ${r3Outcome.finalRecommendation || r3Outcome.outcome}`
-                          : r3Interview
-                            ? `Date: ${new Date(r3Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
-                            : 'Awaiting Round 2 completion'}
-                      </div>
-                    </div>
+                      return (
+                        <div key={card.label} className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${tone}`}>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold uppercase tracking-wider">{card.label}</span>
+                            {decision && (
+                              <span className={`inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold shadow-2xs ${decision === 'Pass' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                {decision === 'Pass' ? '✓ Pass' : '✕ Fail'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-2 text-sm font-bold">
+                            {decision ? `Result: ${decision}` : card.interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === card.stageKey ? `In ${card.label}` : card.isPast ? 'Completed' : 'Pending'}
+                          </div>
+                          <div className="mt-1 text-xs opacity-85 line-clamp-2">
+                            {decision
+                              ? (decision === 'Fail' && reason ? `Reason: ${reason}` : reason || 'Cleared')
+                              : card.interview
+                                ? `Date: ${new Date(card.interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
+                                : card.pendingText}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -2554,75 +2468,45 @@ export default function PipelinePage() {
                     </div>
                   ) : (
                     <div className="space-y-3.5">
-                      {historyOutcomes.map((item, idx) => (
-                        <div key={item.id || idx} className="rounded-2xl border border-slate-200 bg-slate-50/40 p-4 space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200/60 pb-2.5">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="inline-flex rounded-md bg-[#EFF4FF] px-2 py-0.5 text-[11px] font-bold text-[#3563E9]">
-                                  {isRound1(item.round) ? 'Round 1' : isRound2(item.round) ? 'Round 2' : isRound3(item.round) ? 'Round 3' : 'Interview Round'}
-                                </span>
-                                <span className="text-sm font-bold text-slate-800">{item.round}</span>
+                      {historyOutcomes.map((item, idx) => {
+                        const decision = getOutcomeDecision(item) || 'Pass';
+                        const reasonText = item.failureReason || item.comments;
+                        return (
+                          <div key={item.id || idx} className="rounded-2xl border border-slate-200 bg-slate-50/40 p-4 space-y-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200/60 pb-2.5">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="inline-flex rounded-md bg-[#EFF4FF] px-2 py-0.5 text-[11px] font-bold text-[#3563E9]">
+                                    {isRound1(item.round) ? 'Round 1' : isRound2(item.round) ? 'Round 2' : isRound3(item.round) ? 'Round 3' : 'Interview Round'}
+                                  </span>
+                                  <span className="text-sm font-bold text-slate-800">{item.round}</span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-slate-500">
+                                  {item.interviewer ? `Evaluated by ${item.interviewer} · ` : ''}
+                                  {new Date(item.when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                                </div>
                               </div>
-                              <div className="mt-0.5 text-[11px] text-slate-500">
-                                {item.interviewer ? `Evaluated by ${item.interviewer} · ` : ''}
-                                {new Date(item.when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {typeof item.averageRating === 'number' && (
-                                <span className="text-xs font-bold text-amber-600">
-                                  ★ {item.averageRating.toFixed(1)} / 5.0
-                                </span>
-                              )}
-                              <span className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${item.finalRecommendation === 'Strong Hire' || item.outcome === 'Strong Yes'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : item.finalRecommendation === 'Hire' || item.outcome === 'Yes'
-                                  ? 'bg-teal-100 text-teal-800'
-                                  : item.finalRecommendation === 'Hold' || item.outcome === 'Maybe'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}>
-                                {item.finalRecommendation || item.outcome}
+                              <span className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${decision === 'Pass' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                {decision === 'Pass' ? '✓ Pass' : '✕ Fail'}
                               </span>
                             </div>
-                          </div>
 
-                          {/* 5 KPIs Breakdown */}
-                          {item.ratings && (
-                            <div className="space-y-1.5">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">KPI Breakdown</span>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                                {[
-                                  { label: 'Technical knowledge', val: item.ratings.technicalKnowledge },
-                                  { label: 'Communication', val: item.ratings.communication },
-                                  { label: 'Problem-solving', val: item.ratings.problemSolving },
-                                  { label: 'Role-specific skills', val: item.ratings.roleSpecificSkills },
-                                  { label: 'Experience', val: item.ratings.experience },
-                                ].map(kpi => (
-                                  <div key={kpi.label} className="flex items-center justify-between rounded-xl bg-white border border-slate-200/80 px-2.5 py-1.5">
-                                    <span className="text-slate-600 text-[11px]">{kpi.label}</span>
-                                    <div className="flex items-center gap-1 font-bold text-slate-800">
-                                      <span className="text-amber-500">★</span>
-                                      <span>{kpi.val} / 5</span>
-                                    </div>
-                                  </div>
-                                ))}
+                            {reasonText && (
+                              <div>
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  {decision === 'Fail' ? 'Reason for Fail' : 'Notes'}
+                                </span>
+                                <p className={`mt-1 rounded-xl border p-3 text-xs ${decision === 'Fail'
+                                  ? 'bg-rose-50/70 border-rose-200/80 text-rose-800'
+                                  : 'bg-white border-slate-200/80 text-slate-700'
+                                  }`}>
+                                  {reasonText}
+                                </p>
                               </div>
-                            </div>
-                          )}
-
-                          {/* Comments */}
-                          {item.comments && (
-                            <div>
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Interviewer Comments</span>
-                              <p className="mt-1 rounded-xl bg-white border border-slate-200/80 p-3 text-xs text-slate-700 italic">
-                                &ldquo;{item.comments}&rdquo;
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -2674,9 +2558,9 @@ export default function PipelinePage() {
                       setFeedbackCandidate(cand);
                       const targetRound = cand.stage === 'Round 3' ? 'Round 3' : cand.stage === 'Round 2' ? 'Round 2' : 'Round 1';
                       setFeedbackRound(targetRound);
-                      setFeedbackRatings(defaultFeedbackRatings);
-                      setFeedbackRecommendation('Hire');
+                      setFeedbackResult('Pass');
                       setFeedbackComments('');
+                      setFeedbackError('');
                     }}
                     className="rounded-xl bg-[#EFF4FF] px-4 py-2 text-xs font-bold text-[#3563E9] hover:bg-[#D1E0FF] transition"
                   >

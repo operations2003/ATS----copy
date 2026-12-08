@@ -809,7 +809,7 @@ export const saveInterviewFeedbackController = async (req: AuthRequest, res: Res
       candidateName: body.candidateName || base.candidateName || 'Candidate',
       role: body.role || base.role || 'Position',
       requisitionId: body.requisitionId || base.requisitionId || 'other',
-      round: body.round || base.round || 'Round 1 Phase',
+      round: body.round || base.round || 'Round 1',
       when: body.when || new Date().toISOString(),
     };
 
@@ -833,16 +833,20 @@ export const saveInterviewFeedbackController = async (req: AuthRequest, res: Res
 
     if (isUuid(outcomeEntry.candidateId) && isUuid(outcomeEntry.requisitionId)) {
       const fkOrgId = (await resolveAuditFkOrgId(getCallerOrgId(req.user))) || 'org-tasknera';
+      const isFailedRound =
+        body.outcome === 'No' ||
+        body.outcome === 'Fail' ||
+        body.finalRecommendation === 'Fail';
       await prisma.candidateHiringActivity
         .create({
           data: {
             organizationId: fkOrgId,
             jobId: outcomeEntry.requisitionId,
             candidateId: outcomeEntry.candidateId,
-            status: body.outcome === 'No' ? 'REJECTED' : 'INTERVIEW_FEEDBACK',
+            status: isFailedRound ? 'REJECTED' : 'INTERVIEW_FEEDBACK',
             interviewRound: outcomeEntry.round,
-            interviewerName: base.interviewer || null,
-            feedback: outcomeEntry.comments || outcomeEntry.finalRecommendation || outcomeEntry.outcome,
+            interviewerName: base.interviewer || outcomeEntry.interviewer || null,
+            feedback: outcomeEntry.failureReason || outcomeEntry.comments || outcomeEntry.finalRecommendation || outcomeEntry.outcome,
             updatedBy: req.user.email || req.user.userId,
             updatedByRole: String(req.user.role || 'RECRUITER'),
           },
