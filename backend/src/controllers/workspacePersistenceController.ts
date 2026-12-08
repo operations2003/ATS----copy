@@ -108,7 +108,47 @@ const mapStageToDbStage = (uiStage?: string): string => {
   return 'SCREENING';
 };
 
-const mapDbStageToUiStage = (dbStage?: string | null, score?: number | null): string => {
+const DUMMY_PIPELINE_IDS = new Set([
+  'meera-iyer',
+  'arjun-deshpande',
+  'karthik-subramanian',
+  'priya-raman',
+  'michael-chen',
+  'ananya-bose',
+  'rahul-menon',
+  'sarah-mitchell',
+  'elena-petrova',
+  'daniel-okafor',
+  'jennifer-lopez',
+  'cand-1',
+  'cand-2',
+  'cand-3',
+  'cand-4',
+  'cand-5',
+  'cand-6',
+]);
+
+const DUMMY_PIPELINE_NAMES = new Set([
+  'meera iyer',
+  'arjun deshpande',
+  'karthik subramanian',
+  'priya raman',
+  'michael chen',
+  'ananya bose',
+  'rahul menon',
+  'sarah mitchell',
+  'elena petrova',
+  'daniel okafor',
+  'jennifer lopez',
+]);
+
+const isDummyPipelineRecord = (id?: string | null, name?: string | null): boolean => {
+  const cid = String(id || '').trim().toLowerCase();
+  const cname = String(name || '').trim().toLowerCase();
+  return DUMMY_PIPELINE_IDS.has(cid) || DUMMY_PIPELINE_NAMES.has(cname);
+};
+
+const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): string => {
   const s = String(dbStage || '').toUpperCase().trim();
   if (s.includes('JOIN')) return 'Joined';
   if (s.includes('OFFER')) return 'Offered';
@@ -117,7 +157,6 @@ const mapDbStageToUiStage = (dbStage?: string | null, score?: number | null): st
   if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW') return 'Round 1 Phase';
   if (s.includes('RECRUITER')) return 'Recruiter Name';
   if (s.includes('SHORTLIST') || s === 'SUBMIT') return 'Shortlisted';
-  if (typeof score === 'number' && score >= 80 && !s) return 'Shortlisted';
   return 'Screening';
 };
 
@@ -319,7 +358,7 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       }
     }
 
-    const visibleCandidates =
+    const visibleCandidates = (
       isSuper || isAdmin
         ? candidates
         : candidates.filter((c) => {
@@ -328,7 +367,8 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
             if (sub?.submittedByUserId === callerUserId) return true;
             if (pipelineStateByCand.has(c.id)) return true;
             return (c.evaluations || []).some((e) => e.decision === 'SUBMIT');
-          });
+          })
+    ).filter((c) => !isDummyPipelineRecord(c.id, c.name));
 
     const formatted: any[] = visibleCandidates.map((c) => {
       const app = c.applications?.[0] || null;
@@ -349,11 +389,11 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
-      ).toUpperCase();
+      ).toUpperCase().trim();
       const decision =
-        decisionRaw === 'SUBMIT' || score >= 80
+        decisionRaw === 'SUBMIT' || decisionRaw === 'ACCEPT'
           ? 'SUBMIT'
-          : decisionRaw === 'DO NOT SUBMIT' || score < 60
+          : decisionRaw === 'DO NOT SUBMIT' || decisionRaw === 'REJECT'
           ? 'DO NOT SUBMIT'
           : 'REVIEW';
 
@@ -366,14 +406,14 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         ...savedState,
         id: c.id,
         name: subDetails?.name || c.name || savedState.name || 'Candidate',
-        role: c.current_title || jobRec?.position || subDetails?.jobTitle || savedState.role || 'Candidate',
+        role: c.current_title || jobRec?.position || subDetails?.jobTitle || savedState.role || '',
         score,
         stage: uiStage,
         requisitionId: resolvedJobId,
-        requisitionTitle: jobRec?.position || subDetails?.jobTitle || savedState.requisitionTitle || 'General Requisition',
+        requisitionTitle: jobRec?.position || subDetails?.jobTitle || savedState.requisitionTitle || '',
         clientName: savedState.clientName || subDetails?.clientName || jobRec?.client || '',
         decision,
-        recruiterName: savedState.recruiterName || subDetails?.submittedByName || c.user?.name || c.user?.email || 'Recruiter',
+        recruiterName: savedState.recruiterName || subDetails?.submittedByName || c.user?.name || c.user?.email || '',
         emailId: savedState.emailId || subDetails?.email || c.email || '',
         phoneNumber: savedState.phoneNumber || subDetails?.contactNumber || c.phone || '',
         currentLocation: savedState.currentLocation || subDetails?.currentLocation || c.location || '',
@@ -386,64 +426,20 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       };
     });
 
-    // Also include candidates from PIPELINE_CANDIDATE_STATE or CANDIDATE_SUBMISSION_DETAILS not backed by Candidate rows
-    const formattedIds = new Set(formatted.map((item) => item.id));
-    for (const [candId, sub] of submissionByCand.entries()) {
-      if (!candId || formattedIds.has(candId)) continue;
-      if (!isSuper && !isAdmin && sub.submittedByUserId && sub.submittedByUserId !== callerUserId) continue;
-      const savedState = pipelineStateByCand.get(candId) || {};
-      const resolvedJobId = savedState.requisitionId || sub.jobId || 'other';
-      const jobRec = jobById.get(resolvedJobId);
-      const score = typeof sub.atsScore === 'number' ? Math.round(sub.atsScore) : (typeof savedState.score === 'number' ? Math.round(savedState.score) : 0);
-      formatted.unshift({
-        ...savedState,
-        id: candId,
-        name: savedState.name || sub.name || 'Candidate',
-        role: savedState.role || sub.jobTitle || sub.process || jobRec?.position || 'Candidate',
-        score,
-        stage: savedState.stage || 'Shortlisted',
-        requisitionId: resolvedJobId,
-        requisitionTitle: jobRec?.position || savedState.requisitionTitle || sub.jobTitle || 'General Requisition',
-        clientName: savedState.clientName || sub.clientName || jobRec?.client || '',
-        decision: 'SUBMIT',
-        recruiterName: savedState.recruiterName || sub.submittedByName || 'Recruiter',
-        emailId: savedState.emailId || sub.email || '',
-        phoneNumber: savedState.phoneNumber || sub.contactNumber || '',
-        currentLocation: savedState.currentLocation || sub.currentLocation || '',
-        totalWorkExperience: savedState.totalWorkExperience || sub.experience || '',
-        currentCtc: savedState.currentCtc || sub.currentCtc || '',
-        candidateStatus: savedState.candidateStatus || 'Submitted',
-        screeningStatus: savedState.screeningStatus || 'Shortlisted',
-      });
-      formattedIds.add(candId);
-    }
-
-    for (const [candId, savedState] of pipelineStateByCand.entries()) {
-      if (!candId || formattedIds.has(candId)) continue;
-      const resolvedJobId = savedState.requisitionId || 'other';
-      const jobRec = jobById.get(resolvedJobId);
-      formatted.unshift({
-        ...savedState,
-        id: candId,
-        name: savedState.name || 'Candidate',
-        role: savedState.role || jobRec?.position || 'Candidate',
-        score: typeof savedState.score === 'number' ? Math.round(savedState.score) : 0,
-        stage: savedState.stage || (savedState.decision === 'SUBMIT' ? 'Shortlisted' : 'Screening'),
-        requisitionId: resolvedJobId,
-        requisitionTitle: jobRec?.position || savedState.requisitionTitle || 'General Requisition',
-        clientName: savedState.clientName || jobRec?.client || '',
-        decision: savedState.decision || 'REVIEW',
-        recruiterName: savedState.recruiterName || 'Recruiter',
-      });
-      formattedIds.add(candId);
-    }
+    const realCandIdSet = new Set(formatted.map((item) => item.id));
+    const filteredInterviews = interviewLogs
+      .map((l) => l.details as any)
+      .filter((d) => d && !isDummyPipelineRecord(d.candidateId, d.candidateName) && (!d.candidateId || realCandIdSet.has(String(d.candidateId))));
+    const filteredOutcomes = outcomeLogs
+      .map((l) => l.details as any)
+      .filter((d) => d && !isDummyPipelineRecord(d.candidateId, d.candidateName) && (!d.candidateId || realCandIdSet.has(String(d.candidateId))));
 
     res.status(200).json({
       success: true,
       requisitions: jobs.map((j) => ({ id: j.id, label: j.position, client: j.client })),
       candidates: formatted,
-      interviews: interviewLogs.map((l) => l.details),
-      outcomes: outcomeLogs.map((l) => l.details),
+      interviews: filteredInterviews,
+      outcomes: filteredOutcomes,
     });
   } catch (err: any) {
     console.error('[Pipeline Get Error]', err);
@@ -579,7 +575,11 @@ export const getInterviewsController = async (req: AuthRequest, res: Response): 
       if (d.candidateId && !pipeMap.has(d.candidateId)) pipeMap.set(d.candidateId, d);
     }
 
+    const realCandIds = new Set(
+      candidates.filter((c) => !isDummyPipelineRecord(c.id, c.name)).map((c) => c.id)
+    );
     const queueCandidates = candidates
+      .filter((c) => !isDummyPipelineRecord(c.id, c.name))
       .map((c) => {
         const pipe = pipeMap.get(c.id);
         const app = c.applications?.[0];
@@ -589,7 +589,7 @@ export const getInterviewsController = async (req: AuthRequest, res: Response): 
         return {
           id: c.id,
           name: c.name || 'Candidate',
-          role: c.current_title || c.job?.position || 'Position pending',
+          role: c.current_title || c.job?.position || '',
           score,
           stage,
           requisitionId: pipe?.requisitionId || app?.job_id || c.job_id || 'other',
@@ -601,9 +601,16 @@ export const getInterviewsController = async (req: AuthRequest, res: Response): 
 
     res.status(200).json({
       success: true,
-      interviews: interviewLogs.map((l) => l.details),
-      outcomes: outcomeLogs.map((l) => l.details),
-      activity: activityLogs.slice(0, 25).map((l) => l.details),
+      interviews: interviewLogs
+        .map((l) => l.details as any)
+        .filter((d) => d && !isDummyPipelineRecord(d.candidateId, d.candidateName) && (!d.candidateId || realCandIds.has(String(d.candidateId)))),
+      outcomes: outcomeLogs
+        .map((l) => l.details as any)
+        .filter((d) => d && !isDummyPipelineRecord(d.candidateId, d.candidateName) && (!d.candidateId || realCandIds.has(String(d.candidateId)))),
+      activity: activityLogs
+        .map((l) => l.details as any)
+        .filter((d) => d && !isDummyPipelineRecord(d.candidateId, d.candidateName))
+        .slice(0, 25),
       queueCandidates,
     });
   } catch (err: any) {

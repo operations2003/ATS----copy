@@ -44,7 +44,14 @@ app.use(
       callback(null, true);
     },
     credentials: true,
-    exposedHeaders: ['X-JD-File-Name', 'X-JD-Mime-Type', 'X-JD-File-Size', 'Content-Disposition'],
+    exposedHeaders: [
+      'X-JD-File-Name',
+      'X-JD-Mime-Type',
+      'X-JD-File-Size',
+      'Content-Disposition',
+      'X-Candidate-File-Name',
+      'X-CV-Fallback',
+    ],
   })
 );
 app.use(

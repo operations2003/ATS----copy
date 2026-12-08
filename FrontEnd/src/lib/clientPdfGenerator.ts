@@ -353,3 +353,140 @@ export function buildExecutiveSummaryPdf(summary: CandidateSummaryData): Uint8Ar
   return stringToLatin1Bytes(out);
 }
 
+/**
+ * Pure-JS fallback PDF generator for candidate CVs when original uploaded binary
+ * is unavailable (e.g. legacy pre-persistence records or transient backend mismatch).
+ */
+export function buildCandidateCvFallbackPdf(candidate: {
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  location?: string | null;
+  currentTitle?: string | null;
+  currentCompany?: string | null;
+  totalExperience?: string | null;
+  summary?: string | null;
+  skills?: string[];
+  experience?: Array<{ title?: string; company?: string; duration?: string; startDate?: string; endDate?: string; description?: string }>;
+  education?: Array<{ degree?: string; institution?: string; field?: string; year?: string }>;
+  rawText?: string | null;
+}): Uint8Array {
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const left = 44;
+  const maxWidth = pageWidth - left * 2;
+  const toPdfY = (topY: number) => (pageHeight - topY).toFixed(2);
+
+  const pages: string[][] = [[]];
+  let curPage = pages[0];
+  let curY = 50;
+
+  const ensureSpace = (needed: number) => {
+    if (curY + needed > pageHeight - 48) {
+      curPage = [];
+      pages.push(curPage);
+      curY = 50;
+    }
+  };
+
+  const pushText = (text: string, font: 'F1' | 'F2' | 'F3', size: number, rgb = '0.06 0.09 0.16', lineHeight = size + 4) => {
+    const paragraphs = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    for (const para of paragraphs) {
+      if (!para.trim()) {
+        curY += lineHeight * 0.6;
+        continue;
+      }
+      const wrapped = wrapText(para, maxWidth, size);
+      for (const line of wrapped) {
+        ensureSpace(lineHeight);
+        curPage.push(`BT ${rgb} rg /${font} ${size} Tf ${left} ${toPdfY(curY)} Td (${escapePdfText(line)}) Tj ET`);
+        curY += lineHeight;
+      }
+    }
+  };
+
+  pushText(candidate.name || 'Candidate CV', 'F2', 16, '0.06 0.09 0.16', 22);
+  const contact = [candidate.email, candidate.phone, candidate.location].filter(Boolean).join('  |  ');
+  if (contact) pushText(contact, 'F1', 9.5, '0.28 0.33 0.41', 14);
+  const roleLine = [candidate.currentTitle, candidate.currentCompany, candidate.totalExperience].filter(Boolean).join('  •  ');
+  if (roleLine) pushText(roleLine, 'F3', 10, '0.20 0.25 0.33', 15);
+  curY += 8;
+
+  const rawText = String(candidate.rawText || '').trim();
+  if (rawText.length > 0) {
+    pushText(rawText, 'F1', 9.5, '0.08 0.10 0.15', 13.5);
+  } else {
+    if (candidate.summary) {
+      pushText('SUMMARY', 'F2', 11, '0.06 0.09 0.16', 16);
+      pushText(candidate.summary, 'F1', 9.5, '0.15 0.19 0.26', 13.5);
+      curY += 6;
+    }
+    if (Array.isArray(candidate.skills) && candidate.skills.length > 0) {
+      pushText('SKILLS', 'F2', 11, '0.06 0.09 0.16', 16);
+      pushText(candidate.skills.join(', '), 'F1', 9.5, '0.15 0.19 0.26', 13.5);
+      curY += 6;
+    }
+    if (Array.isArray(candidate.experience) && candidate.experience.length > 0) {
+      pushText('EXPERIENCE', 'F2', 11, '0.06 0.09 0.16', 16);
+      for (const ex of candidate.experience) {
+        const dur = ex.duration || [ex.startDate, ex.endDate].filter(Boolean).join(' - ');
+        pushText(`${ex.title || 'Role'} - ${ex.company || 'Company'}${dur ? ` (${dur})` : ''}`, 'F2', 9.5, '0.10 0.14 0.22', 14);
+        if (ex.description) pushText(ex.description, 'F1', 9, '0.20 0.25 0.33', 13);
+      }
+      curY += 6;
+    }
+    if (Array.isArray(candidate.education) && candidate.education.length > 0) {
+      pushText('EDUCATION', 'F2', 11, '0.06 0.09 0.16', 16);
+      for (const ed of candidate.education) {
+        pushText([ed.degree, ed.field, ed.institution, ed.year].filter(Boolean).join(', '), 'F1', 9.5, '0.15 0.19 0.26', 13.5);
+      }
+    }
+  }
+
+  // Compose multi-page PDF objects cleanly
+  const objects: string[] = [];
+  // 1: Catalog, 2: Pages, 3: F1, 4: F2, 5: F3, 6+: [Page, Contents]...
+  const pageObjIds: number[] = [];
+  let nextObjId = 6;
+  const dynamicObjs: Array<{ id: number; body: string }> = [];
+
+  for (const pageCmds of pages) {
+    const streamStr = pageCmds.join('\n');
+    const pageId = nextObjId++;
+    const contentId = nextObjId++;
+    pageObjIds.push(pageId);
+    dynamicObjs.push({
+      id: pageId,
+      body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Contents ${contentId} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> >>`,
+    });
+    dynamicObjs.push({
+      id: contentId,
+      body: `<< /Length ${streamStr.length} >>\nstream\n${streamStr}\nendstream`,
+    });
+  }
+
+  objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objects[2] = `<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>`;
+  objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  objects[5] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>';
+  for (const dyn of dynamicObjs) {
+    objects[dyn.id] = dyn.body;
+  }
+
+  const totalObjs = nextObjId - 1;
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (let i = 1; i <= totalObjs; i++) {
+    offsets[i] = out.length;
+    out += `${i} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const startxref = out.length;
+  out += `xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= totalObjs; i++) {
+    out += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  out += `trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${startxref}\n%%EOF\n`;
+  return stringToLatin1Bytes(out);
+}
+

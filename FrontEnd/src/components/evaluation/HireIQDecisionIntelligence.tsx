@@ -229,10 +229,10 @@ function buildClientFallbackDecisionIntelligence(
     const status: EvidenceStatus = isContradicted
       ? 'CONTRADICTED'
       : isProven
-      ? 'PROVEN'
-      : isPartial
-      ? 'PARTIALLY_PROVEN'
-      : 'NOT_FOUND';
+        ? 'PROVEN'
+        : isPartial
+          ? 'PARTIALLY_PROVEN'
+          : 'NOT_FOUND';
     return {
       id: r.id || `req-${idx}`,
       requirement: r.requirement || 'Requisition Requirement',
@@ -410,15 +410,15 @@ function buildClientFallbackDecisionIntelligence(
     whyThisCandidate: Array.isArray(evalData.strengths) && evalData.strengths.length > 0
       ? evalData.strengths
       : [
-          `${totalExperienceYears} years documented professional experience aligned with requisition.`,
-          'Demonstrated expertise across key technologies and development workflows.',
-          'Meets core education qualification requirements.',
-        ],
+        `${totalExperienceYears} years documented professional experience aligned with requisition.`,
+        'Demonstrated expertise across key technologies and development workflows.',
+        'Meets core education qualification requirements.',
+      ],
     whyNotThisCandidate: Array.isArray(evalData.gaps) && evalData.gaps.length > 0
       ? evalData.gaps
       : [
-          'Further verification of listed tool tenure during technical interview is advised.',
-        ],
+        'Further verification of listed tool tenure during technical interview is advised.',
+      ],
     whatWouldChangeDecision: {
       potentialEvidence: [
         'Screening interview verification of specific project contributions and architecture decisions.',
@@ -431,8 +431,8 @@ function buildClientFallbackDecisionIntelligence(
     risksAndConcerns: Array.isArray(evalData.warnings) && evalData.warnings.length > 0
       ? evalData.warnings
       : [
-          'No critical compliance risks flagged in submitted profile.',
-        ],
+        'No critical compliance risks flagged in submitted profile.',
+      ],
     recommendationExplanation: `Decision recommendation is grounded in verified CV evidence against confirmed job criteria. ATS score of ${atsScore}/100 reflects deterministic matching.`,
     audit: {
       evaluatedAt: evalData.evaluatedAt || new Date().toISOString(),
@@ -519,7 +519,7 @@ export default function HireIQDecisionIntelligence({
               return;
             }
           }
-        } catch {}
+        } catch { }
 
         // Graceful Client-side Fallback Generation
         if (fallbackCandidate || fallbackCandidateName) {
@@ -748,21 +748,21 @@ export default function HireIQDecisionIntelligence({
           : Math.round(existingAtsScore);
       const experiencePct =
         data &&
-        data.breakdown &&
-        data.breakdown.experience &&
-        data.breakdown.experience.requiredYears > 0
+          data.breakdown &&
+          data.breakdown.experience &&
+          data.breakdown.experience.requiredYears > 0
           ? Math.min(
-              100,
-              Math.round(
-                (data.breakdown.experience.candidateYears /
-                  data.breakdown.experience.requiredYears) *
-                  100
-              )
+            100,
+            Math.round(
+              (data.breakdown.experience.candidateYears /
+                data.breakdown.experience.requiredYears) *
+              100
             )
+          )
           : data &&
-              data.breakdown &&
-              data.breakdown.experience &&
-              data.breakdown.experience.candidateYears > 0
+            data.breakdown &&
+            data.breakdown.experience &&
+            data.breakdown.experience.candidateYears > 0
             ? Math.min(100, Math.round((data.breakdown.experience.candidateYears / 3) * 100))
             : 0;
       const educationPct =
@@ -773,14 +773,14 @@ export default function HireIQDecisionIntelligence({
             : 20;
       const mandatoryPct =
         data &&
-        data.breakdown &&
-        data.breakdown.mandatoryRequirements &&
-        data.breakdown.mandatoryRequirements.total > 0
+          data.breakdown &&
+          data.breakdown.mandatoryRequirements &&
+          data.breakdown.mandatoryRequirements.total > 0
           ? Math.round(
-              (data.breakdown.mandatoryRequirements.satisfied /
-                data.breakdown.mandatoryRequirements.total) *
-                100
-            )
+            (data.breakdown.mandatoryRequirements.satisfied /
+              data.breakdown.mandatoryRequirements.total) *
+            100
+          )
           : Math.round(existingAtsScore);
       const semanticPct = Math.round(existingAtsScore);
       const preferredBonus = 0;
@@ -1013,13 +1013,12 @@ export default function HireIQDecisionIntelligence({
               <div
                 className="bg-brand-orange h-1.5 rounded-full"
                 style={{
-                  width: `${
-                    data.breakdown.coreSkills.total > 0
-                      ? Math.round(
-                          (data.breakdown.coreSkills.proven / data.breakdown.coreSkills.total) * 100
-                        )
-                      : 0
-                  }%`,
+                  width: `${data.breakdown.coreSkills.total > 0
+                    ? Math.round(
+                      (data.breakdown.coreSkills.proven / data.breakdown.coreSkills.total) * 100
+                    )
+                    : 0
+                    }%`,
                 }}
               />
             </div>
@@ -1041,11 +1040,10 @@ export default function HireIQDecisionIntelligence({
                       : `${Number(data.breakdown.experience.candidateYears || 0).toFixed(1).replace(/\.0$/, '')} ${Number(data.breakdown.experience.candidateYears) === 1 ? 'year' : 'years'}`}
                 </span>
                 <span
-                  className={`text-xs px-2 py-0.5 rounded font-bold ${
-                    data.breakdown.experience.meets
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
+                  className={`text-xs px-2 py-0.5 rounded font-bold ${data.breakdown.experience.meets
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                    }`}
                 >
                   {data.breakdown.experience.meets ? '✓ Meets' : '⚠ Gap'}
                 </span>
@@ -1066,11 +1064,10 @@ export default function HireIQDecisionIntelligence({
               <div className="text-lg font-black text-slate-900 mt-1 flex items-center justify-between">
                 <span>{data.breakdown.mandatoryRequirements.label}</span>
                 <span
-                  className={`text-xs px-2 py-0.5 rounded font-bold ${
-                    data.breakdown.mandatoryRequirements.meets
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-rose-100 text-rose-800'
-                  }`}
+                  className={`text-xs px-2 py-0.5 rounded font-bold ${data.breakdown.mandatoryRequirements.meets
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                    }`}
                 >
                   {data.breakdown.mandatoryRequirements.meets ? '✓ Satisfied' : '✕ Gap'}
                 </span>
@@ -1164,11 +1161,10 @@ export default function HireIQDecisionIntelligence({
                   <button
                     key={f}
                     onClick={() => setStatusFilter(f)}
-                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-all cursor-pointer ${
-                      statusFilter === f
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-all cursor-pointer ${statusFilter === f
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                      }`}
                   >
                     {f === 'ALL'
                       ? 'All'
@@ -1208,45 +1204,45 @@ export default function HireIQDecisionIntelligence({
                 filteredRequirements.map((req) => {
                   const isEvidenceExpanded = expandedEvidenceIds.has(req.id);
                   return (
-                  <tr key={req.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-3 py-3.5 align-middle">
-                      <div className="break-words font-bold leading-snug text-slate-900">{compactRequirement(req.requirement)}</div>
-                      {req.isMandatory && (
-                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
-                          Mandatory
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-2 py-3.5 break-words text-slate-500 font-semibold">
-                      {req.category}
-                    </td>
-                    <td className="px-2 py-3.5 text-center">
-                      {getStatusBadge(req.status)}
-                    </td>
-                    <td className="px-3 py-3.5 break-words text-slate-700 leading-relaxed">
-                      <p className={`bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 text-[11px] leading-4 ${isEvidenceExpanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words'}`}>
-                        "{isEvidenceExpanded ? req.evidence : compactCitation(req.evidence)}"
-                      </p>
-                      {req.evidenceSource && (
-                        <span className={`text-[10px] font-medium text-slate-400 mt-1 block ${isEvidenceExpanded ? 'break-words' : 'line-clamp-1 break-words'}`}>
-                          Source: {isEvidenceExpanded ? req.evidenceSource : compactCitation(req.evidenceSource, 100)}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setExpandedEvidenceIds((current) => {
-                          const next = new Set(current);
-                          if (next.has(req.id)) next.delete(req.id);
-                          else next.add(req.id);
-                          return next;
-                        })}
-                        className="mt-1 text-[10px] font-bold text-brand-orange hover:underline"
-                        aria-expanded={isEvidenceExpanded}
-                      >
-                        {isEvidenceExpanded ? 'Show less' : 'View full citation'}
-                      </button>
-                    </td>
-                  </tr>
+                    <tr key={req.id} className="hover:bg-slate-50/60 transition-colors">
+                      <td className="px-3 py-3.5 align-middle">
+                        <div className="break-words font-bold leading-snug text-slate-900">{compactRequirement(req.requirement)}</div>
+                        {req.isMandatory && (
+                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
+                            Mandatory
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-2 py-3.5 break-words text-slate-500 font-semibold">
+                        {req.category}
+                      </td>
+                      <td className="px-2 py-3.5 text-center">
+                        {getStatusBadge(req.status)}
+                      </td>
+                      <td className="px-3 py-3.5 break-words text-slate-700 leading-relaxed">
+                        <p className={`bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 text-[11px] leading-4 ${isEvidenceExpanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words'}`}>
+                          "{isEvidenceExpanded ? req.evidence : compactCitation(req.evidence)}"
+                        </p>
+                        {req.evidenceSource && (
+                          <span className={`text-[10px] font-medium text-slate-400 mt-1 block ${isEvidenceExpanded ? 'break-words' : 'line-clamp-1 break-words'}`}>
+                            Source: {isEvidenceExpanded ? req.evidenceSource : compactCitation(req.evidenceSource, 100)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedEvidenceIds((current) => {
+                            const next = new Set(current);
+                            if (next.has(req.id)) next.delete(req.id);
+                            else next.add(req.id);
+                            return next;
+                          })}
+                          className="mt-1 text-[10px] font-bold text-brand-orange hover:underline"
+                          aria-expanded={isEvidenceExpanded}
+                        >
+                          {isEvidenceExpanded ? 'Show less' : 'View full citation'}
+                        </button>
+                      </td>
+                    </tr>
                   );
                 })
               )}
@@ -1399,8 +1395,8 @@ export default function HireIQDecisionIntelligence({
             Evaluation Formula
           </span>
           <span className="min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium leading-relaxed text-slate-700">
-              (Core Skills × 35%) + (Experience × 25%) + (Education × 15%) + (Mandatory × 15%) +
-              (Semantic × 10%) + Bonus
+            (Core Skills × 35%) + (Experience × 25%) + (Education × 15%) + (Mandatory × 15%) +
+            (Semantic × 10%) + Bonus
           </span>
         </div>
 

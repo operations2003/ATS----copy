@@ -161,6 +161,26 @@ const DUMMY_IDS = new Set([
   'cand-6',
 ]);
 
+const DUMMY_NAMES = new Set([
+  'meera iyer',
+  'arjun deshpande',
+  'karthik subramanian',
+  'priya raman',
+  'michael chen',
+  'ananya bose',
+  'rahul menon',
+  'sarah mitchell',
+  'elena petrova',
+  'daniel okafor',
+  'jennifer lopez',
+]);
+
+const isDummyCandidate = (c: any): boolean => {
+  const id = String(c?.id || '').trim().toLowerCase();
+  const name = String(c?.name || '').trim().toLowerCase();
+  return DUMMY_IDS.has(id) || DUMMY_NAMES.has(name);
+};
+
 function getDefaultStartAt(): string {
   const target = new Date();
   target.setDate(target.getDate() + 1);
@@ -267,6 +287,23 @@ export default function PipelinePage() {
           }>('/pipeline/candidates', {}, token);
 
           if (pipeRes?.success && Array.isArray(pipeRes.candidates)) {
+            const cleanedPipeCandidates = pipeRes.candidates.filter((c) => !isDummyCandidate(c));
+            const cleanedPipeIds = new Set(cleanedPipeCandidates.map((c) => String(c.id).toLowerCase()));
+
+            // Purge any stale/dummy records from browser localStorage
+            if (typeof window !== 'undefined') {
+              try {
+                const rawPipe = localStorage.getItem(STORAGE_KEY);
+                if (rawPipe) {
+                  const parsed = JSON.parse(rawPipe);
+                  if (Array.isArray(parsed)) {
+                    const filteredLocal = parsed.filter((item) => !isDummyCandidate(item) && (!item?.id || cleanedPipeIds.has(String(item.id).toLowerCase())));
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(filteredLocal));
+                  }
+                }
+              } catch { }
+            }
+
             const dbReqOptions: Array<{ id: string; label: string }> = [
               { id: 'all', label: 'All requisitions' },
               ...(Array.isArray(pipeRes.requisitions) ? pipeRes.requisitions : []),
@@ -277,7 +314,7 @@ export default function PipelinePage() {
             const interviewsMap: Record<string, any[]> = {};
 
             for (const o of (pipeRes.outcomes || [])) {
-              if (!o) continue;
+              if (!o || isDummyCandidate({ id: o.candidateId, name: o.candidateName })) continue;
               const entry: CandidateRoundOutcome = {
                 id: String(o.id || `outcome-${Math.random()}`),
                 round: String(o.round || 'Interview Round'),
@@ -318,7 +355,7 @@ export default function PipelinePage() {
 
             if (isMounted) {
               setRequisitions(dbReqOptions);
-              setCandidates(pipeRes.candidates);
+              setCandidates(cleanedPipeCandidates);
               setFeedbackOutcomesMap(outMap);
               setCandidateRoundHistory(historyMap);
               setCandidateInterviewsMap(interviewsMap);
@@ -527,11 +564,11 @@ export default function PipelinePage() {
 
       for (const c of rawCandidates) {
         const id = String(c.id || '');
-        if (!id || seenIds.has(id) || DUMMY_IDS.has(id)) continue;
+        if (!id || seenIds.has(id) || isDummyCandidate(c)) continue;
         seenIds.add(id);
 
         const name = String(c.name || c.fileName || 'Candidate Profile').trim();
-        const role = String(c.current_title || c.currentTitle || c.role || c.jobTitle || 'Candidate').trim();
+        const role = String(c.current_title || c.currentTitle || c.role || c.jobTitle || '').trim();
 
         // Calculate score
         let score = 0;
@@ -545,12 +582,12 @@ export default function PipelinePage() {
           score = Math.round(c.score * 10) / 10;
         }
 
-        // Determine decision category
-        const rawDecision = String(c.decision || c.recommendation || '').toUpperCase().trim();
+        // Only reflect explicit human decisions; never auto-submit based on score alone
+        const rawDecision = String(c.decision || '').toUpperCase().trim();
         let decision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' = 'REVIEW';
-        if (rawDecision === 'SUBMIT' || rawDecision === 'TL_APPROVED' || score >= 85) {
+        if (rawDecision === 'SUBMIT' || rawDecision === 'ACCEPT' || rawDecision === 'TL_APPROVED') {
           decision = 'SUBMIT';
-        } else if (rawDecision === 'DO NOT SUBMIT' || rawDecision === 'REJECTED' || (score > 0 && score < 60)) {
+        } else if (rawDecision === 'REJECT' || rawDecision === 'DO NOT SUBMIT' || rawDecision === 'REJECTED') {
           decision = 'DO NOT SUBMIT';
         }
 
@@ -971,14 +1008,14 @@ export default function PipelinePage() {
           name: candidate.name,
           email: fullCand?.email || candidate.emailId || '',
           phone: fullCand?.phone || candidate.phoneNumber || '',
-          currentTitle: candidate.role || fullCand?.currentTitle || fullCand?.current_title || 'Software Engineer',
-          currentCompany: fullCand?.currentCompany || fullCand?.current_company || 'Verified Candidate',
+          currentTitle: candidate.role || fullCand?.currentTitle || fullCand?.current_title || '',
+          currentCompany: fullCand?.currentCompany || fullCand?.current_company || '',
           totalExperience: totalExp,
-          location: fullCand?.location || 'Remote / Hybrid',
-          summary: fullCand?.summary || fullCand?.profile_summary || `Screened and evaluated for ${requisitionTitle || 'Position'}. Deterministic ATS match score: ${candidate.score}%. Shortlisted by ${recruiter}.`,
+          location: fullCand?.location || candidate.currentLocation || '',
+          summary: fullCand?.summary || fullCand?.profile_summary || `ATS Match Score: ${candidate.score}%.`,
           skills: (fullCand?.skills && Array.isArray(fullCand.skills) && fullCand.skills.length > 0)
             ? fullCand.skills
-            : ['Technical Proficiency', 'Problem Solving', 'Domain Expertise'],
+            : [],
           atsScore: candidate.score,
           matchLevel: candidate.score >= 85 ? 'EXCELLENT MATCH' : (candidate.score >= 70 ? 'STRONG MATCH' : 'MATCH'),
           mandatoryPassed: fullCand?.mandatoryFailed !== undefined ? !fullCand.mandatoryFailed : true,

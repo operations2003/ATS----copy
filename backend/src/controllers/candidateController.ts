@@ -3011,10 +3011,19 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
       }).catch(() => null);
       await prisma.auditLog.deleteMany({
         where: {
-          targetType: { in: ['CANDIDATE_SUBMISSION_DETAILS', 'CANDIDATE_RESUME'] },
+          targetType: {
+            in: [
+              'CANDIDATE_SUBMISSION_DETAILS',
+              'CANDIDATE_RESUME',
+              'PIPELINE_CANDIDATE_STATE',
+              'CANDIDATE_DETAIL_FILE',
+              'INTERVIEW_ENTRY',
+              'INTERVIEW_OUTCOME',
+            ],
+          },
           OR: uuidTargets.flatMap(tid => [
             { targetId: tid },
-            { targetId: { startsWith: `${tid}:::` } }
+            { targetId: { startsWith: `${tid}::` } },
           ])
         }
       }).catch(() => null);
@@ -3407,10 +3416,20 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
           phone: true,
           location: true,
           current_title: true,
+          current_company: true,
+          total_experience: true,
+          summary: true,
           raw_text: true,
           organizationId: true,
           file_hash: true,
           resume_file_url: true,
+          skills: { select: { skill: true } },
+          experiences: {
+            select: { title: true, company: true, duration: true, start_date: true, end_date: true, description: true },
+          },
+          education: {
+            select: { degree: true, institution: true, field: true, start_year: true },
+          },
         },
       }).catch(() => null);
     }
@@ -3435,11 +3454,40 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
     let loaded = await loadResumeBinary(candidateId, fileHash, decodedName);
     let isGeneratedFallback = false;
 
-    // Legacy fallback: candidates uploaded before binary DB persistence only have extracted raw_text
+    // Legacy fallback: candidates uploaded before binary DB persistence only have extracted raw_text or parsed fields
     if (!loaded || !loaded.buffer || loaded.buffer.length === 0) {
-      const storedRawText = String(dbCandidate?.raw_text || memCandidate?.rawText || '').trim();
-      if (storedRawText.length > 0) {
-        const candTitleName = String(dbCandidate?.name || memCandidate?.name || 'Candidate').trim();
+      let fallbackBody = String(dbCandidate?.raw_text || memCandidate?.rawText || '').trim();
+      const candTitleName = String(dbCandidate?.name || memCandidate?.name || 'Candidate').trim();
+      if (!fallbackBody) {
+        const lines: string[] = [];
+        const titleComp = [dbCandidate?.current_title || memCandidate?.currentTitle, dbCandidate?.current_company || memCandidate?.currentCompany]
+          .filter(Boolean)
+          .join(' at ');
+        if (titleComp) lines.push(titleComp);
+        const totalExp = dbCandidate?.total_experience || memCandidate?.totalExperience;
+        if (totalExp) lines.push(`Total Experience: ${totalExp}`);
+        const sumText = dbCandidate?.summary || memCandidate?.summary;
+        if (sumText) lines.push('', 'SUMMARY', String(sumText));
+        const skillsList = (dbCandidate?.skills?.map((s: any) => s.skill) || memCandidate?.skills || []).filter(Boolean);
+        if (skillsList.length > 0) lines.push('', 'SKILLS', skillsList.join(', '));
+        const expList = dbCandidate?.experiences || memCandidate?.experience || [];
+        if (Array.isArray(expList) && expList.length > 0) {
+          lines.push('', 'EXPERIENCE');
+          for (const ex of expList) {
+            lines.push(`${ex.title || 'Role'} - ${ex.company || 'Company'} (${ex.duration || [ex.start_date || ex.startDate, ex.end_date || ex.endDate].filter(Boolean).join(' - ')})`);
+            if (ex.description) lines.push(String(ex.description));
+          }
+        }
+        const eduList = dbCandidate?.education || memCandidate?.education || [];
+        if (Array.isArray(eduList) && eduList.length > 0) {
+          lines.push('', 'EDUCATION');
+          for (const ed of eduList) {
+            lines.push([ed.degree, ed.field, ed.institution, ed.start_year || ed.year].filter(Boolean).join(', '));
+          }
+        }
+        fallbackBody = lines.join('\n').trim();
+      }
+      if (fallbackBody.length > 0) {
         const pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
           const doc = new PDFDocument({ margin: 45, size: 'A4' });
           const chunks: Buffer[] = [];
@@ -3453,7 +3501,7 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
           if (contactLine) {
             doc.moveDown(0.2).fontSize(9.5).font('Helvetica').fillColor('#475569').text(contactLine);
           }
-          doc.moveDown(0.6).fillColor('#0f172a').fontSize(10).font('Helvetica').text(storedRawText, {
+          doc.moveDown(0.6).fillColor('#0f172a').fontSize(10).font('Helvetica').text(fallbackBody, {
             lineGap: 3,
           });
           doc.end();

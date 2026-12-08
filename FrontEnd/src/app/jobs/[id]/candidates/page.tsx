@@ -24,6 +24,7 @@ import HireIQCandidateCompareAndSubmitModal, { CandidateComparisonItem } from '@
 import CandidateSubmitDetailsModal, { CandidateSubmissionDetails } from '@/components/evaluation/CandidateSubmitDetailsModal';
 import { RequirementStatus, ConfidenceLevel } from '@/types';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import { buildCandidateCvFallbackPdf } from '@/lib/clientPdfGenerator';
 
 
 export interface CandidateEducation {
@@ -2125,34 +2126,51 @@ export default function JobCandidatesPage() {
     try {
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-      let res = await fetch(
+      const candidateUrls = [
         `${backendUrl}/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidate.id)}/cv`,
-        { headers }
-      );
-      if (res.status === 404) {
-        const poolRes = await fetch(
-          `${backendUrl}/candidates/${encodeURIComponent(candidate.id)}/cv`,
-          { headers }
+        `${backendUrl}/candidates/${encodeURIComponent(candidate.id)}/cv`,
+      ];
+      if (backendUrl !== '/api') {
+        candidateUrls.push(
+          `/api/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidate.id)}/cv`,
+          `/api/candidates/${encodeURIComponent(candidate.id)}/cv`
         );
-        if (poolRes.ok) res = poolRes;
       }
-      if (!res.ok) {
-        const errData = await res.json().catch(() => null);
-        // Fallback if candidate extracted text exists locally when original binary is unavailable on backend
-        if (candidate.rawText && candidate.rawText.trim().length > 20) {
-          const textBlob = new Blob([candidate.rawText], { type: 'text/plain;charset=utf-8' });
-          const textUrl = URL.createObjectURL(textBlob);
-          const fallbackName = `${(candidate.fileName || candidate.name || 'Candidate_CV').replace(/\.[^.]+$/, '')}.txt`;
+
+      let res: Response | null = null;
+      for (const cvUrl of candidateUrls) {
+        const attempt = await fetch(cvUrl, { headers }).catch(() => null);
+        if (attempt) {
+          res = attempt;
+          if (attempt.ok) break;
+        }
+      }
+
+      if (!res || !res.ok) {
+        const errData = res ? await res.json().catch(() => null) : null;
+        // Fallback: generate a clean PDF CV from extracted text or structured profile fields
+        const hasStructuredContent = Boolean(
+          (candidate.rawText && candidate.rawText.trim().length > 10) ||
+          candidate.summary ||
+          (candidate.skills && candidate.skills.length > 0) ||
+          (candidate.experience && candidate.experience.length > 0) ||
+          (candidate.education && candidate.education.length > 0)
+        );
+        if (hasStructuredContent) {
+          const pdfBytes = buildCandidateCvFallbackPdf(candidate);
+          const pdfBlob = new Blob([pdfBytes as any], { type: 'application/pdf' });
+          const pdfUrl = URL.createObjectURL(pdfBlob);
+          const fallbackName = `${(candidate.fileName || candidate.name || 'Candidate_CV').replace(/\.[^.]+$/, '')}.pdf`;
           const a = document.createElement('a');
-          a.href = textUrl;
+          a.href = pdfUrl;
           a.download = fallbackName;
           document.body.appendChild(a);
           a.click();
           a.remove();
-          setTimeout(() => URL.revokeObjectURL(textUrl), 1000);
+          setTimeout(() => URL.revokeObjectURL(pdfUrl), 1000);
           return;
         }
-        alert(errData?.error || `CV file is not stored on the server (HTTP ${res.status}). Re-upload the CV to save a downloadable copy.`);
+        alert(errData?.error || `CV file is not stored on the server (HTTP ${res?.status ?? 404}). Re-upload the CV to save a downloadable copy.`);
         return;
       }
 
