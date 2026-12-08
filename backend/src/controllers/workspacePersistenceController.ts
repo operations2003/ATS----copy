@@ -151,8 +151,7 @@ const isDummyPipelineRecord = (id?: string | null, name?: string | null): boolea
 const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): string => {
   const s = String(dbStage || '').toUpperCase().trim();
   if (s.includes('JOIN')) return 'Joined';
-  if (s.includes('OFFER')) return 'Offered';
-  if (s.includes('SELECT')) return 'Selected';
+  if (s.includes('SELECT') || s.includes('OFFER')) return 'Selected';
   if (s.includes('ROUND_3') || s.includes('ROUND 3')) return 'Round 3';
   if (s.includes('ROUND_2') || s.includes('ROUND 2')) return 'Round 2';
   if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW' || s.includes('RECRUITER')) return 'Round 1';
@@ -165,7 +164,6 @@ const ADVANCED_UI_STAGES = new Set([
   'Round 2',
   'Round 3',
   'Selected',
-  'Offered',
   'Joined',
 ]);
 
@@ -425,7 +423,9 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
               ? 'Round 2'
               : rawSavedStage === 'Round 3 Phase'
                 ? 'Round 3'
-                : rawSavedStage;
+                : rawSavedStage === 'Offered'
+                  ? 'Selected'
+                  : rawSavedStage;
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')

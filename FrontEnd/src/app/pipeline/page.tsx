@@ -15,7 +15,6 @@ type PipelineStage =
   | 'Round 2'
   | 'Round 3'
   | 'Selected'
-  | 'Offered'
   | 'Joined';
 
 type InterviewRound =
@@ -152,7 +151,6 @@ const stages: PipelineStage[] = [
   'Round 2',
   'Round 3',
   'Selected',
-  'Offered',
   'Joined',
 ];
 
@@ -319,6 +317,7 @@ export default function PipelinePage() {
               if (s === 'Round 1 Phase' || s === 'Recruiter Name' || s === 'Recruiter Screen') return 'Round 1';
               if (s === 'Round 2 Phase') return 'Round 2';
               if (s === 'Round 3 Phase') return 'Round 3';
+              if (s === 'Offered') return 'Selected';
               return (stages.includes(s as PipelineStage) ? s : 'Screened') as PipelineStage;
             };
             const cleanedPipeCandidates = pipeRes.candidates
@@ -576,7 +575,9 @@ export default function PipelinePage() {
                           ? 'Round 2'
                           : c.stage === 'Round 3 Phase'
                             ? 'Round 3'
-                            : c.stage;
+                            : c.stage === 'Offered'
+                              ? 'Selected'
+                              : c.stage;
                   if (stages.includes(mappedStage)) {
                     if (c.id) stageOverrides[c.id] = mappedStage;
                     if (c.name) stageOverrides[c.name.toLowerCase().trim()] = mappedStage;
@@ -595,7 +596,9 @@ export default function PipelinePage() {
                           ? 'Round 2'
                           : cStage === 'Round 3 Phase'
                             ? 'Round 3'
-                            : (cStage as PipelineStage);
+                            : cStage === 'Offered'
+                              ? 'Selected'
+                              : (cStage as PipelineStage);
                   if (stages.includes(mappedStage)) {
                     stageOverrides[cId] = mappedStage;
                   }
@@ -995,7 +998,6 @@ export default function PipelinePage() {
         'Round 2',
         'Round 3',
         'Selected',
-        'Offered',
         'Joined',
       ].includes(newStage);
 
@@ -1010,8 +1012,6 @@ export default function PipelinePage() {
         portalStatus = 'Interview Scheduled (Round 3)';
       } else if (newStage === 'Selected') {
         portalStatus = 'Selected';
-      } else if (newStage === 'Offered') {
-        portalStatus = 'Offered';
       } else if (newStage === 'Joined') {
         portalStatus = 'Joined';
       }
@@ -1108,7 +1108,7 @@ export default function PipelinePage() {
             ? `Scheduled: ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || recruiter}`
             : (newStage === 'Round 2' ? 'Round 2 Scheduled' : 'Pending Round 1')),
           finalInterview: candidate.finalInterview || (newStage === 'Selected' ? 'Completed & Recommended' : 'Pending'),
-          offerStatus: candidate.offerStatus || (newStage === 'Offered' ? 'Offer Extended' : newStage === 'Selected' ? 'Selected / Offer Formulation' : 'Pending Client Shortlist Review'),
+          offerStatus: candidate.offerStatus || (newStage === 'Selected' ? 'Selected / Offer Formulation' : 'Pending Client Shortlist Review'),
           joiningDate: candidate.joiningDate || (newStage === 'Joined' ? 'Joined' : 'Pending Offer Acceptance'),
           joiningStatus: candidate.joiningStatus || (newStage === 'Joined' ? 'Joined' : 'Pending Offer Acceptance'),
           rejectionReason: candidate.rejectionReason || 'None',
@@ -1221,10 +1221,6 @@ export default function PipelinePage() {
         activityTitle = `Candidate Selected: ${candidate.name}`;
         activityDetail = `${candidate.name} marked as Selected for ${requisitionTitle || 'position'}. Final hiring steps initiated.`;
         activityBadge = 'Selected';
-      } else if (newStage === 'Offered') {
-        activityTitle = `Offer Extended: ${candidate.name}`;
-        activityDetail = `Offer package extended to ${candidate.name} for ${requisitionTitle || 'position'}.`;
-        activityBadge = 'Offered';
       } else if (newStage === 'Joined') {
         activityTitle = `Candidate Joined: ${candidate.name}`;
         activityDetail = `${candidate.name} confirmed as Joined the team. Requisition successfully fulfilled.`;
@@ -1304,7 +1300,7 @@ export default function PipelinePage() {
     let movedCandidate: PipelineCandidate | undefined;
     if (existingCandidate) {
       const newDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
-        ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(newStage)
+        ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Joined'].includes(newStage)
           ? 'SUBMIT'
           : (existingCandidate.decision || 'REVIEW');
       movedCandidate = { ...existingCandidate, stage: newStage, decision: newDecision };
@@ -1314,7 +1310,7 @@ export default function PipelinePage() {
       const updated = current.map(candidate => {
         if (candidate.id !== candidateId) return candidate;
         const newDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
-          ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(newStage)
+          ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Joined'].includes(newStage)
             ? 'SUBMIT'
             : (candidate.decision || 'REVIEW');
         const nextCand = { ...candidate, stage: newStage, decision: newDecision };
@@ -1741,7 +1737,7 @@ export default function PipelinePage() {
                             </div>
 
                             {/* ── Multi-Round Progress Tracker & History Trigger ── */}
-                            {['Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(stage) && (() => {
+                            {['Round 1', 'Round 2', 'Round 3', 'Selected', 'Joined'].includes(stage) && (() => {
                               const cid = candidate.id.toLowerCase();
                               const cname = candidate.name.toLowerCase();
                               const history = candidateRoundHistory[cid] || candidateRoundHistory[cname] || [];
@@ -1755,9 +1751,9 @@ export default function PipelinePage() {
                               const r2Interview = interviews.find(i => isRound2(i.round));
                               const r3Interview = interviews.find(i => isRound3(i.round));
 
-                              const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(stage);
-                              const isPastR2 = ['Round 3', 'Selected', 'Offered', 'Joined'].includes(stage);
-                              const isPastR3 = ['Selected', 'Offered', 'Joined'].includes(stage);
+                              const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Joined'].includes(stage);
+                              const isPastR2 = ['Round 3', 'Selected', 'Joined'].includes(stage);
+                              const isPastR3 = ['Selected', 'Joined'].includes(stage);
                               const hasHistory = history.length > 0;
 
                               return (
@@ -2340,9 +2336,9 @@ export default function PipelinePage() {
         const r2Interview = historyInterviews.find(i => isRound2(i.round));
         const r3Interview = historyInterviews.find(i => isRound3(i.round));
 
-        const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
-        const isPastR2 = ['Round 3', 'Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
-        const isPastR3 = ['Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR2 = ['Round 3', 'Selected', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR3 = ['Selected', 'Joined'].includes(selectedHistoryCandidate.stage);
 
         return (
           <div
