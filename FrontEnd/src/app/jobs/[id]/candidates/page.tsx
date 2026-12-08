@@ -942,13 +942,13 @@ export default function JobCandidatesPage() {
           } catch {}
         }
         if (Array.isArray(pipeList)) {
-          const newStage = 'Screening';
+          const newStage = 'Screened';
           const existingIdx = pipeList.findIndex(c => c.id === candidateId || (targetCand?.name && c.name === targetCand.name));
           if (existingIdx >= 0) {
             const curStage = pipeList[existingIdx]?.stage;
             pipeList[existingIdx] = {
               ...pipeList[existingIdx],
-              stage: curStage && curStage !== 'Screening' ? curStage : newStage,
+              stage: curStage && curStage !== 'Screening' && curStage !== 'Screened' ? curStage : newStage,
               decision: newDecision,
             };
           } else if (targetCand) {

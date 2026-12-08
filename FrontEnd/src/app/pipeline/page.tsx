@@ -9,7 +9,7 @@ import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import ClientSubmissionDossierModal, { SubmissionDossierData } from '@/components/ClientSubmissionDossierModal';
 
 type PipelineStage =
-  | 'Screening'
+  | 'Screened'
   | 'Shortlisted'
   | 'Recruiter Name'
   | 'Round 1 Phase'
@@ -130,7 +130,7 @@ const STORAGE_KEY = 'tasknera_recruitment_pipeline_v1';
 const INTERVIEW_STORAGE_KEY = 'tasknera_interviews_frontend_v1';
 
 const stages: PipelineStage[] = [
-  'Screening',
+  'Screened',
   'Shortlisted',
   'Recruiter Name',
   'Round 1 Phase',
@@ -298,7 +298,12 @@ export default function PipelinePage() {
           }>('/pipeline/candidates', {}, token);
 
           if (pipeRes?.success && Array.isArray(pipeRes.candidates)) {
-            const cleanedPipeCandidates = pipeRes.candidates.filter((c) => !isDummyCandidate(c));
+            const cleanedPipeCandidates = pipeRes.candidates
+              .filter((c) => !isDummyCandidate(c))
+              .map((c) => ({
+                ...c,
+                stage: ((c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced' || !c.stage ? 'Screened' : c.stage) as PipelineStage,
+              }));
             const cleanedPipeIds = new Set(cleanedPipeCandidates.map((c) => String(c.id).toLowerCase()));
 
             // Purge any stale/dummy records from browser localStorage
@@ -536,10 +541,10 @@ export default function PipelinePage() {
               savedPipelineCandidatesList = parsed;
               for (const c of parsed) {
                 if (c && (c.id || c.name) && !DUMMY_IDS.has(c.id)) {
-                  // Legacy migrations: 'Sourced' -> 'Screening', 'Recruiter Screen' -> 'Recruiter Name'
+                  // Legacy migrations: 'Sourced' / 'Screening' -> 'Screened', 'Recruiter Screen' -> 'Recruiter Name'
                   const mappedStage =
-                    c.stage === 'Sourced'
-                      ? 'Screening'
+                    c.stage === 'Sourced' || c.stage === 'Screening'
+                      ? 'Screened'
                       : c.stage === 'Recruiter Screen'
                         ? 'Recruiter Name'
                         : c.stage;
@@ -553,8 +558,8 @@ export default function PipelinePage() {
               for (const [cId, cStage] of Object.entries(parsed)) {
                 if (!DUMMY_IDS.has(cId)) {
                   const mappedStage =
-                    cStage === 'Sourced'
-                      ? 'Screening'
+                    cStage === 'Sourced' || cStage === 'Screening'
+                      ? 'Screened'
                       : cStage === 'Recruiter Screen'
                         ? 'Recruiter Name'
                         : (cStage as PipelineStage);
@@ -607,18 +612,20 @@ export default function PipelinePage() {
         const requisitionTitle = jobMap.get(requisitionId) || c.jobTitle || undefined;
 
         // Stage placement rule:
-        // - Honored if explicitly updated by client in portal or moved by recruiter
-        // - All newly submitted candidates from Jobs & Requisitions start in "Screening"
+        // - Honored if explicitly updated by client in portal or moved by admin
+        // - All newly submitted candidates from Jobs & Requisitions start in "Screened"
         const savedStage = stageOverrides[id] || (name ? stageOverrides[name.toLowerCase().trim()] : undefined);
-        let stage: PipelineStage = 'Screening';
-        if (savedStage && savedStage !== 'Screening') {
+        const normalizedCandidateStage =
+          (c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced' ? 'Screened' : c.stage;
+        let stage: PipelineStage = 'Screened';
+        if (savedStage && savedStage !== 'Screened') {
           stage = savedStage;
-        } else if (c.stage && stages.includes(c.stage) && c.stage !== 'Screening') {
-          stage = c.stage;
+        } else if (normalizedCandidateStage && stages.includes(normalizedCandidateStage) && normalizedCandidateStage !== 'Screened') {
+          stage = normalizedCandidateStage;
         } else if (savedStage) {
           stage = savedStage;
         } else {
-          stage = 'Screening';
+          stage = 'Screened';
         }
 
         // Also merge any updated 30-field submission attributes saved from client portal or recruiter review
@@ -1824,26 +1831,6 @@ export default function PipelinePage() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 12H5m0 0 6 6m-6-6 6-6" />
                                 </svg>
                               </button>
-
-                              {/* Optional dossier review in Screening stage without auto-advancing */}
-                              {candidate.stage === 'Screening' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenDossierModal(candidate)}
-                                  className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold transition flex items-center justify-center gap-1 cursor-pointer truncate ${candidate.isRecruiterApproved
-                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                    : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                    }`}
-                                  title="Assigned Recruiter: Click to review and fill submission dossier"
-                                >
-                                  <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                                  </svg>
-                                  <span className="truncate">
-                                    {candidate.isRecruiterApproved ? 'Approved for Client ✓' : 'Review & Approve'}
-                                  </span>
-                                </button>
-                              )}
 
                               <button
                                 type="button"

@@ -3213,7 +3213,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
           candidateId,
           jobId: resolvedUuidJobId || jobId,
           decision: standardDecision,
-          stage: 'Screening',
+          stage: 'Screened',
           organizationId: existingCandidate?.organizationId || userOrgId,
           user: req.user,
           candidateData: {
@@ -3229,7 +3229,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
         candidateId,
         jobId,
         decision: standardDecision,
-        stage: 'Screening',
+        stage: 'Screened',
         organizationId: userOrgId,
         user: req.user,
         candidateData: {

@@ -157,7 +157,7 @@ const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): s
   if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW') return 'Round 1 Phase';
   if (s.includes('RECRUITER')) return 'Recruiter Name';
   if (s.includes('SHORTLIST') || s === 'SUBMIT') return 'Shortlisted';
-  return 'Screening';
+  return 'Screened';
 };
 
 const ADVANCED_UI_STAGES = new Set([
@@ -230,13 +230,16 @@ export async function syncCandidateToPipeline(params: {
     ? existingForOrg.details
     : {}) as Record<string, any>;
 
-  let nextStage = existingState.stage || 'Screening';
+  let nextStage = existingState.stage || 'Screened';
+  if (nextStage === 'Screening' || nextStage === 'Sourced') {
+    nextStage = 'Screened';
+  }
   if (ADVANCED_UI_STAGES.has(String(existingState.stage || '')) || existingState.stage === 'Shortlisted') {
     nextStage = existingState.stage;
   } else if (params.stage) {
-    nextStage = params.stage;
+    nextStage = params.stage === 'Screening' ? 'Screened' : params.stage;
   } else {
-    nextStage = 'Screening';
+    nextStage = 'Screened';
   }
 
   const dbStage = mapStageToDbStage(nextStage);
@@ -275,7 +278,7 @@ export async function syncCandidateToPipeline(params: {
       ...(normalizedDecision === 'SUBMIT'
         ? {
             candidateStatus: existingState.candidateStatus || 'Submitted',
-            screeningStatus: existingState.screeningStatus || 'Screening',
+            screeningStatus: existingState.screeningStatus === 'Screening' ? 'Screened' : (existingState.screeningStatus || 'Screened'),
           }
         : {}),
     },
@@ -401,7 +404,10 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
 
       // Never auto-advance stages from hiring activities, interviews, or scores;
       // only explicit Admin moves saved in savedState.stage move a candidate forward.
-      const uiStage = savedState.stage || 'Screening';
+      const uiStage =
+        savedState.stage === 'Screening' || savedState.stage === 'Sourced'
+          ? 'Screened'
+          : (savedState.stage || 'Screened');
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
@@ -537,7 +543,7 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
       payload: {
         candidateId: String(candidateId),
         requisitionId: targetJobId || requisitionId || 'other',
-        stage: stage || 'Screening',
+        stage: stage === 'Screening' ? 'Screened' : (stage || 'Screened'),
         ...(dossier && typeof dossier === 'object' ? dossier : {}),
         ...(notes !== undefined ? { notes } : {}),
       },
