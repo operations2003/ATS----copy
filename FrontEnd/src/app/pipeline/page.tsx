@@ -645,25 +645,11 @@ export default function PipelinePage() {
         const requisitionTitle = jobMap.get(requisitionId) || c.jobTitle || undefined;
 
         // Stage placement rule:
-        // - Honored if explicitly updated by client in portal or moved by admin
-        // - All newly submitted candidates from Jobs & Requisitions start in "Screened"
+        // - Only explicit Admin stage moves saved in stageOverrides advance beyond "Screened"
+        // - All newly submitted/parsed candidates start directly in "Screened"
         const savedStage = stageOverrides[id] || (name ? stageOverrides[name.toLowerCase().trim()] : undefined);
-        const normalizedCandidateStage =
-          (c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced'
-            ? 'Screened'
-            : (c.stage as string) === 'Round 1 Phase' || (c.stage as string) === 'Recruiter Name' || (c.stage as string) === 'Recruiter Screen'
-              ? 'Round 1'
-              : (c.stage as string) === 'Round 2 Phase'
-                ? 'Round 2'
-                : (c.stage as string) === 'Round 3 Phase'
-                  ? 'Round 3'
-                  : c.stage;
         let stage: PipelineStage = 'Screened';
-        if (savedStage && savedStage !== 'Screened') {
-          stage = savedStage;
-        } else if (normalizedCandidateStage && stages.includes(normalizedCandidateStage) && normalizedCandidateStage !== 'Screened') {
-          stage = normalizedCandidateStage;
-        } else if (savedStage) {
+        if (savedStage && stages.includes(savedStage)) {
           stage = savedStage;
         } else {
           stage = 'Screened';
@@ -1686,7 +1672,7 @@ export default function PipelinePage() {
             <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.18em] text-slate-500">Pipeline</p>
             <h1 className="text-3xl font-bold tracking-tight text-[#172033] sm:text-[34px]">Recruitment pipeline</h1>
             <p className="mt-1.5 text-sm text-slate-500 sm:text-base">
-              Move candidates through the hiring stages. All parsed CVs start directly in Screening.
+              Move candidates through the hiring stages. Submitted candidates start in Screened and only Admins can move them ahead.
             </p>
           </div>
           <label className="block w-full xl:w-[325px]">

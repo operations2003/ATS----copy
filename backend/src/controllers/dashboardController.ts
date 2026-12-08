@@ -335,13 +335,10 @@ export const getDashboardSummaryController = async (
       }
     }
 
-    // Evaluations: high match or SUBMIT moves to Shortlisted
+    // Evaluations stay in Screening until explicitly moved to Shortlisted by an Admin
     for (const e of (evalsData || [])) {
-      const s = e.atsScore ?? e.score;
       const cId = e.candidateId || e.id;
-      if (e.decision === 'SUBMIT' || (typeof s === 'number' && s >= 80)) {
-        updateStage(cId, 'Shortlisted');
-      } else if (!candStageMap.has(cId)) {
+      if (!candStageMap.has(cId)) {
         updateStage(cId, 'Screening');
       }
     }
@@ -354,7 +351,7 @@ export const getDashboardSummaryController = async (
       else if (st.includes('OFFER')) mapped = 'Offered';
       else if (st.includes('SELECT')) mapped = 'Selected';
       else if (st.includes('INTERVIEW')) mapped = 'Round 1 Phase';
-      else if (st.includes('SHORTLIST') || st.includes('TL_APPROVED') || (typeof a.match_score === 'number' && a.match_score >= 80)) mapped = 'Shortlisted';
+      else if (st.includes('SHORTLIST') || st.includes('TL_APPROVED')) mapped = 'Shortlisted';
       else if (st.includes('SOURCED') || st.includes('SCREEN') || st.includes('REVIEW')) mapped = 'Screening';
 
       if (mapped) updateStage(a.candidate_id, mapped);

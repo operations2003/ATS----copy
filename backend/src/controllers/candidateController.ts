@@ -509,7 +509,7 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
       const hasScore = typeof rawScore === 'number' && !isNaN(rawScore);
       const rawDbDecision = String(latestEval?.decision || c.decision || '').toUpperCase().trim();
       const rawAppStage = String(latestApp?.stage || '').toUpperCase().trim();
-      const isExplicitSubmit = rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT' || rawAppStage === 'SHORTLISTED' || rawAppStage === 'SENT_FOR_INTERVIEW' || rawAppStage === 'SELECTED';
+      const isExplicitSubmit = rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT';
       const isExplicitReject = rawDbDecision === 'REJECT' || rawAppStage === 'REJECTED';
       const evalDecision = isExplicitSubmit
         ? 'SUBMIT'
@@ -1513,7 +1513,6 @@ export async function evaluateAndEnrichCandidateRecord(
 
       const targetId = candidateRecord.id;
       if (targetJob?.id && targetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
-        const stage = finalScore >= 80 ? 'SHORTLISTED' : (finalScore >= 55 ? 'REVIEW' : 'REJECTED');
         await prisma.candidateApplication.upsert({
           where: {
             job_id_candidate_id: {
@@ -1521,8 +1520,8 @@ export async function evaluateAndEnrichCandidateRecord(
               candidate_id: targetId
             }
           },
-          update: { stage, match_score: finalScore, status: 'active' },
-          create: { job_id: targetJob.id, candidate_id: targetId, stage, match_score: finalScore, status: 'active' }
+          update: { match_score: finalScore, status: 'active' },
+          create: { job_id: targetJob.id, candidate_id: targetId, stage: 'SCREENING', match_score: finalScore, status: 'active' }
         }).catch(() => null);
       }
 

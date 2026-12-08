@@ -1413,17 +1413,16 @@ export const getCandidateEvaluationHistoryController = async (req: AuthRequest, 
 
             finalScore = centralResult.atsScore;
             matchLevel = centralResult.matchLevel;
-            stage = centralResult.recommendation === 'SUBMIT' ? 'SHORTLISTED' : (centralResult.recommendation === 'REVIEW' ? 'REVIEW' : 'REJECTED');
 
-            // Sync database record so single source of truth is always consistent
+            // Sync only score without auto-advancing pipeline stage
             prisma.candidateApplication.update({
               where: { id: app.id },
-              data: { match_score: finalScore, stage }
+              data: { match_score: finalScore }
             }).catch(() => null);
 
             prisma.evaluation.updateMany({
               where: { candidateId: candidate.id, jobId: app.job.id },
-              data: { score: finalScore, atsScore: finalScore, matchLevel, decision: stage }
+              data: { score: finalScore, atsScore: finalScore, matchLevel }
             }).catch(() => null);
           } catch (compErr) {
             console.warn('[Evaluation History] Score computation fallback:', compErr);
@@ -1468,8 +1467,8 @@ export const getCandidateEvaluationHistoryController = async (req: AuthRequest, 
             location: 'Remote',
             score: evalScore,
             matchLevel: evalData.matchLevel || (evalScore >= 80 ? 'STRONG MATCH' : 'GOOD MATCH'),
-            status: evalScore >= 80 ? 'SHORTLISTED' : 'REVIEW',
-            stage: evalScore >= 80 ? 'SHORTLISTED' : 'REVIEW',
+            status: 'REVIEW',
+            stage: 'SCREENING',
             date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
             evaluationId: evalData.evaluationId,
             alreadyEvaluated: true
@@ -1586,7 +1585,7 @@ export const getAvailableJobsForCandidateController = async (req: AuthRequest, r
         isAlreadyMatched: Boolean(app),
         isAlreadyEvaluated: isEvaluated,
         matchScore: score,
-        stage: userEval ? (score && score >= 80 ? 'SHORTLISTED' : 'REVIEW') : (app?.stage || 'SOURCED'),
+        stage: app?.stage || 'SOURCED',
         createdAt: j.created_at
       };
     });

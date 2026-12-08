@@ -156,7 +156,7 @@ const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): s
   if (s.includes('ROUND_3') || s.includes('ROUND 3')) return 'Round 3';
   if (s.includes('ROUND_2') || s.includes('ROUND 2')) return 'Round 2';
   if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW' || s.includes('RECRUITER')) return 'Round 1';
-  if (s.includes('SHORTLIST') || s === 'SUBMIT') return 'Shortlisted';
+  if (s.includes('SHORTLIST')) return 'Shortlisted';
   return 'Screened';
 };
 
@@ -230,16 +230,19 @@ export async function syncCandidateToPipeline(params: {
     ? existingForOrg.details
     : {}) as Record<string, any>;
 
-  let nextStage = existingState.stage || 'Screened';
-  if (nextStage === 'Screening' || nextStage === 'Sourced') {
-    nextStage = 'Screened';
-  }
-  if (ADVANCED_UI_STAGES.has(String(existingState.stage || '')) || existingState.stage === 'Shortlisted') {
+  const wasMovedByAdmin = Boolean(
+    existingState.movedByAdmin === true ||
+      (existingForOrg?.action === 'PIPELINE_UPDATED' && existingState.movedByAdmin !== false)
+  );
+
+  // Only Admin manual moves (savePipelineStageController) can advance past Screened.
+  // All automatic submissions/decisions/evaluations stay in 'Screened'.
+  let nextStage = 'Screened';
+  if (
+    wasMovedByAdmin &&
+    (ADVANCED_UI_STAGES.has(String(existingState.stage || '')) || existingState.stage === 'Shortlisted')
+  ) {
     nextStage = existingState.stage;
-  } else if (params.stage) {
-    nextStage = params.stage === 'Screening' ? 'Screened' : params.stage;
-  } else {
-    nextStage = 'Screened';
   }
 
   const dbStage = mapStageToDbStage(nextStage);
@@ -265,7 +268,7 @@ export async function syncCandidateToPipeline(params: {
   await upsertScopedJsonState({
     targetType: 'PIPELINE_CANDIDATE_STATE',
     targetId: candidateId,
-    action: normalizedDecision === 'SUBMIT' ? 'CANDIDATE_SUBMITTED_TO_PIPELINE' : 'PIPELINE_UPDATED',
+    action: normalizedDecision === 'SUBMIT' ? 'CANDIDATE_SUBMITTED_TO_PIPELINE' : 'CANDIDATE_PIPELINE_SYNCED',
     user: params.user,
     logicalOrgId,
     payload: {
@@ -275,10 +278,11 @@ export async function syncCandidateToPipeline(params: {
       requisitionId: targetJobId || rawJobId || existingState.requisitionId || 'other',
       decision: normalizedDecision,
       stage: nextStage,
+      movedByAdmin: wasMovedByAdmin,
       ...(normalizedDecision === 'SUBMIT'
         ? {
             candidateStatus: existingState.candidateStatus || 'Submitted',
-            screeningStatus: existingState.screeningStatus === 'Screening' ? 'Screened' : (existingState.screeningStatus || 'Screened'),
+            screeningStatus: 'Screened',
           }
         : {}),
     },
@@ -342,11 +346,13 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
 
     const jobById = new Map(jobs.map((j) => [j.id, j]));
     const pipelineStateByCand = new Map<string, any>();
+    const pipelineActionByCand = new Map<string, string>();
     for (const log of pipelineLogs) {
       const d = (log.details || {}) as any;
       const key = String(d.candidateId || log.targetId || '');
       if (key && !pipelineStateByCand.has(key)) {
         pipelineStateByCand.set(key, d);
+        pipelineActionByCand.set(key, String(log.action || ''));
       }
     }
 
@@ -402,9 +408,14 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       );
       const score = Number.isFinite(rawScore) ? Math.round(rawScore) : 0;
 
-      // Never auto-advance stages from hiring activities, interviews, or scores;
-      // only explicit Admin moves saved in savedState.stage move a candidate forward.
-      const rawSavedStage = String(savedState.stage || '').trim();
+      // Never auto-advance stages from hiring activities, interviews, scores, or submissions;
+      // only explicit Admin moves saved via savePipelineStageController (PIPELINE_UPDATED / movedByAdmin) move ahead.
+      const savedAction = pipelineActionByCand.get(c.id) || '';
+      const isAdminMoved = Boolean(
+        savedState.movedByAdmin === true ||
+          (savedAction === 'PIPELINE_UPDATED' && savedState.movedByAdmin !== false)
+      );
+      const rawSavedStage = isAdminMoved ? String(savedState.stage || '').trim() : '';
       const uiStage =
         !rawSavedStage || rawSavedStage === 'Screening' || rawSavedStage === 'Sourced'
           ? 'Screened'
@@ -551,6 +562,7 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
         candidateId: String(candidateId),
         requisitionId: targetJobId || requisitionId || 'other',
         stage: stage === 'Screening' ? 'Screened' : (stage || 'Screened'),
+        movedByAdmin: true,
         ...(dossier && typeof dossier === 'object' ? dossier : {}),
         ...(notes !== undefined ? { notes } : {}),
       },
