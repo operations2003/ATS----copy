@@ -1481,11 +1481,11 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       if (cand?.id) keys.push(`id:${cand.id}`);
       if (cand?.file_hash && String(cand.file_hash).trim()) keys.push(`hash:${String(cand.file_hash).trim().toLowerCase()}`);
       if (cand?.email && String(cand.email).includes('@')) keys.push(`email:${String(cand.email).trim().toLowerCase()}`);
-      const fn = normFileKey(cand?.resume_file_url || cand?.fileName);
-      if (fn) keys.push(`file:${fn}`);
-      const resolvedNm = resolveValidCandidateName(cand?.name, cand?.raw_text, cand?.resume_file_url).trim().toLowerCase();
-      if (resolvedNm.length > 2 && !['candidate', 'candidate profile', 'applicant', 'unknown'].includes(resolvedNm)) {
-        keys.push(`name:${resolvedNm}`);
+      const digits = String(cand?.phone || '').replace(/[^0-9]/g, '');
+      if (digits.length >= 7) keys.push(`phone:${digits.slice(-10)}`);
+      if ((!cand?.id || !/^[0-9a-f-]{36}$/i.test(cand.id)) && !cand?.file_hash && !cand?.email) {
+        const fn = normFileKey(cand?.resume_file_url || cand?.fileName);
+        if (fn) keys.push(`file:${fn}`);
       }
       return keys;
     };

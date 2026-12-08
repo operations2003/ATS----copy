@@ -18,12 +18,28 @@ import {
   formatNumericExperience,
   parseTenureStringToMonthsAndYears
 } from '../services/cvParsingService';
-import { evaluateCandidateAgainstRequirements } from '../services/evaluationService';
+import { evaluateCandidateAgainstRequirements, AiScoringFailedError } from '../services/evaluationService';
 import { calculateCentralizedATSScore } from '../services/centralizedATSScoringService';
+import {
+  ProcessingStage,
+  decodeUploadedFileName,
+  normalizeEmail,
+  normalizePhone,
+  normalizeResumeFilename,
+  withIdentityLock,
+  getIdempotentUploadResult,
+  saveIdempotentUploadResult,
+  persistResumeBinary,
+  loadResumeBinary,
+  updateCandidateProcessingStage,
+  resolveOrCreateCandidateInDb,
+  syncCandidateChildRelations,
+  scanAndCleanupDuplicateCandidates,
+} from '../services/candidateLifecycleService';
 import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluationController';
 import { getJobFromStoreOrDb, GLOBAL_JOB_STORE } from './jobController';
 import { getEffectiveSkills, deduplicateRequirements } from '../utils/requirementUtils';
-import { isSameOrg, buildOrgFilter } from '../utils/orgUtils';
+import { isSameOrg, buildOrgFilter, isUuid } from '../utils/orgUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
 import {
   getConsumedJdCount,
@@ -47,6 +63,9 @@ export interface CandidateRecord extends CandidateParsedProfile {
   source?: string;
   matchScore?: number;
   atsScore?: number;
+  processingStage?: ProcessingStage;
+  evaluationStatus?: 'completed' | 'failed';
+  scoringError?: string;
   decision?: string;
   recommendation?: string;
   matchLevel?: string;
@@ -460,6 +479,7 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
     })) || [],
     rawText: c.raw_text || '',
     parsingStatus: (c.parsing_status as any) || 'PARSED',
+    processingStage: (c.processing_stage as any) || ((c.parsing_status === 'FAILED') ? 'failed' : (c.evaluations?.length ? 'completed' : 'extracted')),
     errorMessage: c.error_message || undefined,
     validationErrors: [],
     parsingMetadata: {
@@ -488,12 +508,13 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
       const hasScore = typeof rawScore === 'number' && !isNaN(rawScore);
       const rawDbDecision = String(latestEval?.decision || c.decision || '').toUpperCase().trim();
       const rawAppStage = String(latestApp?.stage || '').toUpperCase().trim();
-      const evalDecision =
-        rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT' || rawAppStage === 'SHORTLISTED' || rawAppStage === 'SENT_FOR_INTERVIEW' || rawAppStage === 'SELECTED'
-          ? 'SUBMIT'
-          : rawDbDecision === 'REJECT' || rawAppStage === 'REJECTED'
-            ? 'REJECT'
-            : 'REVIEW';
+      const isExplicitSubmit = rawDbDecision === 'SUBMIT' || rawDbDecision === 'ACCEPT' || rawAppStage === 'SHORTLISTED' || rawAppStage === 'SENT_FOR_INTERVIEW' || rawAppStage === 'SELECTED';
+      const isExplicitReject = rawDbDecision === 'REJECT' || rawAppStage === 'REJECTED';
+      const evalDecision = isExplicitSubmit
+        ? 'SUBMIT'
+        : isExplicitReject
+          ? 'REJECT'
+          : 'REVIEW';
       return {
         matchScore: hasScore ? Math.round(rawScore) : undefined,
         atsScore: hasScore ? Math.round(rawScore) : undefined,
@@ -558,6 +579,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           raw_text: true,
           file_hash: true,
           parsing_status: true,
+          processing_stage: true,
           error_message: true,
           source: true,
           created_at: true,
@@ -607,7 +629,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
               status: true
             }
           }
-        },
+        } as any,
         orderBy: { created_at: 'desc' }
       });
 
@@ -753,6 +775,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         raw_text: true,
         file_hash: true,
         parsing_status: true,
+        processing_stage: true,
         error_message: true,
         source: true,
         created_at: true,
@@ -806,7 +829,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
             status: true
           }
         }
-      };
+      } as any;
 
       const combinedCands: any[] = [];
       const seenCandIds = new Set<string>();
@@ -871,9 +894,10 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       }).catch(() => []);
 
       for (const ev of evalMatches) {
-        if (ev.candidate && !seenCandIds.has(ev.candidate.id)) {
-          seenCandIds.add(ev.candidate.id);
-          combinedCands.push(ev.candidate);
+        const cand = (ev as any)?.candidate;
+        if (cand && cand.id && !seenCandIds.has(cand.id)) {
+          seenCandIds.add(cand.id);
+          combinedCands.push(cand);
         }
       }
 
@@ -1097,11 +1121,11 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         } catch { }
       }
 
-      const isFailed = c.parsingStatus === 'FAILED';
+      const isFailed = c.parsingStatus === 'FAILED' || c.processingStage === 'failed';
       const resolvedScore = !isFailed && typeof finalScore === 'number' ? Math.round(finalScore) : (!isFailed && typeof (c as any).matchScore === 'number' ? Math.round((c as any).matchScore) : undefined);
       const rawHumanDecision = String(decision || (c as any).decision || '').toUpperCase().trim();
       const resolvedDecision = isFailed
-        ? 'REJECT'
+        ? 'REVIEW'
         : rawHumanDecision === 'SUBMIT' || rawHumanDecision === 'ACCEPT'
           ? 'SUBMIT'
           : rawHumanDecision === 'REJECT'
@@ -1111,6 +1135,8 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
 
       return {
         ...c,
+        processingStage: c.processingStage || (isFailed ? 'failed' : (resolvedScore !== undefined ? 'completed' : 'extracted')),
+        evaluationStatus: isFailed ? 'failed' : (resolvedScore !== undefined ? 'completed' : undefined),
         matchScore: resolvedScore,
         atsScore: resolvedScore,
         matchLevel: resolvedLevel,
@@ -1367,9 +1393,17 @@ export async function evaluateAndEnrichCandidateRecord(
         title: jobTitle,
         client: jobClient,
         company: jobClient,
-        jd_text: targetJob?.jd_text || undefined,
+        jd_text: targetJob?.jd_text || targetJob?.original_jd || undefined,
+        normalized_jd: targetJob?.normalized_jd || targetJob?.normalizedJd || undefined,
         created_by: targetJob?.created_by || defaultUserId
       };
+
+      const candUuid = candidateRecord.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateRecord.id)
+        ? candidateRecord.id
+        : null;
+      if (candUuid) {
+        await updateCandidateProcessingStage(candUuid, 'scoring');
+      }
 
       const evalPayload = await evaluateCandidateAgainstRequirements(candidateRecord, jobData, reqs);
       const finalScore = evalPayload.overallScore ?? evalPayload.overallMatch ?? 0;
@@ -1386,86 +1420,94 @@ export async function evaluateAndEnrichCandidateRecord(
       (candidateRecord as any).decision = decision;
       (candidateRecord as any).recommendation = evalPayload.recommendation || decision;
       (candidateRecord as any).evaluation = evalPayload;
+      (candidateRecord as any).processingStage = 'completed';
+      (candidateRecord as any).evaluationStatus = 'completed';
+      (candidateRecord as any).errorMessage = undefined;
+      (candidateRecord as any).scoringError = undefined;
 
       // Save permanently to database with evaluatedBy attribution
-      try {
-        const evalOwner = (req as any).user?.userId || defaultUserId;
-        const orgId = (req as any).user?.organizationId || targetJob?.user?.organizationId || 'org-tasknera';
+      const evalOwner = (req as any).user?.userId || defaultUserId;
+      const orgId = (req as any).user?.organizationId || targetJob?.user?.organizationId || 'org-tasknera';
 
-        if (evalOwner) {
-          let dbJobRecord = targetJob;
-          if (!dbJobRecord?.id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dbJobRecord.id)) {
-            dbJobRecord = await prisma.job.findFirst({
-              where: {
+      if (evalOwner) {
+        let dbJobRecord = targetJob;
+        if (!dbJobRecord?.id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dbJobRecord.id)) {
+          dbJobRecord = await prisma.job.findFirst({
+            where: {
+              created_by: evalOwner,
+              position: jobTitle
+            }
+          }).catch(() => null);
+
+          if (!dbJobRecord) {
+            dbJobRecord = await prisma.job.create({
+              data: {
+                client: jobClient,
+                position: jobTitle,
+                organizationId: orgId,
                 created_by: evalOwner,
-                position: jobTitle
+                status: 'active'
               }
             }).catch(() => null);
-
-            if (!dbJobRecord) {
-              dbJobRecord = await prisma.job.create({
-                data: {
-                  client: jobClient,
-                  position: jobTitle,
-                  created_by: evalOwner,
-                  status: 'active'
-                }
-              }).catch(() => null);
-            }
-          }
-
-          let validCandId = candidateRecord.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateRecord.id) ? candidateRecord.id : null;
-          if (dbJobRecord?.id && validCandId) {
-            const existingCandidateEval = await prisma.evaluation.findFirst({
-              where: {
-                candidateId: validCandId,
-                jobId: dbJobRecord.id,
-                OR: [
-                  { evaluatedBy: evalOwner },
-                  { createdByUserId: evalOwner }
-                ]
-              }
-            });
-
-            if (existingCandidateEval) {
-              await prisma.evaluation.update({
-                where: { id: existingCandidateEval.id },
-                data: {
-                  score: finalScore,
-                  atsScore: evalPayload.atsScore ?? finalScore,
-                  matchLevel: evalPayload.matchLevel,
-                  mandatoryCompliance: complianceStr,
-                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                  decision,
-                  evaluatedBy: evalOwner,
-                  auditData: evalPayload as any,
-                  updatedAt: new Date()
-                }
-              }).catch(() => null);
-            } else {
-              await prisma.evaluation.create({
-                data: {
-                  candidateId: validCandId,
-                  jobId: dbJobRecord.id,
-                  candidateJobId: jobId,
-                  createdByUserId: evalOwner,
-                  evaluatedBy: evalOwner,
-                  organizationId: orgId,
-                  score: finalScore,
-                  atsScore: evalPayload.atsScore ?? finalScore,
-                  matchLevel: evalPayload.matchLevel,
-                  mandatoryCompliance: complianceStr,
-                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                  decision,
-                  status: 'COMPLETED',
-                  auditData: evalPayload as any
-                }
-              }).catch((err) => console.warn('[Evaluation DB Save Notice]:', err));
-            }
           }
         }
-      } catch (saveEvalErr) {
-        console.warn('[Evaluation Persistence Warning]:', saveEvalErr);
+
+        if (dbJobRecord?.id && candUuid) {
+          const existingCandidateEval = await prisma.evaluation.findFirst({
+            where: {
+              candidateId: candUuid,
+              OR: [
+                { jobId: dbJobRecord.id },
+                { candidateJobId: jobId }
+              ]
+            },
+            orderBy: { createdAt: 'desc' }
+          });
+
+          if (existingCandidateEval) {
+            await prisma.evaluation.update({
+              where: { id: existingCandidateEval.id },
+              data: {
+                score: finalScore,
+                atsScore: evalPayload.atsScore ?? finalScore,
+                matchLevel: evalPayload.matchLevel,
+                mandatoryCompliance: complianceStr,
+                mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+                decision,
+                status: 'COMPLETED',
+                evaluatedBy: evalOwner,
+                auditData: evalPayload as any,
+                updatedAt: new Date()
+              }
+            });
+          } else {
+            await prisma.evaluation.create({
+              data: {
+                candidateId: candUuid,
+                jobId: dbJobRecord.id,
+                candidateJobId: jobId,
+                createdByUserId: evalOwner,
+                evaluatedBy: evalOwner,
+                organizationId: orgId,
+                score: finalScore,
+                atsScore: evalPayload.atsScore ?? finalScore,
+                matchLevel: evalPayload.matchLevel,
+                mandatoryCompliance: complianceStr,
+                mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+                decision,
+                status: 'COMPLETED',
+                auditData: evalPayload as any
+              }
+            });
+          }
+        }
+      }
+
+      if (candUuid) {
+        await updateCandidateProcessingStage(candUuid, 'completed', {
+          errorMessage: null,
+          evaluatedAt: new Date(),
+        });
       }
 
       const targetId = candidateRecord.id;
@@ -1489,50 +1531,49 @@ export async function evaluateAndEnrichCandidateRecord(
         await markJdAsConsumed(targetJob.id, jobOrg, defaultUserId || undefined);
       }
     }
-  } catch (evalErr) {
-    console.warn('[CV Upload Automatic Evaluation Notice]:', evalErr);
+  } catch (evalErr: any) {
+    const errMsg = evalErr?.message || 'AI evaluation failed.';
+    console.warn('[CV Upload Automatic Evaluation Failed]:', errMsg);
+    (candidateRecord as any).processingStage = 'failed';
+    (candidateRecord as any).evaluationStatus = 'failed';
+    (candidateRecord as any).scoringError = errMsg;
+    (candidateRecord as any).errorMessage = errMsg;
+    // Preserve any existing score when retrying, or clear unverified score on fresh failure
+    const candUuid = candidateRecord.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateRecord.id)
+      ? candidateRecord.id
+      : null;
+    if (candUuid) {
+      await updateCandidateProcessingStage(candUuid, 'failed', {
+        errorMessage: errMsg,
+        preserveParsingStatusIfParsed: true,
+      });
+    }
+    if (evalErr instanceof AiScoringFailedError) {
+      throw evalErr;
+    }
   }
 
   return candidateRecord;
 }
 
 /**
- * Repairs multer's latin1-decoded UTF-8 filenames (e.g. "â€“" -> "–") and normalizes comparison keys.
- */
-function decodeUploadedFileName(rawName?: string | null): string {
-  const s = String(rawName || '').trim();
-  if (!s) return 'uploaded_cv.pdf';
-  if (/[\xC2-\xF4][\x80-\xBF]/.test(s)) {
-    try {
-      const decoded = Buffer.from(s, 'latin1').toString('utf8');
-      if (decoded && !decoded.includes('\uFFFD')) return decoded;
-    } catch { }
-  }
-  return s;
-}
-
-/**
- * Deduplicate candidate records across any shared identifier (id, fileHash, email, normalized fileName, non-generic name).
- * Merges matching entries so later authoritative records (e.g. DB rows) enrich/supersede earlier ones.
+ * Deduplicate candidate records across verified shared identifiers
+ * (id, fileHash, normalized email, normalized phone, normalized fileName).
+ * Never deduplicates by candidate name alone so distinct applicants with identical names remain separate.
  */
 function deduplicateCandidateRecords(records: CandidateRecord[]): CandidateRecord[] {
-  const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
-  const normalizeFile = (f?: string | null) => {
-    const decoded = decodeUploadedFileName(f).toLowerCase();
-    const asciiNorm = decoded.replace(/[^a-z0-9.]+/g, ' ').trim();
-    return asciiNorm && asciiNorm !== 'cv.pdf' ? asciiNorm : '';
-  };
-
   const keysFor = (c: CandidateRecord): string[] => {
     const keys: string[] = [];
     if (c.id) keys.push(`id:${c.id}`);
     if (c.fileHash && c.fileHash.trim()) keys.push(`hash:${c.fileHash.trim().toLowerCase()}`);
-    if (c.email && c.email.includes('@')) keys.push(`email:${c.email.trim().toLowerCase()}`);
-    const normFile = normalizeFile(c.fileName || (c as any).resume_file_url);
-    if (normFile) keys.push(`file:${normFile}`);
-    const cleanName = String(c.name || '').trim().toLowerCase();
-    if (cleanName.length > 2 && !genericNames.has(cleanName)) {
-      keys.push(`name:${cleanName}`);
+    const em = normalizeEmail(c.email);
+    if (em) keys.push(`email:${em}`);
+    const ph = normalizePhone(c.phone);
+    if (ph) keys.push(`phone:${ph}`);
+    // Legacy memory records lacking UUID & email/hash can fallback on non-generic file name
+    if ((!c.id || !/^[0-9a-f-]{36}$/i.test(c.id)) && !c.fileHash && !em && !ph) {
+      const normFile = normalizeResumeFilename(c.fileName || (c as any).resume_file_url);
+      if (normFile) keys.push(`file:${normFile}`);
     }
     return keys;
   };
@@ -1780,38 +1821,7 @@ function findStoredResumeBuffer(candidateId?: string, fileHash?: string | null, 
  * Persists child candidate records (skills, experiences, education) idempotently in Prisma.
  */
 async function persistCandidateChildRecords(targetId: string, record: CandidateParsedProfile): Promise<void> {
-  if (!targetId || targetId.length !== 36) return;
-  if (record.skills && record.skills.length > 0) {
-    await prisma.candidateSkill.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-    await prisma.candidateSkill.createMany({
-      data: record.skills.map(s => ({ candidate_id: targetId, skill: s })),
-    }).catch(() => null);
-  }
-  if (record.experience && record.experience.length > 0) {
-    await prisma.candidateExperience.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-    await prisma.candidateExperience.createMany({
-      data: record.experience.map(ex => ({
-        candidate_id: targetId,
-        company: ex.company || 'Company',
-        title: ex.title || 'Role',
-        duration: ex.duration || '',
-        description: ex.description || '',
-        start_date: ex.startDate || '',
-        end_date: ex.endDate || '',
-      })),
-    }).catch(() => null);
-  }
-  if (record.education && record.education.length > 0) {
-    await prisma.candidateEducation.deleteMany({ where: { candidate_id: targetId } }).catch(() => null);
-    await prisma.candidateEducation.createMany({
-      data: record.education.map(e => ({
-        candidate_id: targetId,
-        degree: e.degree || 'Degree',
-        institution: e.institution || 'Institution',
-        field: e.field || '',
-      })),
-    }).catch(() => null);
-  }
+  return syncCandidateChildRelations(targetId, record);
 }
 
 const RESUME_STORAGE_DIR = process.env.VERCEL
@@ -1862,6 +1872,16 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     const isPoolUpload = !paramJobId || paramJobId.toLowerCase() === 'pool' || paramJobId === 'all';
     const jobId = isPoolUpload ? 'pool' : paramJobId;
     const dbJobId = (!isPoolUpload && jobId && jobId !== 'pool' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) ? jobId : null;
+    const idempotencyKey = String(req.headers['x-idempotency-key'] || req.body?.uploadId || req.body?.idempotencyKey || '').trim();
+
+    if (idempotencyKey) {
+      const cachedResponse = await getIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId);
+      if (cachedResponse && cachedResponse.body) {
+        console.log(`[Idempotency Hit] Returning previous upload result for key=${idempotencyKey}`);
+        res.status(cachedResponse.status || 200).json({ ...cachedResponse.body, idempotentReplay: true });
+        return;
+      }
+    }
 
     // Verify job belongs to user's organization
     if (dbJobId) {
@@ -1912,7 +1932,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     // Filter existingCandidates by tenant organization
     existingCandidates = existingCandidates.filter(c => isSuperAdmin || (c.organizationId || 'org-tasknera') === userOrgId);
 
-    // Helper to process a single CV file with incremental persistence and evaluation
+    // Helper to process a single CV file with concurrency lock, centralized identity resolution, extraction, and evaluation
     const processSingleCvFile = async (file: Express.Multer.File): Promise<{
       candidate: CandidateRecord;
       candidateId: string;
@@ -1924,139 +1944,112 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       const fileHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
       const fileMd5 = crypto.createHash('md5').update(file.buffer).digest('hex');
 
-      console.log(`\n--- [Processing File] ${fileName} (${fileSize} bytes, Hash: ${fileHash.substring(0, 10)}) ---`);
+      return withIdentityLock([`org:${userOrgId}:file:${fileHash}`], async () => {
+        console.log(`\n--- [Processing File] ${fileName} (${fileSize} bytes, Hash: ${fileHash.substring(0, 10)}) ---`);
 
-      // Persist original file buffer immediately
-      if (file.buffer) {
-        persistOriginalResumeFile(file.buffer, fileName, undefined, fileHash);
-      }
+        if (file.buffer) {
+          persistOriginalResumeFile(file.buffer, fileName, undefined, fileHash);
+          await persistResumeBinary({
+            buffer: file.buffer,
+            fileName,
+            mimeType: fileMime,
+            fileHash,
+            orgId: userOrgId,
+            userId: defaultUserId || undefined,
+          });
+        }
 
-      // ── DUPLICATE CANDIDATE CHECK (FILE HASH / FILENAME / CLIENT VALIDATION) ──
-      const normalizedFileName = fileName.trim().toLowerCase();
-      const asciiFileName = normalizedFileName.replace(/[^a-z0-9.]+/g, ' ').trim();
-      let dbCandidateId: string | null = null;
+        const isValidProfile = (p: any): boolean => {
+          if (!p) return false;
+          const status = p.parsingStatus || p.status || p.parsing_status;
+          if (status === 'FAILED' || status === 'failed' || status === 'PROCESSING' || status === 'processing' || status === 'UPLOADED') return false;
+          const txt = p.rawText || p.raw_text || '';
+          const quality = validateCvTextQuality(txt);
+          return quality.isValid;
+        };
 
-      const isValidProfile = (p: any): boolean => {
-        if (!p) return false;
-        const status = p.parsingStatus || p.status || p.parsing_status;
-        if (status === 'FAILED' || status === 'failed' || status === 'PROCESSING' || status === 'processing' || status === 'UPLOADED') return false;
-        const txt = p.rawText || p.raw_text || '';
-        const quality = validateCvTextQuality(txt);
-        if (!quality.isValid) return false;
-        return true;
-      };
-
-      const genericNames = ['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv'];
-      const isGeneric = (n?: string | null): boolean => {
-        if (!n) return true;
-        const clean = n.trim().toLowerCase();
-        return clean.length <= 2 || genericNames.includes(clean);
-      };
-
-      let existingInJob: CandidateRecord | undefined = existingCandidates.find(c => {
-        const cNormFile = decodeUploadedFileName(c.fileName || (c as any).resume_file_url).toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim();
-        return (
-          (c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)) ||
-          (cNormFile && cNormFile === asciiFileName && (c.fileSize && c.fileSize !== 100000 ? c.fileSize === fileSize : true)) ||
-          (!isGeneric(c.name) && normalizedFileName.replace(/[^a-z0-9]/gi, '').includes((c.name || '').trim().toLowerCase().replace(/[^a-z0-9]/gi, '')) && (c.name || '').trim().length > 4)
+        // Fast-path exact fileHash match in memory or DB (only if already valid/parsed)
+        let existingInJob: CandidateRecord | undefined = existingCandidates.find(c =>
+          c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)
         );
-      });
+        if (existingInJob && !isValidProfile(existingInJob)) {
+          existingCandidates = existingCandidates.filter(c => c !== existingInJob);
+          CANDIDATE_STORE.set(jobId, existingCandidates);
+          existingInJob = undefined;
+        }
 
-      // If candidate in job previously failed, clear it out so it can be cleanly re-parsed with results
-      if (existingInJob && !isValidProfile(existingInJob)) {
-        existingCandidates = existingCandidates.filter(c => c !== existingInJob);
-        CANDIDATE_STORE.set(jobId, existingCandidates);
-        existingInJob = undefined;
-      }
-
-      let existingDbCandidate: any = null;
-      if (!existingInJob) {
-        try {
+        let existingDbCandidate: any = null;
+        if (!existingInJob) {
           existingDbCandidate = await prisma.candidate.findFirst({
             where: {
-              ...(isSuperAdmin ? {} : { organizationId: userOrgId }),
-              OR: [
-                { file_hash: fileHash },
-                { file_hash: fileMd5 },
-                { resume_file_url: fileName },
-                ...(file.originalname && file.originalname !== fileName ? [{ resume_file_url: file.originalname }] : [])
-              ]
-
+              ...(isSuperAdmin ? {} : { organizationId: { in: ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c', userOrgId] } }),
+              OR: [{ file_hash: fileHash }, { file_hash: fileMd5 }],
             },
-            include: {
-              applications: true,
-              experiences: true,
-              education: true,
-              skills: true,
-            }
-          });
-        } catch {
-          // Fallback to memory store if DB lookup fails
+            include: { applications: true, experiences: true, education: true, skills: true },
+          }).catch(() => null);
         }
-      }
 
-      // If existing DB candidate previously failed or has no text, re-parse with fresh file
-      if (existingDbCandidate && !isValidProfile(existingDbCandidate)) {
-        dbCandidateId = existingDbCandidate.id;
-        existingDbCandidate = null;
-      }
+        let dbCandidateId: string | null = null;
+        if (existingDbCandidate && !isValidProfile(existingDbCandidate)) {
+          dbCandidateId = existingDbCandidate.id;
+          existingDbCandidate = null;
+        }
 
-      // Authoritative source of truth: PostgreSQL database
-      const existingProfile = (existingDbCandidate && isValidProfile(existingDbCandidate)) ? {
-        id: existingDbCandidate.id,
-        jobId,
-        organizationId: userOrgId,
-        name: existingDbCandidate.name,
-        email: existingDbCandidate.email,
-        phone: existingDbCandidate.phone,
-        location: existingDbCandidate.location,
-        totalExperience: existingDbCandidate.total_experience,
-        relevantExperience: existingDbCandidate.total_experience,
-        currentTitle: existingDbCandidate.current_title,
-        currentCompany: existingDbCandidate.current_company,
-        summary: existingDbCandidate.summary,
-        professionalSummary: existingDbCandidate.summary,
-        skills: existingDbCandidate.skills?.map((s: any) => s.skill) || [],
-        technologies: existingDbCandidate.skills?.map((s: any) => s.skill) || [],
-        tools: [],
-        industries: [],
-        education: existingDbCandidate.education?.map((e: any) => ({
-          degree: e.degree,
-          institution: e.institution,
-          field: e.field,
-          year: e.start_year ? `${e.start_year}` : undefined,
-        })) || [],
-        certifications: [],
-        languages: [],
-        experience: existingDbCandidate.experiences?.map((ex: any) => ({
-          title: ex.title,
-          company: ex.company,
-          startDate: ex.start_date,
-          endDate: ex.end_date,
-          duration: ex.duration,
-          description: ex.description,
-        })) || [],
-        responsibilities: [],
-        achievements: [],
-        projects: [],
-        rawText: existingDbCandidate.raw_text || '',
-        parsingStatus: 'PARSED' as const,
-        validationErrors: [],
-        parsingMetadata: {
+        const existingProfile = (existingDbCandidate && isValidProfile(existingDbCandidate)) ? {
+          id: existingDbCandidate.id,
+          jobId,
+          organizationId: userOrgId,
+          name: existingDbCandidate.name,
+          email: existingDbCandidate.email,
+          phone: existingDbCandidate.phone,
+          location: existingDbCandidate.location,
+          totalExperience: existingDbCandidate.total_experience,
+          relevantExperience: existingDbCandidate.total_experience,
+          currentTitle: existingDbCandidate.current_title,
+          currentCompany: existingDbCandidate.current_company,
+          summary: existingDbCandidate.summary,
+          professionalSummary: existingDbCandidate.summary,
+          skills: existingDbCandidate.skills?.map((s: any) => s.skill) || [],
+          technologies: existingDbCandidate.skills?.map((s: any) => s.skill) || [],
+          tools: [],
+          industries: [],
+          education: existingDbCandidate.education?.map((e: any) => ({
+            degree: e.degree,
+            institution: e.institution,
+            field: e.field,
+            year: e.start_year ? `${e.start_year}` : undefined,
+          })) || [],
+          certifications: [],
+          languages: [],
+          experience: existingDbCandidate.experiences?.map((ex: any) => ({
+            title: ex.title,
+            company: ex.company,
+            startDate: ex.start_date,
+            endDate: ex.end_date,
+            duration: ex.duration,
+            description: ex.description,
+          })) || [],
+          responsibilities: [],
+          achievements: [],
+          projects: [],
+          rawText: existingDbCandidate.raw_text || '',
+          parsingStatus: 'PARSED' as const,
+          validationErrors: [],
+          parsingMetadata: {
+            fileName,
+            fileType: fileMime,
+            pageCount: 1,
+            extractionMethod: 'database-duplicate',
+            ocrUsed: false,
+            characterCount: (existingDbCandidate.raw_text || '').length,
+            wordCount: 0,
+          },
           fileName,
-          fileType: fileMime,
-          pageCount: 1,
-          extractionMethod: 'database-duplicate',
-          ocrUsed: false,
-          characterCount: (existingDbCandidate.raw_text || '').length,
-          wordCount: 0,
-        },
-        fileName,
-        fileSize,
-        fileHash,
-        uploadedAt: existingDbCandidate.created_at.toISOString(),
-        isDuplicate: true,
-      } : (existingInJob && isValidProfile(existingInJob) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existingInJob.id) ? existingInJob : null);
+          fileSize,
+          fileHash,
+          uploadedAt: existingDbCandidate.created_at.toISOString(),
+          isDuplicate: true,
+        } : (existingInJob && isValidProfile(existingInJob) && isUuid(existingInJob.id) ? existingInJob : null);
 
       if (existingProfile) {
         console.log(`[CV Processing] Existing CV detected for: ${fileName}.`);
@@ -2192,7 +2185,9 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         };
 
         // Automatically evaluate linked candidate against this job requisition!
-        await evaluateAndEnrichCandidateRecord(linkedRecord, jobId, req, defaultUserId);
+        await evaluateAndEnrichCandidateRecord(linkedRecord, jobId, req, defaultUserId).catch((err) => {
+          console.warn('[Linked Candidate Evaluation Notice]:', err?.message || err);
+        });
 
         existingCandidates.unshift(linkedRecord);
 
@@ -2216,31 +2211,8 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       }
 
       const candidateId = `cand-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-      // Step 0: Record initial candidate in Prisma database with status PROCESSING if not updating existing row
-      const dbJobId = (!isPoolUpload && jobId && jobId !== 'pool' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) ? jobId : null;
-      if (defaultUserId && !dbCandidateId) {
-        try {
-          const initialDbCand = await prisma.candidate.create({
-            data: {
-              job_id: dbJobId,
-              name: cleanFileNameForDisplay(fileName),
-              resume_file_url: fileName,
-              file_hash: fileHash,
-              parsing_status: 'PROCESSING',
-              created_by: defaultUserId,
-              organizationId: userOrgId,
-            }
-          });
-          dbCandidateId = initialDbCand.id;
-          console.log(`[Prisma DB] Stored initial candidate record ${dbCandidateId} (job_id: ${dbJobId || 'POOL'}) with status PROCESSING`);
-          if (file.buffer) {
-            persistOriginalResumeFile(file.buffer, fileName, dbCandidateId, fileHash);
-          }
-        } catch (dbInitErr) {
-          console.warn('[Prisma DB Init Notice] Initial candidate record creation bypassed:', dbInitErr);
-        }
-      }
+      // Extract & resolve identity strictly through resolveOrCreateCandidateInDb AFTER extraction
+      // so concurrent/duplicate uploads never create extra initial rows before email/phone/hash checks.
 
       try {
         // Step 1: Extract text via Python FastAPI Document processor
@@ -2388,184 +2360,70 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           fileName
         );
 
-        // Step 3b: Check if candidate already exists in current job by extracted details
-        const dupInJob = existingCandidates.find(ec =>
-          (structuredProfile.email && ec.email && ec.email.toLowerCase() === structuredProfile.email.toLowerCase()) ||
-          (structuredProfile.phone && ec.phone && ec.phone.replace(/[^0-9]/g, '') === structuredProfile.phone.replace(/[^0-9]/g, '') && structuredProfile.phone.length > 5) ||
-          (!isGeneric(structuredProfile.name) && !isGeneric(ec.name) && ec.name!.trim().toLowerCase() === structuredProfile.name!.trim().toLowerCase())
-        );
+        // Step 3b: Centralized Candidate Resolution & Creation (Email, Phone, SHA-256 Hash — never name alone)
+        const resolvedNameFallback = structuredProfile.name && !isInvalidCandidateName(structuredProfile.name)
+          ? structuredProfile.name.trim()
+          : cleanFileNameForDisplay(fileName);
 
-        if (dupInJob) {
-          console.log(`[CV Processing] Duplicate candidate profile detected in job for: ${structuredProfile.name}.`);
-          if (dbCandidateId) {
-            await prisma.candidate.delete({ where: { id: dbCandidateId } }).catch(() => null);
-          }
-
-          console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=duplicate`);
-          const dupRecord: CandidateRecord = {
-            ...dupInJob,
+        let finalDbId = dbCandidateId || candidateId;
+        if (defaultUserId) {
+          const resolution = await resolveOrCreateCandidateInDb({
+            organizationId: userOrgId,
             jobId,
-            isDuplicate: true,
-            parsingStatus: 'DUPLICATE' as any,
-            errorMessage: 'This CV is already uploaded to this JD.',
-            fileName,
-            fileSize,
+            createdBy: defaultUserId,
+            candidateId: dbCandidateId,
             fileHash,
-          };
+            fileMd5,
+            fileName,
+            source: 'bulk_upload',
+            profile: structuredProfile,
+            rawText,
+            processingStage: 'extracted',
+          });
 
-          if (files.length === 1) {
-            return {
-              candidate: dupRecord,
-              candidateId: dupInJob.id,
-              singleFileResponse: {
-                status: 200,
-                body: {
-                  status: 'duplicate',
-                  message: 'This CV is already uploaded to this JD.',
-                  isDuplicate: true,
-                  candidate: dupRecord,
-                  candidates: [dupRecord],
-                  allCandidates: existingCandidates,
-                }
-              }
+          finalDbId = resolution.candidate.id;
+
+          if (resolution.isDuplicateInTargetJob) {
+            const dupRecord: CandidateRecord = {
+              ...mapDbCandidateToRecord(resolution.candidate, jobId),
+              isDuplicate: true,
+              parsingStatus: 'DUPLICATE' as any,
+              errorMessage: 'This CV is already uploaded to this JD.',
+              fileName,
+              fileSize,
+              fileHash,
             };
-          }
-          return { candidate: dupRecord, candidateId: dupInJob.id };
-        }
-
-        // Check if candidate exists in Prisma DB for this user/client organization
-        if (structuredProfile.email || structuredProfile.phone) {
-          try {
-            const existingByEmailOrPhone = await prisma.candidate.findFirst({
-              where: {
-                AND: [
-                  ...(isSuperAdmin ? [] : [{ organizationId: userOrgId }]),
-                  {
-                    OR: [
-                      ...(structuredProfile.email ? [{ email: { equals: structuredProfile.email, mode: 'insensitive' as const } }] : []),
-                      ...(structuredProfile.phone ? [{ phone: structuredProfile.phone }] : [])
-                    ]
-                  }
-                ]
-              },
-              include: {
-                applications: true
-              }
-            });
-
-            if (existingByEmailOrPhone) {
-              const isLinkedToThisJob = existingByEmailOrPhone.job_id === jobId ||
-                (existingByEmailOrPhone.applications && existingByEmailOrPhone.applications.some((a: any) => a.job_id === jobId)) ||
-                existingCandidates.some(c => c.id === existingByEmailOrPhone.id || (c.email && c.email.toLowerCase() === structuredProfile.email?.toLowerCase()));
-
-              if (isLinkedToThisJob) {
-                console.log(`[CV Processing] Candidate already linked to this job (ID: ${existingByEmailOrPhone.id}).`);
-                if (dbCandidateId && dbCandidateId !== existingByEmailOrPhone.id) {
-                  await prisma.candidate.delete({ where: { id: dbCandidateId } }).catch(() => null);
-                }
-
-                const dupRecord: CandidateRecord = {
-                  id: existingByEmailOrPhone.id,
-                  jobId,
-                  organizationId: userOrgId,
-                  ...structuredProfile,
-                  isDuplicate: true,
-                  parsingStatus: 'DUPLICATE' as any,
-                  errorMessage: 'This CV is already uploaded to this JD.',
-                  fileName,
-                  fileSize,
-                  fileHash,
-                  uploadedAt: existingByEmailOrPhone.created_at.toISOString(),
-                };
-
-                console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=duplicate`);
-
-                if (files.length === 1) {
-                  return {
+            console.log(`[Batch Upload] jobId=${jobId} file=${fileName} status=duplicate outcome=${resolution.outcome}`);
+            if (files.length === 1) {
+              return {
+                candidate: dupRecord,
+                candidateId: finalDbId,
+                singleFileResponse: {
+                  status: 200,
+                  body: {
+                    status: 'duplicate',
+                    message: 'This CV is already uploaded to this JD.',
+                    isDuplicate: true,
                     candidate: dupRecord,
-                    candidateId: existingByEmailOrPhone.id,
-                    singleFileResponse: {
-                      status: 200,
-                      body: {
-                        status: 'duplicate',
-                        message: 'This CV is already uploaded to this JD.',
-                        isDuplicate: true,
-                        candidate: dupRecord,
-                        candidates: [dupRecord],
-                        allCandidates: existingCandidates,
-                      }
-                    }
-                  };
+                    candidates: [dupRecord],
+                    allCandidates: existingCandidates,
+                  }
                 }
-                return { candidate: dupRecord, candidateId: existingByEmailOrPhone.id };
-              } else {
-                // Allowed for this new JD! Link to this position without duplication
-                console.log(`[CV Processing] Candidate exists from another JD (ID: ${existingByEmailOrPhone.id}). Linking to new JD: ${jobId}`);
-                if (dbCandidateId && dbCandidateId !== existingByEmailOrPhone.id) {
-                  await prisma.candidate.delete({ where: { id: dbCandidateId } }).catch(() => null);
-                }
-                if (dbJobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existingByEmailOrPhone.id)) {
-                  await (prisma as any).candidateApplication.upsert({
-                    where: {
-                      job_id_candidate_id: {
-                        job_id: dbJobId,
-                        candidate_id: existingByEmailOrPhone.id
-                      }
-                    },
-                    update: { stage: 'PARSED', status: 'active' },
-                    create: { job_id: dbJobId, candidate_id: existingByEmailOrPhone.id, stage: 'PARSED', status: 'active' }
-                  }).catch(() => null);
-                }
-
-                const linkedRecord: CandidateRecord = {
-                  id: existingByEmailOrPhone.id,
-                  jobId,
-                  organizationId: userOrgId,
-                  ...structuredProfile,
-                  isDuplicate: false,
-                  parsingStatus: 'PARSED',
-                  fileName,
-                  fileSize,
-                  fileHash,
-                  uploadedAt: new Date().toISOString(),
-                };
-
-                await evaluateAndEnrichCandidateRecord(linkedRecord, jobId, req, defaultUserId);
-
-                existingCandidates.unshift(linkedRecord);
-
-                if (files.length === 1) {
-                  return {
-                    candidate: linkedRecord,
-                    candidateId: existingByEmailOrPhone.id,
-                    singleFileResponse: {
-                      status: 200,
-                      body: {
-                        status: 'success',
-                        message: 'Candidate added to this position successfully',
-                        isDuplicate: false,
-                        candidate: linkedRecord,
-                        candidates: [linkedRecord],
-                        allCandidates: existingCandidates,
-                      }
-                    }
-                  };
-                }
-                return { candidate: linkedRecord, candidateId: existingByEmailOrPhone.id };
-              }
+              };
             }
-          } catch (dupLookupErr) {
-            console.warn('[Duplicate Check] Email/Phone lookup note:', dupLookupErr);
+            return { candidate: dupRecord, candidateId: finalDbId };
           }
         }
 
         const actualUser = (req as any).user?.userId || (req as any).user?.id;
         const uploaderId = actualUser || defaultUserId || undefined;
         const newRecord: CandidateRecord = {
-          id: dbCandidateId || candidateId,
+          id: finalDbId,
           jobId,
           organizationId: userOrgId,
           ...structuredProfile,
+          name: resolvedNameFallback,
+          processingStage: 'extracted',
           fileName,
           fileSize,
           fileHash,
@@ -2575,111 +2433,39 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           source: 'bulk_upload',
         };
 
-        // Cache globally for duplicate detection across jobs
-        GLOBAL_CANDIDATES.set(fileHash, newRecord);
-        GLOBAL_CANDIDATES.set(newRecord.id, newRecord);
-
-        // Update / Persist full candidate metadata into Prisma database
-        try {
-          if (dbCandidateId) {
-            await (prisma as any).candidate.update({
-              where: { id: dbCandidateId },
-              data: {
-                name: newRecord.name,
-                email: newRecord.email,
-                phone: newRecord.phone,
-                location: newRecord.location,
-                total_experience: newRecord.totalExperience,
-                current_title: newRecord.currentTitle,
-                current_company: newRecord.currentCompany,
-                summary: newRecord.summary,
-                raw_text: rawText,
-                parsing_status: 'PARSED',
-                error_message: null,
-                source: 'bulk_upload',
-                organizationId: userOrgId,
-                job_id: dbJobId,
-                resume_file_url: fileName,
-              } as any
-            });
-
-            // Link candidate to job application record if job exists
-            const validJob = await prisma.job.findUnique({ where: { id: jobId } }).catch(() => null);
-            if (validJob) {
-              await prisma.candidateApplication.upsert({
-                where: {
-                  job_id_candidate_id: {
-                    job_id: validJob.id,
-                    candidate_id: dbCandidateId,
-                  }
-                },
-                update: {
-                  stage: 'PARSED',
-                  status: 'active',
-                },
-                create: {
-                  job_id: validJob.id,
-                  candidate_id: dbCandidateId,
-                  stage: 'PARSED',
-                  status: 'active',
-                }
-              }).catch(() => null);
-
-              await ensureInitialHiringActivity(validJob.id, dbCandidateId, userOrgId, req.user);
-            }
-          } else if (defaultUserId) {
-            const createdDbCand = await prisma.candidate.create({
-              data: {
-                job_id: jobId.includes('-') && jobId.length === 36 ? jobId : undefined,
-                name: newRecord.name,
-                email: newRecord.email,
-                phone: newRecord.phone,
-                location: newRecord.location,
-                total_experience: newRecord.totalExperience,
-                current_title: newRecord.currentTitle,
-                current_company: newRecord.currentCompany,
-                summary: newRecord.summary,
-                resume_file_url: fileName,
-                raw_text: rawText,
-                file_hash: fileHash,
-                parsing_status: 'PARSED',
-                created_by: defaultUserId,
-                organizationId: userOrgId,
-              }
-            });
-            newRecord.id = createdDbCand.id;
-            if (file.buffer) {
-              persistOriginalResumeFile(file.buffer, fileName, createdDbCand.id, fileHash);
-            }
-            const validJob = (dbJobId && await prisma.job.findUnique({ where: { id: dbJobId } }).catch(() => null)) || null;
-            if (validJob) {
-              await prisma.candidateApplication.upsert({
-                where: {
-                  job_id_candidate_id: {
-                    job_id: validJob.id,
-                    candidate_id: createdDbCand.id,
-                  }
-                },
-                update: { stage: 'PARSED', status: 'active' },
-                create: { job_id: validJob.id, candidate_id: createdDbCand.id, stage: 'PARSED', status: 'active' }
-              }).catch(() => null);
-              await ensureInitialHiringActivity(validJob.id, createdDbCand.id, userOrgId, req.user);
-            }
-          }
-
-          const targetId = dbCandidateId || newRecord.id;
-          await persistCandidateChildRecords(targetId, newRecord);
-        } catch (dbSaveErr) {
-          console.warn('[Prisma DB Save Notice] Candidate metadata stored in memory cache:', dbSaveErr);
+        if (file.buffer) {
+          persistOriginalResumeFile(file.buffer, fileName, newRecord.id, fileHash);
+          await persistResumeBinary({
+            buffer: file.buffer,
+            fileName,
+            mimeType: fileMime,
+            candidateId: newRecord.id,
+            fileHash,
+            orgId: userOrgId,
+            userId: uploaderId,
+          });
         }
 
-        // Automatically evaluate candidate against job requirements upon upload to requisition
+        await persistCandidateChildRecords(newRecord.id, newRecord);
+
+        if (dbJobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newRecord.id)) {
+          await ensureInitialHiringActivity(dbJobId, newRecord.id, userOrgId, req.user);
+        }
+
+        // Automatically evaluate candidate against job requirements ONLY AFTER extraction succeeded
         if (jobId && jobId !== 'pool') {
           try {
             await evaluateAndEnrichCandidateRecord(newRecord, jobId, req, defaultUserId);
-          } catch (evalErr) {
-            console.warn('[Evaluation Notice] Automatic evaluation error:', evalErr);
+          } catch (evalErr: any) {
+            // Preserve candidate record in DB with explicit failed stage — do NOT assign a fake score
+            newRecord.processingStage = 'failed';
+            newRecord.evaluationStatus = 'failed';
+            newRecord.scoringError = evalErr?.message || 'AI evaluation failed';
+            newRecord.errorMessage = newRecord.scoringError;
+            console.warn('[Evaluation Notice] Scoring failed (candidate saved for retry):', newRecord.scoringError);
           }
+        } else {
+          newRecord.processingStage = 'completed';
         }
 
         console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=success`);
@@ -2758,12 +2544,16 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         existingCandidates.unshift(errRecord);
         return { candidate: errRecord, candidateId: dbCandidateId || candidateId };
       }
+      }); // End withIdentityLock
     };
 
     // Single-file upload fast-path
     if (files.length === 1) {
       const singleResult = await processSingleCvFile(files[0]);
       if (singleResult.singleFileResponse) {
+        if (idempotencyKey) {
+          await saveIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId, singleResult.singleFileResponse, currentUserId);
+        }
         res.status(singleResult.singleFileResponse.status).json(singleResult.singleFileResponse.body);
         return;
       }
@@ -2771,18 +2561,22 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
       if (dbJobId) {
         markJdAsConsumed(dbJobId, userOrgId, currentUserId || undefined).catch(() => null);
       }
-      res.status(201).json({
+      const singleBody = {
         success: true,
         jobId,
         uploadedCount: 1,
         successfulCount: singleResult.candidate.parsingStatus === 'PARSED' ? 1 : 0,
-        failedCount: singleResult.candidate.parsingStatus === 'FAILED' ? 1 : 0,
+        failedCount: singleResult.candidate.parsingStatus === 'FAILED' || singleResult.candidate.processingStage === 'failed' ? 1 : 0,
         candidateIds: [singleResult.candidateId],
-        processingStatus: 'COMPLETED',
+        processingStatus: singleResult.candidate.processingStage === 'failed' ? 'FAILED' : 'COMPLETED',
         candidate: singleResult.candidate,
         candidates: [singleResult.candidate],
         allCandidates: existingCandidates
-      });
+      };
+      if (idempotencyKey) {
+        await saveIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId, { status: 201, body: singleBody }, currentUserId);
+      }
+      res.status(201).json(singleBody);
       return;
     }
 
@@ -2933,74 +2727,104 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
 
     let geminiRetryProfile: Partial<CandidateParsedProfile> | null = null;
     if (!candidate.rawText || candidate.rawText.length < 20) {
-      const storedBuffer = findStoredResumeBuffer(candidate.id, candidate.fileHash, candidate.fileName);
-      if (storedBuffer && (candidate.fileName || '').toLowerCase().endsWith('.pdf')) {
-        const pdfGemini = await extractCvFromPdfWithGemini(storedBuffer, candidate.fileName || 'resume.pdf');
+      const loaded = await loadResumeBinary(candidate.id, candidate.fileHash, candidate.fileName);
+      const storedBuffer = loaded?.buffer || findStoredResumeBuffer(candidate.id, candidate.fileHash, candidate.fileName);
+      const resolvedMime = loaded?.mimeType || candidate.parsingMetadata?.fileType || 'application/pdf';
+      const resolvedName = loaded?.fileName || candidate.fileName || 'resume.pdf';
+
+      if (storedBuffer) {
+        const pyRetry = await extractDocumentTextViaPython(storedBuffer, resolvedName, resolvedMime);
+        if (pyRetry.success && pyRetry.text && validateCvTextQuality(pyRetry.text).isValid) {
+          candidate.rawText = pyRetry.normalizedText || pyRetry.text;
+        }
+      }
+
+      if ((!candidate.rawText || !validateCvTextQuality(candidate.rawText).isValid) && storedBuffer && resolvedName.toLowerCase().endsWith('.pdf')) {
+        const pdfGemini = await extractCvFromPdfWithGemini(storedBuffer, resolvedName);
         if (pdfGemini.success && pdfGemini.profile) {
           geminiRetryProfile = pdfGemini.profile;
           const recoveredText = pdfGemini.rawText && pdfGemini.rawText.trim().length >= 25
             ? pdfGemini.rawText.trim()
-            : buildSyntheticCvTextFromProfile(pdfGemini.profile, candidate.fileName || 'resume.pdf');
+            : buildSyntheticCvTextFromProfile(pdfGemini.profile, resolvedName);
           if (recoveredText.trim().length >= 25) {
             candidate.rawText = recoveredText;
           }
         }
       }
       if (!candidate.rawText || candidate.rawText.length < 20) {
-        res.status(400).json({ error: 'Candidate has no readable resume text or stored PDF available for retry.' });
+        res.status(400).json({ error: 'Candidate has no readable resume text or stored CV binary available for retry.' });
         return;
       }
-    } else {
+    } else if (candidate.parsingStatus !== 'PARSED') {
       const geminiRes = await extractCvWithGemini(candidate.rawText, candidate.fileName || 'resume.pdf');
       if (geminiRes.success && geminiRes.profile) {
         geminiRetryProfile = geminiRes.profile;
       }
     }
 
-    const baseRecovered = extractStructuredCandidateFromText(candidate.rawText, candidate.fileName, {
-      fileType: candidate.parsingMetadata?.fileType || 'application/pdf',
-      pageCount: Math.max(1, candidate.parsingMetadata?.pageCount || 1),
-      extractionMethod: geminiRetryProfile ? 'retry-gemini-recovered' : 'retry-recovered',
-      ocrUsed: true,
-      characterCount: candidate.rawText.length,
-      wordCount: candidate.rawText.split(/\s+/).filter(Boolean).length,
-    });
-    const recovered = enrichProfileWithGeminiAndPython(
-      baseRecovered,
-      geminiRetryProfile,
-      null,
-      candidate.fileName || 'resume.pdf'
-    );
+    if (candidate.parsingStatus !== 'PARSED' || geminiRetryProfile) {
+      const baseRecovered = extractStructuredCandidateFromText(candidate.rawText, candidate.fileName, {
+        fileType: candidate.parsingMetadata?.fileType || 'application/pdf',
+        pageCount: Math.max(1, candidate.parsingMetadata?.pageCount || 1),
+        extractionMethod: geminiRetryProfile ? 'retry-gemini-recovered' : 'retry-recovered',
+        ocrUsed: true,
+        characterCount: candidate.rawText.length,
+        wordCount: candidate.rawText.split(/\s+/).filter(Boolean).length,
+      });
+      const recovered = enrichProfileWithGeminiAndPython(
+        baseRecovered,
+        geminiRetryProfile,
+        null,
+        candidate.fileName || 'resume.pdf'
+      );
 
-    Object.assign(candidate, {
-      ...recovered,
-      rawText: candidate.rawText,
-      parsingStatus: 'PARSED',
-      errorMessage: undefined,
-    });
+      Object.assign(candidate, {
+        ...recovered,
+        rawText: candidate.rawText,
+        parsingStatus: 'PARSED',
+        processingStage: 'extracted',
+        errorMessage: undefined,
+      });
 
-    if (isCandUuid) {
-      await prisma.candidate.update({
-        where: { id: candidateId },
-        data: {
-          name: candidate.name || undefined,
-          email: candidate.email || undefined,
-          phone: candidate.phone || undefined,
-          location: candidate.location || undefined,
-          total_experience: candidate.totalExperience || undefined,
-          current_title: candidate.currentTitle || undefined,
-          current_company: candidate.currentCompany || undefined,
-          summary: candidate.summary || undefined,
-          raw_text: candidate.rawText || undefined,
-          parsing_status: 'PARSED',
-          error_message: null,
-        },
-      }).catch(() => null);
-      await persistCandidateChildRecords(candidateId, candidate);
+      if (isCandUuid) {
+        await prisma.candidate.update({
+          where: { id: candidateId },
+          data: {
+            name: candidate.name || undefined,
+            email: candidate.email || undefined,
+            phone: candidate.phone || undefined,
+            location: candidate.location || undefined,
+            total_experience: candidate.totalExperience || undefined,
+            relevant_experience: candidate.relevantExperience || candidate.totalExperience || undefined,
+            current_title: candidate.currentTitle || undefined,
+            current_company: candidate.currentCompany || undefined,
+            summary: candidate.summary || undefined,
+            raw_text: candidate.rawText || undefined,
+            parsing_status: 'PARSED',
+            processing_stage: 'extracted',
+            error_message: null,
+          } as any,
+        }).catch(() => null);
+        await persistCandidateChildRecords(candidateId, candidate);
+      }
     }
 
     if (jobId && jobId !== 'pool') {
-      await evaluateAndEnrichCandidateRecord(candidate, jobId, req, req.user?.userId || req.user?.id || null).catch(() => null);
+      try {
+        await evaluateAndEnrichCandidateRecord(candidate, jobId, req, req.user?.userId || req.user?.id || null);
+      } catch (scoringErr: any) {
+        res.status(502).json({
+          success: false,
+          status: 'failed',
+          jobId,
+          candidate,
+          error: scoringErr?.message || 'AI scoring retry failed.',
+          retryable: true,
+        });
+        return;
+      }
+    } else {
+      candidate.processingStage = 'completed';
     }
 
     res.json({
@@ -3011,6 +2835,53 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
   } catch (error: any) {
     console.error('Error retrying candidate:', error);
     res.status(500).json({ error: 'Failed to retry candidate parsing' });
+  }
+};
+
+/**
+ * Preview detected duplicate candidates safely (dry-run mode, never groups by name alone).
+ * GET /api/candidates/duplicates/preview
+ */
+export const previewDuplicateCandidates = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerRole = req.user?.role || 'MEMBER';
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
+    const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const result = await scanAndCleanupDuplicateCandidates({
+      organizationId: userOrgId,
+      isSuperAdmin,
+      dryRun: true,
+    });
+    res.status(200).json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[Preview Duplicates Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to preview duplicate candidates' });
+  }
+};
+
+/**
+ * Merge and clean up verified duplicate candidate records safely (admin only, never deletes by name alone).
+ * POST /api/candidates/duplicates/cleanup
+ */
+export const cleanupDuplicateCandidates = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerRole = String(req.user?.role || 'MEMBER').toUpperCase();
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
+    if (!isSuperAdmin && callerRole !== 'ADMIN' && callerRole !== 'CLIENT_ADMIN') {
+      res.status(403).json({ error: 'Forbidden: Only administrators can run duplicate cleanup.' });
+      return;
+    }
+    const dryRun = req.body?.dryRun === true;
+    const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const result = await scanAndCleanupDuplicateCandidates({
+      organizationId: userOrgId,
+      isSuperAdmin,
+      dryRun,
+    });
+    res.status(200).json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[Cleanup Duplicates Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to clean up duplicate candidates' });
   }
 };
 
@@ -3397,9 +3268,8 @@ export async function findCandidateRecord(candidateId: string, jobId?: string, t
     }
   }
 
-  // 4. Check Prisma DB if candidateId is a valid UUID
-  const isCandidateUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateId);
-  if (isCandidateUuid) {
+  // 4. Check DB if candidateId is a valid UUID or MongoDB ObjectId
+  if (isUuid(candidateId)) {
     try {
       const dbCandidate = await prisma.candidate.findUnique({
         where: { id: candidateId },
@@ -3501,3 +3371,83 @@ export async function getAllCandidateRecords(userId?: string, organizationId?: s
 
   return result;
 }
+
+/**
+ * Download the original uploaded CV file for a candidate (binary from disk or MongoDB backup)
+ * GET /api/jobs/:jobId/candidates/:candidateId/cv
+ * GET /api/candidates/:candidateId/cv
+ */
+export const downloadCandidateCv = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const user = req.user;
+    if (!user || !user.userId) {
+      res.status(401).json({ error: 'Authentication required to download candidate CV' });
+      return;
+    }
+
+    const candidateId = String(req.params.candidateId || req.params.id || '').trim();
+    const jobId = req.params.jobId ? String(req.params.jobId).trim() : undefined;
+    if (!candidateId) {
+      res.status(400).json({ error: 'Candidate ID is required' });
+      return;
+    }
+
+    const isSuperAdmin = String(user.role || '').toUpperCase() === 'SUPER_ADMIN';
+    const userOrgId = user.organizationId || 'org-tasknera';
+
+    let dbCandidate: any = null;
+    if (isUuid(candidateId)) {
+      dbCandidate = await prisma.candidate.findUnique({
+        where: { id: candidateId },
+        select: {
+          id: true,
+          name: true,
+          organizationId: true,
+          file_hash: true,
+          resume_file_url: true,
+        },
+      }).catch(() => null);
+    }
+
+    const memCandidate = await findCandidateRecord(candidateId, jobId, isSuperAdmin ? undefined : userOrgId);
+    const resolvedOrg = dbCandidate?.organizationId || memCandidate?.organizationId || 'org-tasknera';
+
+    if (!dbCandidate && !memCandidate) {
+      res.status(404).json({ error: 'Candidate not found' });
+      return;
+    }
+
+    if (!isSuperAdmin && !isSameOrg(resolvedOrg, userOrgId)) {
+      res.status(403).json({ error: 'Unauthorized: Cannot download CV from another organization' });
+      return;
+    }
+
+    const fileHash = dbCandidate?.file_hash || memCandidate?.fileHash || null;
+    const rawFileName = dbCandidate?.resume_file_url || memCandidate?.fileName || null;
+    const decodedName = rawFileName ? decodeUploadedFileName(rawFileName) : null;
+
+    const loaded = await loadResumeBinary(candidateId, fileHash, decodedName);
+    if (!loaded || !loaded.buffer || loaded.buffer.length === 0) {
+      res.status(404).json({
+        error: 'Original uploaded CV file is not stored on the server for this candidate. Re-upload the CV to save a downloadable copy.',
+      });
+      return;
+    }
+
+    const finalFileName = decodeUploadedFileName(decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`);
+    const asciiSafeName = finalFileName.replace(/[^\w.\- ()]/g, '_');
+
+    res.setHeader('Content-Type', loaded.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Length', String(loaded.buffer.length));
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${asciiSafeName}"; filename*=UTF-8''${encodeURIComponent(finalFileName)}`
+    );
+    res.setHeader('X-Candidate-File-Name', asciiSafeName);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Candidate-File-Name');
+    res.status(200).send(loaded.buffer);
+  } catch (err: any) {
+    console.error('[Download Candidate CV Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to download candidate CV' });
+  }
+};

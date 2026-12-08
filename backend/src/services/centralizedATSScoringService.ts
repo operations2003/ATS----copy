@@ -52,15 +52,18 @@ import {
   classifyJobDomain,
   calculateProfessionalTenure,
 } from "./atsScoringEngine";
+import { calculateNonOverlappingExperienceMonths } from "./cvParsingService";
+import { getConfigurableScoringWeights, ScoringWeightsConfig } from "./geminiEvaluationService";
 
-export const CENTRALIZED_ATS_SCORING_VERSION = "6.0.0";
+export const CENTRALIZED_ATS_SCORING_VERSION = "7.0.0";
 
 export const ATS_WEIGHTS = {
-  CORE_SKILLS: 0.25,
-  EXPERIENCE: 0.22,
-  EDUCATION: 0.15,
-  MANDATORY: 0.28,
-  SEMANTIC: 0.1,
+  CORE_SKILLS: 0.30,
+  RELEVANT_EXPERIENCE: 0.25,
+  JD_MATCH: 0.20,
+  PREVIOUS_WORK_EXPERIENCE: 0.10,
+  EDUCATION_CERTIFICATIONS: 0.05,
+  OVERALL_PROFILE_RELEVANCE: 0.10,
 } as const;
 
 export interface CentralizedATSScoringInput {
@@ -113,6 +116,26 @@ export interface CentralizedATSScoringResult {
   finalScore: number;
   overallMatch: number;
   rawScore: number;
+  skillsMatch: number;
+  experienceMatch: number;
+  jobDescriptionMatch: number;
+  workExperienceMatch: number;
+  educationMatch: number;
+  profileRelevance: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+  experienceGaps: string[];
+  relevantExperience: string;
+  parameterExplanations: {
+    skillsMatch: string;
+    experienceMatch: string;
+    jobDescriptionMatch: string;
+    workExperienceMatch: string;
+    educationMatch: string;
+    profileRelevance: string;
+  };
+  summary: string;
+  status: "completed" | "failed";
   matchLevel: MatchTier;
   categoryScores: {
     coreSkills: number;
@@ -337,6 +360,10 @@ export function calculateCentralizedATSScore(
   let preferredWeightEarned = 0;
   let preferredCount = 0;
 
+  const matchedSkills: string[] = [];
+  const missingSkills: string[] = [];
+  const experienceGaps: string[] = [];
+
   // Process and evaluate each individual requirement
   for (let idx = 0; idx < effectiveReqs.length; idx++) {
     const req = effectiveReqs[idx];
@@ -380,6 +407,12 @@ export function calculateCentralizedATSScore(
       confidence: "EXPLICIT" | "STRONG_SEMANTIC" | "WEAK_INFERENCE";
       failureReason?: string;
     };
+    let capturedExpDetails: {
+      requiredExperience?: number;
+      candidateRelevantExperience?: number;
+      experienceGap?: number;
+      experienceStatus?: string;
+    } | undefined;
 
     // 1. Experience Requirements
     if (isCategoryExperience || hasYearsExplicit) {
@@ -398,23 +431,48 @@ export function calculateCentralizedATSScore(
         confidence: expRes.confidence,
         failureReason: expRes.failureReason,
       };
+      capturedExpDetails = {
+        requiredExperience: expRes.requiredYears,
+        candidateRelevantExperience: expRes.candidateYears,
+        experienceGap: expRes.gap,
+        experienceStatus: expRes.status,
+      };
+      if (expRes.gap > 0) {
+        experienceGaps.push(`${reqText}: Candidate has ${expRes.candidateYears} yrs vs ${expRes.requiredYears} yrs required (gap: ${expRes.gap} yrs).`);
+      }
 
       expWeightTotal += weight;
       expWeightEarned += STATUS_SCORE_MAP[evalResult.status] * weight;
     }
-    // 2. Education Requirements
+    // 2. Education & Certifications Requirements
     else if (
       catLower.includes("education") ||
+      catLower.includes("certif") ||
       reqLower.includes("degree") ||
       reqLower.includes("bachelor") ||
       reqLower.includes("master") ||
       reqLower.includes("b.tech") ||
-      reqLower.includes("b.e")
+      reqLower.includes("b.e") ||
+      reqLower.includes("certif")
     ) {
-      evalResult = evaluateEducationRequirement(
+      const eduCheck = evaluateEducationRequirement(
         normalizedCandidate.education || [],
         reqText,
       );
+      const certList = (normalizedCandidate.certifications || []).map((c: any) =>
+        typeof c === "string" ? c : c?.name || ""
+      ).filter(Boolean);
+      const certMatched = (catLower.includes("certif") || reqLower.includes("certif")) && certList.some((ct) =>
+        reqLower.split(/\W+/).some((tok) => tok.length > 2 && ct.toLowerCase().includes(tok))
+      );
+      evalResult = certMatched && eduCheck.status !== "MATCHED"
+        ? {
+            status: "MATCHED",
+            evidence: `Verified certification: ${certList.join(", ")}`,
+            source: "Candidate Certifications",
+            confidence: "EXPLICIT",
+          }
+        : eduCheck;
       eduWeightTotal += weight;
       eduWeightEarned += STATUS_SCORE_MAP[evalResult.status] * weight;
     }
@@ -463,6 +521,12 @@ export function calculateCentralizedATSScore(
         !evalResult.evidence.includes(semHit.candidateEvidence)
       ) {
         evalResult.evidence = `${evalResult.evidence} | Semantic quote: "${semHit.candidateEvidence}"`;
+      }
+
+      if (evalResult.status === "MATCHED" || evalResult.status === "PARTIAL") {
+        matchedSkills.push(reqText);
+      } else {
+        missingSkills.push(reqText);
       }
 
       skillWeightTotal += weight;
@@ -540,126 +604,146 @@ export function calculateCentralizedATSScore(
             ? "Medium"
             : "Low",
       failureReason: evalResult.failureReason,
+      ...(capturedExpDetails ? { experienceDetails: capturedExpDetails } : {}),
     });
   }
 
   // ==========================================================================
-  // CALCULATE 5 CATEGORY SCORES (0 - 100)
+  // CALCULATE CONFIGURABLE 6-PARAMETER WEIGHTED SCORE (TOTAL = 100%)
+  // Weights: 30% Skills, 25% Relevant Exp, 20% JD Match, 10% Work History, 5% Edu/Certs, 10% Profile Relevance
   // ==========================================================================
+  const configuredWeights: ScoringWeightsConfig = getConfigurableScoringWeights();
 
-  // 1. CORE SKILLS (25%)
-  let coreSkillsScore: number;
+  // 1. TECHNICAL SKILLS MATCH (30%)
+  let skillsMatch: number;
   if (skillWeightTotal > 0) {
-    coreSkillsScore = Math.round((skillWeightEarned / skillWeightTotal) * 100);
+    skillsMatch = Math.round((skillWeightEarned / skillWeightTotal) * 100);
   } else {
-    // If no explicit skill requirements, verify general candidate skills presence
     const candSkills = normalizedCandidate.skills || [];
-    coreSkillsScore =
-      candSkills.length >= 5 ? 85 : candSkills.length > 0 ? 65 : 40;
+    skillsMatch = candSkills.length >= 6 ? 70 : candSkills.length >= 2 ? 50 : 20;
   }
-  coreSkillsScore = Math.min(100, Math.max(0, coreSkillsScore));
+  skillsMatch = Math.min(100, Math.max(0, skillsMatch));
 
-  // 2. EXPERIENCE (22%)
-  let experienceScore: number;
+  // Non-overlapping verified candidate tenure
+  const nonOverlap = Array.isArray(normalizedCandidate.experience) && normalizedCandidate.experience.length > 0
+    ? calculateNonOverlappingExperienceMonths(
+        normalizedCandidate.experience.map((e) => ({
+          title: e.title || "",
+          company: e.company || "",
+          startDate: e.startDate,
+          endDate: e.endDate,
+          duration: e.duration || "",
+        }))
+      )
+    : { totalMonths: 0 };
+  const verifiedCareerYears = Math.max(
+    normalizedCandidate.totalExperienceYears || 0,
+    parseFloat((nonOverlap.totalMonths / 12).toFixed(1)),
+    calculateProfessionalTenure(normalizedCandidate)
+  );
+
+  // 2. RELEVANT EXPERIENCE (25%)
+  let experienceMatch: number;
   if (expWeightTotal > 0) {
-    experienceScore = Math.round((expWeightEarned / expWeightTotal) * 100);
+    experienceMatch = Math.round((expWeightEarned / expWeightTotal) * 100);
   } else {
-    // Fallback: evaluate total professional career years vs standard baseline (3.0 yrs)
-    // No explicit numeric experience requirement in JD.
-    // Do not invent an experience threshold.
-
-    experienceScore = 100;
-
     warnings.push(
-      "No explicit numeric experience requirement was extracted from the JD. Experience scoring was not applied.",
+      "No explicit numeric experience requirement was extracted from the JD. Evaluated from verified career tenure."
     );
+    experienceMatch = verifiedCareerYears >= 3 ? 75 : verifiedCareerYears >= 1 ? 55 : verifiedCareerYears > 0 ? 40 : 20;
   }
-  experienceScore = Math.min(100, Math.max(0, experienceScore));
+  experienceMatch = Math.min(100, Math.max(0, experienceMatch));
 
-  // 3. EDUCATION (15%)
-  let educationScore: number;
-  if (eduWeightTotal > 0) {
-    educationScore = Math.round((eduWeightEarned / eduWeightTotal) * 100);
-  } else {
-    // If education is not mentioned in JD: Rule: DO NOT penalize candidate -> 100%
-    educationScore = 100;
-  }
-  educationScore = Math.min(100, Math.max(0, educationScore));
-
-  // 4. MANDATORY REQUIREMENTS (28%)
-  let mandatoryScore: number;
-  if (mandatoryWeightTotal > 0) {
-    mandatoryScore = Math.round(
-      (mandatoryWeightEarned / mandatoryWeightTotal) * 100,
-    );
-  } else {
-    // If no mandatory constraints exist in JD -> 100%
-    mandatoryScore = 100;
-  }
-  mandatoryScore = Math.min(100, Math.max(0, mandatoryScore));
-
-  const mandatoryCompliancePct =
-    mandatoryCount > 0
-      ? Math.round((mandatoryMetCount / mandatoryCount) * 100)
-      : 100;
-
-  // 5. SEMANTIC / CONTEXT MATCH (10%)
-  // Measures distinctive domain keywords overlap between candidate text and JD position/text
-  let semanticScore = 0;
+  // 3. JOB DESCRIPTION MATCH (20%)
+  let jobDescriptionMatch = 0;
   if (hasDomainMismatch) {
-    semanticScore = 0;
+    jobDescriptionMatch = 10;
   } else {
     const jdKeywords = `${jobPosition} ${job.jd_text || ""}`
       .split(/\s+/)
       .map((w) => w.replace(/[^a-zA-Z0-9]/g, "").toLowerCase())
       .filter((w) => w.length > 3 && !GENERIC_STOP_WORDS.has(w));
-
     const uniqueJdKeywords = Array.from(new Set(jdKeywords));
-    const candFullText =
-      `${normalizedCandidate.currentTitle || ""} ${normalizedCandidate.summary || ""} ${normalizedCandidate.rawText || ""} ${(normalizedCandidate.skills || []).join(" ")}`.toLowerCase();
+    const candFullText = `${normalizedCandidate.currentTitle || ""} ${normalizedCandidate.summary || ""} ${normalizedCandidate.rawText || ""} ${(normalizedCandidate.skills || []).join(" ")}`.toLowerCase();
 
+    let kwRatioPct = 0;
     if (uniqueJdKeywords.length > 0) {
       let overlapCount = 0;
       for (const kw of uniqueJdKeywords) {
-        if (
-          new RegExp(
-            `\\b${kw.replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, "\\$&")}\\b`,
-            "i",
-          ).test(candFullText)
-        ) {
+        if (new RegExp(`\\b${kw.replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, "\\$&")}\\b`, "i").test(candFullText)) {
           overlapCount++;
         }
       }
-      semanticScore = Math.min(
-        100,
-        Math.round((overlapCount / uniqueJdKeywords.length) * 100),
-      );
+      kwRatioPct = Math.round((overlapCount / uniqueJdKeywords.length) * 100);
     } else {
-      semanticScore = 75;
+      kwRatioPct = reqResults.length > 0
+        ? Math.round((reqResults.filter((r) => r.status === "MATCHED").length / reqResults.length) * 100)
+        : 40;
     }
+    const reqCoveragePct = reqResults.length > 0
+      ? Math.round(reqResults.reduce((acc, r) => acc + r.score, 0) / reqResults.length)
+      : kwRatioPct;
+    jobDescriptionMatch = Math.min(100, Math.max(0, Math.round(kwRatioPct * 0.45 + reqCoveragePct * 0.55)));
   }
 
-  // 6. PREFERRED BONUS (+5 or +3 or +0)
-  let preferredBonus = 0;
-  if (preferredWeightTotal > 0) {
-    const preferredRatio = preferredWeightEarned / preferredWeightTotal;
-    if (preferredRatio >= 0.75) {
-      preferredBonus = 5;
-    } else if (preferredRatio >= 0.4) {
-      preferredBonus = 3;
-    }
+  // 4. PREVIOUS WORK EXPERIENCE QUALITY (10%)
+  const expEntries = Array.isArray(normalizedCandidate.experience) ? normalizedCandidate.experience : [];
+  let workExperienceMatch = 25;
+  if (expEntries.length > 0) {
+    const jobTokens = jobPosition.toLowerCase().split(/\W+/).filter((t) => t.length > 2 && !GENERIC_STOP_WORDS.has(t));
+    const roleMatches = expEntries.filter((ex) => {
+      const hay = `${ex.title || ""} ${ex.description || ""}`.toLowerCase();
+      return jobTokens.some((tok) => hay.includes(tok));
+    }).length;
+    const baseHistory = Math.min(70, 35 + expEntries.length * 12);
+    const alignmentBonus = roleMatches > 0 ? Math.min(30, Math.round((roleMatches / expEntries.length) * 30)) : 0;
+    workExperienceMatch = Math.min(100, baseHistory + alignmentBonus);
+  } else if (verifiedCareerYears > 0) {
+    workExperienceMatch = Math.min(75, 35 + Math.round(verifiedCareerYears * 10));
   }
+
+  // 5. EDUCATION & CERTIFICATIONS (5%)
+  let educationMatch: number;
+  if (eduWeightTotal > 0) {
+    educationMatch = Math.round((eduWeightEarned / eduWeightTotal) * 100);
+  } else {
+    const hasEdu = (normalizedCandidate.education || []).length > 0;
+    const hasCert = (normalizedCandidate.certifications || []).length > 0;
+    educationMatch = hasEdu && hasCert ? 85 : hasEdu ? 70 : hasCert ? 60 : 30;
+  }
+  educationMatch = Math.min(100, Math.max(0, educationMatch));
+
+  // 6. OVERALL PROFILE RELEVANCE (10%)
+  const titleWords = `${normalizedCandidate.currentTitle || ""} ${normalizedCandidate.summary || ""}`.toLowerCase();
+  const jdPosTokens = jobPosition.toLowerCase().split(/\W+/).filter((t) => t.length > 2 && !GENERIC_STOP_WORDS.has(t));
+  const titleMatchCount = jdPosTokens.filter((t) => titleWords.includes(t)).length;
+  const titleAlignmentPct = jdPosTokens.length > 0 ? Math.round((titleMatchCount / jdPosTokens.length) * 100) : 50;
+  const mandatoryCompliancePct = mandatoryCount > 0 ? Math.round((mandatoryMetCount / mandatoryCount) * 100) : Math.round((skillsMatch + experienceMatch) / 2);
+  const profileRelevance = hasDomainMismatch
+    ? 5
+    : Math.min(100, Math.max(0, Math.round(titleAlignmentPct * 0.4 + mandatoryCompliancePct * 0.6)));
+
+  const mandatoryScore = mandatoryCount > 0
+    ? Math.min(100, Math.max(0, Math.round((mandatoryWeightEarned / mandatoryWeightTotal) * 100)))
+    : Math.round((skillsMatch + experienceMatch) / 2);
+
+  const coreSkillsScore = skillsMatch;
+  const experienceScore = experienceMatch;
+  const educationScore = educationMatch;
+  const semanticScore = jobDescriptionMatch;
+  const preferredBonus = 0;
 
   // ==========================================================================
-  // CENTRAL SCORE FORMULA (Mathematical Combination)
+  // CENTRAL SCORE FORMULA (Configurable Weights Totaling 100%)
   // ==========================================================================
   const rawWeightedScore =
-    coreSkillsScore * ATS_WEIGHTS.CORE_SKILLS +
-    experienceScore * ATS_WEIGHTS.EXPERIENCE +
-    educationScore * ATS_WEIGHTS.EDUCATION +
-    mandatoryScore * ATS_WEIGHTS.MANDATORY +
-    semanticScore * ATS_WEIGHTS.SEMANTIC +
-    preferredBonus;
+    (skillsMatch * configuredWeights.technicalSkills +
+      experienceMatch * configuredWeights.relevantExperience +
+      jobDescriptionMatch * configuredWeights.jobDescriptionMatch +
+      workExperienceMatch * configuredWeights.previousWorkExperience +
+      educationMatch * configuredWeights.educationAndCertifications +
+      profileRelevance * configuredWeights.overallProfileRelevance) /
+    100;
 
   let finalScore = Math.min(100, Math.max(0, Math.round(rawWeightedScore)));
 
@@ -668,7 +752,6 @@ export function calculateCentralizedATSScore(
     (mandatoryCount > 0 && mandatoryMetCount < mandatoryCount) ||
     hasDomainMismatch;
 
-  // If severe domain mismatch (e.g. Sales applicant on Software Engineer JD), cap total score
   if (hasDomainMismatch) {
     finalScore = Math.min(finalScore, 15);
   }
@@ -686,14 +769,12 @@ export function calculateCentralizedATSScore(
   let recommendation: "SUBMIT" | "REVIEW" | "DO NOT SUBMIT";
   let recommendationReason: string;
 
-  if (finalScore >= 90) {
+  if (finalScore >= 75 && !mandatoryRequirementFailed) {
     recommendation = "SUBMIT";
     recommendationReason =
-      "Outstanding candidate profile demonstrating exceptional alignment across core skills, experience, and competencies.";
-  } else if (finalScore >= 75 && !mandatoryRequirementFailed) {
-    recommendation = "SUBMIT";
-    recommendationReason =
-      "Strong overall candidate profile meeting core competencies, verified experience, and mandatory criteria.";
+      finalScore >= 90
+        ? "Outstanding candidate profile demonstrating exceptional alignment across core skills, experience, and mandatory competencies."
+        : "Strong overall candidate profile meeting core competencies, verified experience, and mandatory criteria.";
   } else if (finalScore >= 50 && !mandatoryRequirementFailed) {
     recommendation = "REVIEW";
     recommendationReason =
@@ -705,26 +786,37 @@ export function calculateCentralizedATSScore(
       : "Candidate score falls below the required threshold for requisition submission.";
   }
 
+  const parameterExplanations = {
+    skillsMatch: `${matchedSkills.length} matched requirement skills and ${missingSkills.length} missing skills based on extracted CV evidence.`,
+    experienceMatch: `${verifiedCareerYears} yrs verified non-overlapping tenure (${expWeightTotal > 0 ? `${experienceMatch}% against JD experience thresholds` : "assessed against role depth"}).`,
+    jobDescriptionMatch: `${jobDescriptionMatch}% alignment between extracted CV responsibilities/competencies and ${jobPosition} JD text.`,
+    workExperienceMatch: `${expEntries.length} employment history entries evaluated for role progression and domain relevance.`,
+    educationMatch: `${(normalizedCandidate.education || []).length} education entries and ${(normalizedCandidate.certifications || []).length} certifications verified.`,
+    profileRelevance: hasDomainMismatch ? domainMismatchReason : `Holistic title, industry, and mandatory compliance fit (${mandatoryCompliancePct}% mandatory satisfied).`,
+  };
+
+  const summaryText = `${matchLevel} (${finalScore}% ATS) for ${jobPosition}. Verified ${verifiedCareerYears} yrs experience with ${matchedSkills.length} matched skills${missingSkills.length > 0 ? ` and gaps in ${missingSkills.slice(0, 3).join(", ")}` : ""}.`;
+
   // Pillar scores for backward compatibility
   const pillarScores: PillarScores = {
-    technicalSkills: coreSkillsScore,
-    experience: experienceScore,
-    education: educationScore,
-    genAI: Math.round(coreSkillsScore * 0.85),
-    semanticRelevance: semanticScore,
+    technicalSkills: skillsMatch,
+    experience: experienceMatch,
+    education: educationMatch,
+    genAI: jobDescriptionMatch,
+    semanticRelevance: profileRelevance,
     mandatoryCompliance: mandatoryCompliancePct,
-    relevantExperience: experienceScore,
-    responsibilities: experienceScore,
-    semanticSimilarity: semanticScore,
-    domainFit: semanticScore,
+    relevantExperience: experienceMatch,
+    responsibilities: jobDescriptionMatch,
+    semanticSimilarity: jobDescriptionMatch,
+    domainFit: profileRelevance,
   };
 
   const categoryScores = {
-    coreSkills: coreSkillsScore,
-    experience: experienceScore,
-    education: educationScore,
+    coreSkills: skillsMatch,
+    experience: experienceMatch,
+    education: educationMatch,
     mandatoryRequirements: mandatoryScore,
-    semanticMatch: semanticScore,
+    semanticMatch: jobDescriptionMatch,
   };
 
   const scoreBreakdown = {
@@ -735,31 +827,43 @@ export function calculateCentralizedATSScore(
       label:
         mandatoryCount > 0
           ? `Mandatory Compliance (${mandatoryMetCount}/${mandatoryCount})`
-          : "Mandatory Compliance (N/A)",
+          : "Mandatory Compliance",
     },
     skills: {
-      score: coreSkillsScore,
+      score: skillsMatch,
       max: 100,
-      pct: coreSkillsScore,
-      label: "Core Technical Skills",
+      pct: skillsMatch,
+      label: `Technical Skills Match (${configuredWeights.technicalSkills}%)`,
     },
     experience: {
-      score: experienceScore,
+      score: experienceMatch,
       max: 100,
-      pct: experienceScore,
-      label: "Experience History",
+      pct: experienceMatch,
+      label: `Relevant Experience (${configuredWeights.relevantExperience}%)`,
     },
     responsibilities: {
-      score: semanticScore,
+      score: jobDescriptionMatch,
       max: 100,
-      pct: semanticScore,
-      label: "Role Competencies",
+      pct: jobDescriptionMatch,
+      label: `Job Description Match (${configuredWeights.jobDescriptionMatch}%)`,
     },
     preferred: {
-      score: educationScore,
+      score: educationMatch,
       max: 100,
-      pct: educationScore,
-      label: "Education & Qualifications",
+      pct: educationMatch,
+      label: `Education & Certifications (${configuredWeights.educationAndCertifications}%)`,
+    },
+    workHistory: {
+      score: workExperienceMatch,
+      max: 100,
+      pct: workExperienceMatch,
+      label: `Previous Work Experience (${configuredWeights.previousWorkExperience}%)`,
+    },
+    profileRelevance: {
+      score: profileRelevance,
+      max: 100,
+      pct: profileRelevance,
+      label: `Overall Profile Relevance (${configuredWeights.overallProfileRelevance}%)`,
     },
   };
 
@@ -772,6 +876,19 @@ export function calculateCentralizedATSScore(
     finalScore,
     overallMatch: finalScore,
     rawScore: Math.round(rawWeightedScore),
+    skillsMatch,
+    experienceMatch,
+    jobDescriptionMatch,
+    workExperienceMatch,
+    educationMatch,
+    profileRelevance,
+    matchedSkills: Array.from(new Set(matchedSkills)),
+    missingSkills: Array.from(new Set(missingSkills)),
+    experienceGaps: Array.from(new Set(experienceGaps)),
+    relevantExperience: `${verifiedCareerYears} yrs`,
+    parameterExplanations,
+    summary: summaryText,
+    status: "completed",
     matchLevel,
     categoryScores,
     mandatoryCompliance: {
@@ -802,11 +919,11 @@ export function calculateCentralizedATSScore(
       version: CENTRALIZED_ATS_SCORING_VERSION,
       weights: ATS_WEIGHTS,
       categoryScores: {
-        coreSkills: coreSkillsScore,
-        experience: experienceScore,
-        education: educationScore,
+        coreSkills: skillsMatch,
+        experience: experienceMatch,
+        education: educationMatch,
         mandatory: mandatoryScore,
-        semantic: semanticScore,
+        semantic: jobDescriptionMatch,
       },
       preferredBonus,
       finalScore,

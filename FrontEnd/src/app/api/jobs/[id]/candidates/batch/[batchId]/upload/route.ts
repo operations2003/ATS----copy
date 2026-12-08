@@ -11,6 +11,7 @@ export async function POST(
     const { id: jobId, batchId } = await params;
     const formData = await req.formData();
     const authToken = req.headers.get('authorization');
+    const idempotencyKey = req.headers.get('x-idempotency-key');
     const backendUrl = getBackendBaseUrl();
 
     const backendRes = await fetch(
@@ -19,6 +20,7 @@ export async function POST(
         method: 'POST',
         headers: {
           ...(authToken ? { Authorization: authToken } : {}),
+          ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
         },
         body: formData,
       }

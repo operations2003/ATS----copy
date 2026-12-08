@@ -31,6 +31,7 @@ const GEMINI_RPM = parseInt(process.env.GEMINI_RPM || '15', 10); // Free tier: ~
 const GEMINI_MAX_CONCURRENCY = parseInt(process.env.GEMINI_MAX_CONCURRENCY || '2', 10);
 const GEMINI_MAX_RETRIES = parseInt(process.env.GEMINI_MAX_RETRIES || '3', 10);
 const GEMINI_TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || '40000', 10);
+const GEMINI_MAX_ACQUIRE_WAIT_MS = parseInt(process.env.GEMINI_MAX_ACQUIRE_WAIT_MS || '25000', 10);
 
 // Status code classifications
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
@@ -39,13 +40,17 @@ const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404]);
 // ── Rate Limiter & Concurrency Controller ────────────────────────────────────
 class GeminiRateLimiter {
   private activeCount = 0;
-  private queue: Array<() => void> = [];
   private requestTimestamps: number[] = [];
 
-  async acquire(): Promise<void> {
-    return new Promise<void>((resolve) => {
+  async acquire(maxWaitMs = GEMINI_MAX_ACQUIRE_WAIT_MS): Promise<void> {
+    const startWait = Date.now();
+    return new Promise<void>((resolve, reject) => {
       const tryExecute = () => {
         const now = Date.now();
+        if (now - startWait > maxWaitMs) {
+          reject(new Error(`Gemini rate limiter queue wait exceeded ${maxWaitMs}ms`));
+          return;
+        }
         // Clear timestamps older than 60 seconds
         this.requestTimestamps = this.requestTimestamps.filter(t => now - t < 60000);
 
@@ -241,12 +246,13 @@ async function runGeminiCvExtractionRequest(
     const isModelFallback = mIdx > 0;
 
     for (let attempt = 1; attempt <= GEMINI_MAX_RETRIES; attempt++) {
-      await rateLimiter.acquire();
-
+      let acquired = false;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
       try {
+        await rateLimiter.acquire();
+        acquired = true;
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
         const response = await fetch(url, {
           method: 'POST',
@@ -256,7 +262,6 @@ async function runGeminiCvExtractionRequest(
         });
 
         clearTimeout(timeoutId);
-        rateLimiter.release();
 
         if (response.ok) {
           const jsonRes: any = await response.json();
@@ -276,6 +281,10 @@ async function runGeminiCvExtractionRequest(
             else throw new Error('Malformed JSON output from model');
           }
 
+          if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson) || Object.keys(parsedJson).length === 0) {
+            throw new Error('Gemini returned empty JSON object');
+          }
+
           const modelRawText = typeof parsedJson?.raw_text === 'string' ? parsedJson.raw_text.trim() : '';
           const validationText = originalTextForValidation || modelRawText;
           const validated = validateAndSanitizeCvJson(parsedJson, validationText);
@@ -292,10 +301,10 @@ async function runGeminiCvExtractionRequest(
 
         const statusCode = response.status;
         const retryAfter = parseRetryAfter(response);
+        const errBody = await response.text().catch(() => '');
 
         // Check if daily quota is completely exhausted
         if (statusCode === 429) {
-          const errBody = await response.text().catch(() => '');
           const isDailyQuotaExhausted = errBody.includes('Quota exceeded') ||
                                         errBody.includes('RESOURCE_EXHAUSTED') ||
                                         errBody.includes('daily limit');
@@ -328,13 +337,17 @@ async function runGeminiCvExtractionRequest(
         }
       } catch (err: any) {
         clearTimeout(timeoutId);
-        rateLimiter.release();
 
         if (attempt < GEMINI_MAX_RETRIES) {
           const delay = getBackoffDelay(attempt);
           console.warn(`[Gemini CV] Network/timeout error (${err?.message}). Retrying in ${Math.round(delay / 1000)}s...`);
           await new Promise((r) => setTimeout(r, delay));
           continue;
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        if (acquired) {
+          rateLimiter.release();
         }
       }
     }
@@ -462,8 +475,12 @@ export function validateAndSanitizeCvJson(
     email = null;
   }
 
-  // Clean Phone
-  let phone = typeof raw.phone === 'string' && raw.phone.replace(/[^0-9]/g, '').length >= 7 ? raw.phone.trim() : null;
+  // Clean Phone (align with 7-15 digits & reject repeating dummy patterns)
+  const rawPhoneDigits = typeof raw.phone === 'string' ? raw.phone.replace(/[^0-9]/g, '') : '';
+  const phone =
+    rawPhoneDigits.length >= 7 && rawPhoneDigits.length <= 15 && !/^(\d)\1+$/.test(rawPhoneDigits)
+      ? raw.phone.trim()
+      : null;
 
   // Skills
   const rawSkills: string[] = Array.isArray(raw.skills) ? raw.skills : [];
@@ -543,7 +560,7 @@ export function validateAndSanitizeCvJson(
 
   const expString = totalMonths !== undefined && totalMonths > 0
     ? formatNumericExperience(totalMonths)
-    : (totalYears !== undefined ? `${totalYears} yrs` : (experiences.length > 0 ? `${experiences.length} yrs` : null));
+    : (totalYears !== undefined ? `${totalYears} yrs` : null);
 
   // Confidence assessment
   let confidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'NEEDS_REVIEW' = 'HIGH';

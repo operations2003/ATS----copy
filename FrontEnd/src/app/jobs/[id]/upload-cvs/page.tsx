@@ -131,6 +131,7 @@ export default function BatchCVUploadPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const startBatchLockRef = useRef<boolean>(false);
 
   const backendUrl = getResolvedBackendUrl();
 
@@ -409,7 +410,7 @@ export default function BatchCVUploadPage() {
 
   // ── Start Upload & Background Processing ──────────────────────────────────
   const startBatchUpload = async () => {
-    if (isUploading || isProcessing) return;
+    if (startBatchLockRef.current || isUploading || isProcessing) return;
 
     const pendingItems = fileQueue.filter(f => f.status === 'Pending' || f.status === 'FAILED' || f.status === 'FAILED_RETRYABLE' || (f.status as string) === 'Failed');
     if (pendingItems.length === 0) {
@@ -420,6 +421,7 @@ export default function BatchCVUploadPage() {
       return;
     }
 
+    startBatchLockRef.current = true;
     const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
 
     try {
@@ -472,10 +474,12 @@ export default function BatchCVUploadPage() {
             const formData = new FormData();
             formData.append('files', item.file);
 
+            const idempotencyKey = `batch-${currentBatchId}-${item.name.trim().toLowerCase()}:${item.size}:${item.file.lastModified}`;
             fetch(`${backendUrl}/jobs/${jobId}/candidates/batch/${currentBatchId}/upload`, {
               method: 'POST',
               headers: {
                 ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+                'X-Idempotency-Key': idempotencyKey,
               },
               body: formData,
             })
@@ -544,6 +548,8 @@ export default function BatchCVUploadPage() {
         message: err.message || 'Failed to complete batch upload.',
         type: 'error',
       });
+    } finally {
+      startBatchLockRef.current = false;
     }
   };
 
@@ -1140,8 +1146,8 @@ export default function BatchCVUploadPage() {
                                 ✕ Rejected
                               </span>
                             ) : (
-                              <span className="px-2.5 py-1 rounded-full font-bold text-[11px] bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1 w-max">
-                                Not Reviewed
+                              <span className="px-2.5 py-1 rounded-full font-bold text-[11px] bg-slate-100 text-slate-700 border border-slate-300 flex items-center gap-1 w-max">
+                                Not Decided
                               </span>
                             )
                           )}

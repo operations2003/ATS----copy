@@ -688,11 +688,14 @@ export default function ClientsPage() {
           const getKeys = (c: any) => {
             const k: string[] = [];
             if (c?.id) k.push(`id:${c.id}`);
+            if (c?.fileHash) k.push(`hash:${String(c.fileHash).trim().toLowerCase()}`);
             if (c?.email && String(c.email).includes('@')) k.push(`email:${String(c.email).trim().toLowerCase()}`);
-            const fn = String(c?.fileName || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
-            if (fn && fn !== 'cv.pdf') k.push(`file:${fn}`);
-            const nm = String(c?.name || '').trim().toLowerCase();
-            if (nm.length > 2 && nm !== 'candidate') k.push(`name:${nm}`);
+            const phoneDigits = String(c?.phone || '').replace(/\D+/g, '');
+            if (phoneDigits.length >= 7) k.push(`phone:${phoneDigits.slice(-10)}`);
+            if (!c?.id || String(c.id).startsWith('local-') || String(c.id).startsWith('cand-')) {
+              const fn = String(c?.fileName || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
+              if (fn && fn !== 'cv.pdf') k.push(`file:${fn}`);
+            }
             return k;
           };
           for (const c of [...serverList, ...localList]) {
@@ -2216,19 +2219,19 @@ export default function ClientsPage() {
                                           ? 'Submitted'
                                           : cand.workflowStatus === 'REJECTED' || cand.workflowStatus === 'NOT_SENT'
                                             ? 'Rejected'
-                                            : 'Not Reviewed';
+                                            : 'Not Decided';
                                       const statusStyle =
                                         statusLabel === 'Submitted'
                                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                           : statusLabel === 'Rejected'
                                             ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                            : 'bg-amber-50 text-amber-800 border-amber-200';
+                                            : 'bg-slate-100 text-slate-700 border-slate-300';
                                       const statusDot =
                                         statusLabel === 'Submitted'
                                           ? 'bg-emerald-500'
                                           : statusLabel === 'Rejected'
                                             ? 'bg-rose-500'
-                                            : 'bg-amber-500';
+                                            : 'bg-slate-400';
 
                                       return (
                                         <tr key={cand.id} className="hover:bg-slate-50/70 transition-colors">

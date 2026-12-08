@@ -43,7 +43,8 @@ import {
   getCandidateById,
   retryCandidateParsing,
   deleteCandidate,
-  updateCandidateDecision
+  updateCandidateDecision,
+  downloadCandidateCv
 } from '../controllers/candidateController';
 
 // Available Jobs for Candidate Evaluation & Matching (Entry Point 2)
@@ -104,6 +105,7 @@ router.post('/:jobId/candidates/batch/:batchId/items/:itemId/retry', protect, re
 router.post('/:jobId/candidates/batch/:batchId/retry-failed', protect, retryAllFailedInBatch);
 
 router.get('/:jobId/candidates', protect, getCandidatesForJob);
+router.get('/:jobId/candidates/:candidateId/cv', protect, downloadCandidateCv);
 router.get('/:jobId/candidates/:candidateId', protect, getCandidateById);
 router.patch('/:jobId/candidates/:candidateId/decision', protect, updateCandidateDecision);
 router.get('/:jobId/candidates/:candidateId/evaluation', protect, getCandidateEvaluation);

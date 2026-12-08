@@ -283,11 +283,12 @@ function buildClientFallbackDecisionIntelligence(
   else recommendation = 'NOT RECOMMENDED';
 
   const pillarScores = evalData.pillarScores || {};
-  const coreSkillsPct = pillarScores.technicalSkills ?? Math.min(100, Math.round(atsScore * 1.05));
-  const experiencePct = pillarScores.experience ?? 100;
-  const educationPct = pillarScores.education ?? 100;
-  const mandatoryPct = pillarScores.mandatoryCompliance ?? (atsScore >= 65 ? 100 : 67);
-  const semanticPct = pillarScores.semanticRelevance ?? Math.round(atsScore * 0.85);
+  const coreSkillsPct = evalData.skillsMatch ?? pillarScores.technicalSkills ?? Math.round(atsScore);
+  const experiencePct = evalData.experienceMatch ?? pillarScores.experience ?? (totalExperienceYears > 0 ? Math.min(100, Math.round((totalExperienceYears / 3) * 100)) : 0);
+  const educationPct = evalData.educationMatch ?? pillarScores.education ?? (Array.isArray(c.education) && c.education.length > 0 ? 75 : 20);
+  const mandatoryPct = evalData.jobDescriptionMatch ?? pillarScores.mandatoryCompliance ?? Math.round(atsScore);
+  const workExpPct = evalData.workExperienceMatch ?? pillarScores.workExperience ?? experiencePct;
+  const semanticPct = evalData.profileRelevance ?? pillarScores.semanticRelevance ?? Math.round(atsScore);
 
   return {
     candidate: {
@@ -360,51 +361,51 @@ function buildClientFallbackDecisionIntelligence(
     atsScoreBreakdown: {
       finalScore: atsScore,
       matchTier: atsScore >= 75 ? 'STRONG MATCH' : atsScore >= 50 ? 'MODERATE MATCH' : 'MINIMAL MATCH',
-      formula: 'ATS Score = (Core Skills × 35%) + (Experience × 25%) + (Education × 15%) + (Mandatory × 15%) + (Semantic × 10%)',
+      formula: 'ATS Score = (Skills × 30%) + (Relevant Exp × 25%) + (JD Match × 20%) + (Work History × 10%) + (Education × 5%) + (Relevance × 10%)',
       pillars: {
         coreSkills: {
-          name: 'Core Technical & Functional Skills',
-          weightPct: 35,
+          name: 'Technical Skills Match',
+          weightPct: 30,
           scorePct: coreSkillsPct,
-          pointsEarned: parseFloat((coreSkillsPct * 0.35).toFixed(1)),
-          maxPoints: 35,
-          evidence: 'Technical capabilities & tool competencies evaluated',
+          pointsEarned: parseFloat((coreSkillsPct * 0.30).toFixed(1)),
+          maxPoints: 30,
+          evidence: evalData.parameterExplanations?.skillsMatch || 'Technical capabilities & tool competencies evaluated from CV evidence',
         },
         experience: {
-          name: 'Professional Experience & Career Tenure',
+          name: 'Relevant Experience',
           weightPct: 25,
           scorePct: experiencePct,
           pointsEarned: parseFloat((experiencePct * 0.25).toFixed(1)),
           maxPoints: 25,
-          evidence: `${totalExperienceYears} yrs verified tenure vs required`,
+          evidence: evalData.parameterExplanations?.experienceMatch || `${totalExperienceYears} yrs verified tenure vs required`,
         },
         education: {
-          name: 'Education & Qualifications',
-          weightPct: 15,
+          name: 'Education & Certifications',
+          weightPct: 5,
           scorePct: educationPct,
-          pointsEarned: parseFloat((educationPct * 0.15).toFixed(1)),
-          maxPoints: 15,
-          evidence: 'Degree & relevant academic background evaluated',
+          pointsEarned: parseFloat((educationPct * 0.05).toFixed(1)),
+          maxPoints: 5,
+          evidence: evalData.parameterExplanations?.educationMatch || 'Degree & certifications verified from CV evidence',
         },
         mandatory: {
-          name: 'Mandatory Compliance & Knockout Gatekeeper',
-          weightPct: 15,
+          name: 'Job Description Match',
+          weightPct: 20,
           scorePct: mandatoryPct,
-          pointsEarned: parseFloat((mandatoryPct * 0.15).toFixed(1)),
-          maxPoints: 15,
-          evidence: 'Critical must-have criteria verified',
+          pointsEarned: parseFloat((mandatoryPct * 0.20).toFixed(1)),
+          maxPoints: 20,
+          evidence: evalData.parameterExplanations?.jobDescriptionMatch || 'Core job description requirements verified',
         },
         semantic: {
-          name: 'Semantic Relevance & Domain Alignment',
-          weightPct: 10,
-          scorePct: semanticPct,
-          pointsEarned: parseFloat((semanticPct * 0.1).toFixed(1)),
-          maxPoints: 10,
-          evidence: 'Job description keyword density and domain context alignment',
+          name: 'Work History & Profile Relevance',
+          weightPct: 20,
+          scorePct: Math.round((workExpPct + semanticPct) / 2),
+          pointsEarned: parseFloat((workExpPct * 0.10 + semanticPct * 0.10).toFixed(1)),
+          maxPoints: 20,
+          evidence: evalData.parameterExplanations?.profileRelevance || 'Employment history & overall profile relevance evaluated',
         },
       },
       preferredBonus: 0,
-      explanation: `Candidate achieved an overall ATS score of ${atsScore}% calculated through deterministic weights across 5 verified evidence pillars.`,
+      explanation: evalData.summary || `Candidate achieved an overall ATS score of ${atsScore}% calculated across weighted evidence criteria.`,
     },
     whyThisCandidate: Array.isArray(evalData.strengths) && evalData.strengths.length > 0
       ? evalData.strengths
@@ -744,7 +745,7 @@ export default function HireIQDecisionIntelligence({
       const coreSkillsPct =
         data && data.breakdown && data.breakdown.coreSkills && data.breakdown.coreSkills.total > 0
           ? Math.round((data.breakdown.coreSkills.proven / data.breakdown.coreSkills.total) * 100)
-          : Math.min(100, Math.round(existingAtsScore * 1.05));
+          : Math.round(existingAtsScore);
       const experiencePct =
         data &&
         data.breakdown &&
@@ -761,15 +762,15 @@ export default function HireIQDecisionIntelligence({
           : data &&
               data.breakdown &&
               data.breakdown.experience &&
-              data.breakdown.experience.candidateYears >= 3
-            ? 100
-            : Math.round(((data?.breakdown?.experience?.candidateYears || 0) / 3) * 100);
+              data.breakdown.experience.candidateYears > 0
+            ? Math.min(100, Math.round((data.breakdown.experience.candidateYears / 3) * 100))
+            : 0;
       const educationPct =
         data?.breakdown?.education?.status === 'MEETS'
           ? 100
           : data?.breakdown?.education?.status === 'PARTIAL'
-            ? 70
-            : 50;
+            ? 60
+            : 20;
       const mandatoryPct =
         data &&
         data.breakdown &&
@@ -780,23 +781,15 @@ export default function HireIQDecisionIntelligence({
                 data.breakdown.mandatoryRequirements.total) *
                 100
             )
-          : 100;
-      const semanticPct = Math.min(100, Math.max(30, Math.round(existingAtsScore * 0.85)));
-      const preferredBonus =
-        data &&
-        data.breakdown &&
-        data.breakdown.preferredRequirements &&
-        data.breakdown.preferredRequirements.total > 0 &&
-        data.breakdown.preferredRequirements.proven / data.breakdown.preferredRequirements.total >=
-          0.75
-          ? 5
-          : 0;
+          : Math.round(existingAtsScore);
+      const semanticPct = Math.round(existingAtsScore);
+      const preferredBonus = 0;
 
-      const corePoints = parseFloat((coreSkillsPct * 0.35).toFixed(1));
+      const corePoints = parseFloat((coreSkillsPct * 0.30).toFixed(1));
       const expPoints = parseFloat((experiencePct * 0.25).toFixed(1));
-      const eduPoints = parseFloat((educationPct * 0.15).toFixed(1));
-      const mandPoints = parseFloat((mandatoryPct * 0.15).toFixed(1));
-      const semPoints = parseFloat((semanticPct * 0.1).toFixed(1));
+      const eduPoints = parseFloat((educationPct * 0.05).toFixed(1));
+      const mandPoints = parseFloat((mandatoryPct * 0.20).toFixed(1));
+      const semPoints = parseFloat((semanticPct * 0.20).toFixed(1));
 
       let matchTier = 'MODERATE MATCH';
       if (existingAtsScore >= 90) matchTier = 'EXCELLENT MATCH';
@@ -809,20 +802,20 @@ export default function HireIQDecisionIntelligence({
         finalScore: existingAtsScore,
         matchTier,
         formula:
-          'ATS Score = (Core Skills × 35%) + (Experience × 25%) + (Education × 15%) + (Mandatory × 15%) + (Semantic × 10%) + Preferred Bonus',
+          'ATS Score = (Skills × 30%) + (Relevant Exp × 25%) + (JD Match × 20%) + (Work History × 10%) + (Education × 5%) + (Relevance × 10%)',
         pillars: {
           coreSkills: {
-            name: 'Core Technical & Functional Skills',
-            weightPct: 35,
+            name: 'Technical Skills Match',
+            weightPct: 30,
             scorePct: coreSkillsPct,
             pointsEarned: corePoints,
-            maxPoints: 35,
+            maxPoints: 30,
             evidence:
               data?.breakdown?.coreSkills?.label ||
               'Technical capabilities & tool competencies evaluated',
           },
           experience: {
-            name: 'Professional Experience & Career Tenure',
+            name: 'Relevant Experience',
             weightPct: 25,
             scorePct: experiencePct,
             pointsEarned: expPoints,
@@ -830,37 +823,37 @@ export default function HireIQDecisionIntelligence({
             evidence: `${data?.breakdown?.experience?.candidateYears || 0} yrs verified tenure vs ${data?.breakdown?.experience?.requiredYears || 0} yrs required`,
           },
           education: {
-            name: 'Education & Qualifications',
-            weightPct: 15,
+            name: 'Education & Certifications',
+            weightPct: 5,
             scorePct: educationPct,
             pointsEarned: eduPoints,
-            maxPoints: 15,
+            maxPoints: 5,
             evidence:
               data?.breakdown?.education?.candidateDegree ||
-              'Degree & relevant academic background evaluated',
+              'Degree & certifications evaluated',
           },
           mandatory: {
-            name: 'Mandatory Compliance & Knockout Gatekeeper',
-            weightPct: 15,
+            name: 'Job Description Match',
+            weightPct: 20,
             scorePct: mandatoryPct,
             pointsEarned: mandPoints,
-            maxPoints: 15,
+            maxPoints: 20,
             evidence:
               data?.breakdown?.mandatoryRequirements?.label ||
-              'Critical must-have criteria verified',
+              'Core job description requirements verified',
           },
           semantic: {
-            name: 'Semantic Relevance & Domain Alignment',
-            weightPct: 10,
+            name: 'Work History & Profile Relevance',
+            weightPct: 20,
             scorePct: semanticPct,
             pointsEarned: semPoints,
-            maxPoints: 10,
+            maxPoints: 20,
             evidence:
-              'Job description keyword density, industry domain context, and methodology alignment',
+              'Previous employment history alignment and overall domain relevance',
           },
         },
         preferredBonus,
-        explanation: `Candidate achieved an overall ATS score of ${existingAtsScore}% calculated through deterministic weights across 5 verified evidence pillars.`,
+        explanation: `Candidate achieved an overall ATS score of ${existingAtsScore}% calculated across weighted evidence criteria.`,
       };
     })();
 

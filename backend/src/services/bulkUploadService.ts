@@ -37,7 +37,22 @@ import { calculateCentralizedATSScore } from './centralizedATSScoringService';
 import { getStandardRequirementsForPosition } from '../controllers/evaluationController';
 import { deduplicateRequirements } from '../utils/requirementUtils';
 
-import { isSameOrg } from '../utils/orgUtils';
+import { isSameOrg, isUuid } from '../utils/orgUtils';
+import {
+  evaluateCandidateAgainstRequirements,
+  AiScoringFailedError,
+} from './evaluationService';
+import {
+  withIdentityLock,
+  resolveOrCreateCandidateInDb,
+  syncCandidateChildRelations,
+  updateCandidateProcessingStage,
+  persistResumeBinary,
+  loadResumeBinary,
+  normalizeEmail,
+  normalizePhone,
+  decodeUploadedFileName,
+} from './candidateLifecycleService';
 
 const STORAGE_ROOT = process.env.STORAGE_DIR || (
   process.env.VERCEL
@@ -207,20 +222,31 @@ export class BulkUploadService {
       // ── STAGE 1: EXTRACTING ────────────────────────────────────────────────
       await this.updateItemStatus(item.id, 'EXTRACTING');
 
-      // 1. Verify file exists
-      if (!item.storagePath || !fs.existsSync(item.storagePath)) {
+      // 1. Verify file exists (local batch path, or fallback to DB-persisted binary / cached text)
+      const cached = item.intermediateResult as any;
+      let fileBuffer: Buffer | null = null;
+      if (item.storagePath && fs.existsSync(item.storagePath)) {
+        fileBuffer = fs.readFileSync(item.storagePath);
+      } else {
+        const persisted = await loadResumeBinary(item.candidateId || undefined, item.fileHash || undefined).catch(() => null);
+        if (persisted?.buffer) {
+          fileBuffer = persisted.buffer;
+        }
+      }
+
+      if (!fileBuffer && !(cached?.rawText && typeof cached.rawText === 'string' && cached.rawText.length > 20)) {
         await this.failItemPermanently(item.id, 'FILE_NOT_FOUND', 'Uploaded file is missing from storage');
         await this.syncBatchCounts(batch.id);
         return;
       }
 
-      const fileBuffer = fs.readFileSync(item.storagePath);
-      const fileHash = item.fileHash || crypto.createHash('sha256').update(fileBuffer).digest('hex');
-      const fileMd5 = crypto.createHash('md5').update(fileBuffer).digest('hex');
+      const fileHash = item.fileHash || (fileBuffer ? crypto.createHash('sha256').update(fileBuffer).digest('hex') : '');
+      const fileMd5 = fileBuffer ? crypto.createHash('md5').update(fileBuffer).digest('hex') : '';
+      const decodedFileName = decodeUploadedFileName(item.fileName);
 
-      // 2. Duplicate Detection
+      // 2. Duplicate Detection (hash-based before extraction; email/phone resolved after extraction)
       const duplicateResult = await this.checkDuplicate(
-        item.fileName,
+        decodedFileName,
         fileHash,
         fileMd5,
         jobId,
@@ -228,7 +254,7 @@ export class BulkUploadService {
       );
 
       if (duplicateResult.isDuplicateInJob) {
-        console.log(`[Bulk Pipeline] Duplicate detected for ${item.fileName} in job ${jobId}`);
+        console.log(`[Bulk Pipeline] Duplicate detected for ${decodedFileName} in job ${jobId}`);
         await prisma.bulkCvItem.update({
           where: { id: item.id },
           data: {
@@ -253,7 +279,6 @@ export class BulkUploadService {
       let ocrUsed = false;
 
       // Check if intermediate text is already available (e.g. from prior retry)
-      const cached = item.intermediateResult as any;
       let cachedGeminiProfile: any = cached?.structuredProfile || null;
       let cachedFieldWarnings: Record<string, string> = cached?.fieldWarnings || {};
       if (cached?.rawText && typeof cached.rawText === 'string' && cached.rawText.length > 20) {
@@ -261,10 +286,10 @@ export class BulkUploadService {
         extractionMethod = cached.extractionMethod || 'cached';
         pageCount = cached.pageCount || 1;
         ocrUsed = cached.ocrUsed || false;
-      } else {
+      } else if (fileBuffer) {
         const pythonResult: PythonDocumentResponse = await extractDocumentTextViaPython(
           fileBuffer,
-          item.fileName,
+          decodedFileName,
           item.fileMime
         );
 
@@ -287,7 +312,7 @@ export class BulkUploadService {
 
       // 3b. Gemini Multimodal PDF fallback for scanned / image / complex PDFs
       const isPdfFile = item.fileMime === 'application/pdf' || item.fileName.toLowerCase().endsWith('.pdf');
-      if ((!rawText || !validateCvTextQuality(rawText).isValid) && isPdfFile) {
+      if (fileBuffer && (!rawText || !validateCvTextQuality(rawText).isValid) && isPdfFile) {
         const pdfGemini = await extractCvFromPdfWithGemini(fileBuffer, item.fileName);
         if (pdfGemini.success && pdfGemini.profile) {
           const reconstructed = pdfGemini.rawText && pdfGemini.rawText.trim().length > 20
@@ -522,7 +547,7 @@ export class BulkUploadService {
               phone: structuredProfile.phone || '',
               location: structuredProfile.location || '',
               totalExperience: structuredProfile.totalExperience || '0 yrs',
-              relevantExperience: structuredProfile.totalExperience || '0 yrs',
+              relevantExperience: structuredProfile.relevantExperience || structuredProfile.totalExperience || '0 yrs',
               currentTitle: structuredProfile.currentTitle || '',
               currentCompany: structuredProfile.currentCompany || '',
               summary: structuredProfile.summary || '',
@@ -541,7 +566,7 @@ export class BulkUploadService {
               parsingStatus: 'PARSED',
               validationErrors: [],
               parsingMetadata: {
-                fileName: item.fileName,
+                fileName: decodedFileName,
                 fileType: item.fileMime,
                 pageCount,
                 extractionMethod,
@@ -549,15 +574,15 @@ export class BulkUploadService {
                 characterCount: rawText.length,
                 wordCount: rawText.split(/\s+/).filter(Boolean).length,
               },
-              fileName: item.fileName,
+              fileName: decodedFileName,
               fileSize: item.fileSize,
               fileHash,
               uploadedAt: new Date().toISOString(),
             };
 
-            const scoringResult = calculateCentralizedATSScore({
-              candidate: scoringInputCandidate,
-              job: {
+            const scoringResult = await evaluateCandidateAgainstRequirements(
+              scoringInputCandidate,
+              {
                 id: jobRecord.id,
                 position: jobRecord.position,
                 title: jobRecord.position,
@@ -565,7 +590,7 @@ export class BulkUploadService {
                 jd_text: jobRecord.jd_text || '',
                 normalized_jd: jobRecord.normalized_jd,
               },
-              requirements: reqs.map((r: any) => ({
+              reqs.map((r: any) => ({
                 id: r.id,
                 requirement: r.requirement,
                 category: r.category,
@@ -574,97 +599,172 @@ export class BulkUploadService {
                 source_evidence: r.source_evidence,
                 aliases: r.aliases,
                 context: r.context,
-              })),
-            });
+              }))
+            );
 
-            finalAtsScore = scoringResult.finalScore;
+            finalAtsScore = scoringResult.overallScore ?? scoringResult.atsScore ?? 0;
             matchLevel = scoringResult.matchLevel;
-            mandatoryCompliance = scoringResult.mandatoryCompliance?.passed ? 'MET' : 'NOT MET';
-            decision = scoringResult.recommendation;
+            mandatoryCompliance = scoringResult.mandatoryRequirementFailed ? 'NOT MET' : 'MET';
+            decision = 'REVIEW';
             evaluationAudit = scoringResult;
           }
         } catch (scoringErr: any) {
-          console.warn(`[Bulk Pipeline] Scoring calculation notice for ${item.fileName}:`, scoringErr?.message || scoringErr);
+          if (scoringErr instanceof AiScoringFailedError) {
+            // Re-resolve candidate first so extracted profile is preserved & retryable without re-uploading
+            const failedCandidate = await withIdentityLock(
+              [fileHash, normalizeEmail(structuredProfile.email), normalizePhone(structuredProfile.phone)],
+              async () => resolveOrCreateCandidateInDb({
+                jobId: isUuid(jobId) ? jobId : null,
+                organizationId: userOrgId,
+                createdBy: defaultUserId,
+                source: 'bulk_upload',
+                fileHash,
+                fileName: decodedFileName,
+                rawText,
+                profile: {
+                  name: structuredProfile.name,
+                  email: structuredProfile.email,
+                  phone: structuredProfile.phone,
+                  location: structuredProfile.location,
+                  totalExperience: structuredProfile.totalExperience,
+                  relevantExperience: structuredProfile.relevantExperience || structuredProfile.totalExperience,
+                  currentTitle: structuredProfile.currentTitle,
+                  currentCompany: structuredProfile.currentCompany,
+                  summary: structuredProfile.summary,
+                  skills: structuredProfile.skills || [],
+                  experience: structuredProfile.experience || [],
+                  education: structuredProfile.education || [],
+                  certifications: structuredProfile.certifications || [],
+                },
+                processingStage: 'failed',
+              })
+            );
+            await updateCandidateProcessingStage(failedCandidate.candidate.id, 'failed', {
+              errorMessage: scoringErr.message,
+              preserveParsingStatusIfParsed: true,
+            }).catch(() => null);
+            if (fileBuffer) {
+              await persistResumeBinary({
+                buffer: fileBuffer,
+                fileName: decodedFileName,
+                mimeType: item.fileMime,
+                candidateId: failedCandidate.candidate.id,
+                fileHash,
+                orgId: userOrgId,
+                userId: defaultUserId,
+              }).catch(() => null);
+            }
+            await prisma.bulkCvItem.update({
+              where: { id: item.id },
+              data: {
+                status: 'FAILED_RETRYABLE',
+                candidateId: failedCandidate.candidate.id,
+                candidateName: failedCandidate.candidate.name,
+                candidateEmail: failedCandidate.candidate.email,
+                errorCode: scoringErr.isQuotaExhausted ? 'AI_QUOTA_EXHAUSTED' : 'AI_SCORING_FAILED',
+                errorMessage: scoringErr.message,
+              },
+            });
+            await this.syncBatchCounts(batch.id);
+            return;
+          }
+          console.warn(`[Bulk Pipeline] Scoring calculation notice for ${decodedFileName}:`, scoringErr?.message || scoringErr);
         }
       }
 
       // ── STAGE 4: PERSIST CANDIDATE & EVALUATION ─────────────────────────────
-      // Persist authoritative Candidate entity into database
-      const dbCandidate = await prisma.candidate.create({
-        data: {
-          job_id: (jobId !== 'pool' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) ? jobId : null,
+      // Resolve or create authoritative Candidate entity under identity mutex (prevents duplicates)
+      const resolution = await withIdentityLock(
+        [fileHash, normalizeEmail(structuredProfile.email), normalizePhone(structuredProfile.phone)],
+        async () => resolveOrCreateCandidateInDb({
+          jobId: isUuid(jobId) ? jobId : null,
           organizationId: userOrgId,
-          name: structuredProfile.name || 'Candidate Profile',
-          email: structuredProfile.email || null,
-          phone: structuredProfile.phone || null,
-          location: structuredProfile.location || null,
-          total_experience: structuredProfile.totalExperience || '0 yrs',
-          current_title: structuredProfile.currentTitle || null,
-          current_company: structuredProfile.currentCompany || null,
-          summary: structuredProfile.summary || null,
-          resume_file_url: item.fileName,
-          raw_text: rawText,
-          file_hash: fileHash,
-          parsing_status: 'PARSED',
-          created_by: defaultUserId,
+          createdBy: defaultUserId,
           source: 'bulk_upload',
-        },
-      });
+          fileHash,
+          fileName: decodedFileName,
+          rawText,
+          profile: {
+            name: structuredProfile.name,
+            email: structuredProfile.email,
+            phone: structuredProfile.phone,
+            location: structuredProfile.location,
+            totalExperience: structuredProfile.totalExperience,
+            relevantExperience: structuredProfile.relevantExperience || structuredProfile.totalExperience,
+            currentTitle: structuredProfile.currentTitle,
+            currentCompany: structuredProfile.currentCompany,
+            summary: structuredProfile.summary,
+            skills: structuredProfile.skills || [],
+            experience: structuredProfile.experience || [],
+            education: structuredProfile.education || [],
+            certifications: structuredProfile.certifications || [],
+          },
+          processingStage: finalAtsScore !== null ? 'completed' : 'extracted',
+        })
+      );
 
-      // Also ensure file is accessible in central uploads/resumes
-      if (item.storagePath && fs.existsSync(item.storagePath)) {
+      if (resolution.isDuplicateInTargetJob) {
+        const existingEval = resolution.candidate.evaluations?.find((e: any) => e.jobId === jobId);
+        await prisma.bulkCvItem.update({
+          where: { id: item.id },
+          data: {
+            status: 'DUPLICATE',
+            candidateId: resolution.candidate.id,
+            candidateName: resolution.candidate.name,
+            candidateEmail: resolution.candidate.email,
+            atsScore: existingEval?.atsScore ?? existingEval?.score ?? finalAtsScore,
+            errorMessage: 'This CV is already uploaded to this JD.',
+            completedAt: new Date(),
+          },
+        });
+        await this.syncBatchCounts(batch.id);
+        this.cleanUpStorageFile(item.storagePath);
+        return;
+      }
+
+      const dbCandidate = resolution.candidate;
+
+      // Persist file binary to disk & DB so retry works cleanly on serverless
+      if (fileBuffer) {
+        await persistResumeBinary({
+          buffer: fileBuffer,
+          fileName: decodedFileName,
+          mimeType: item.fileMime,
+          candidateId: dbCandidate.id,
+          fileHash,
+          orgId: userOrgId,
+          userId: defaultUserId,
+        }).catch((copyErr) => {
+          console.warn('[Bulk Resume Persist Notice]:', copyErr);
+        });
+      } else if (item.storagePath && fs.existsSync(item.storagePath)) {
         try {
-          const RESUME_STORAGE_DIR = process.env.VERCEL
-            ? path.join('/tmp', 'uploads', 'resumes')
-            : path.resolve(process.cwd(), 'uploads', 'resumes');
-          if (!fs.existsSync(RESUME_STORAGE_DIR)) fs.mkdirSync(RESUME_STORAGE_DIR, { recursive: true });
-          const ext = (path.extname(item.fileName) || '.pdf').toLowerCase();
-          const baseName = path.basename(item.fileName);
-          fs.copyFileSync(item.storagePath, path.join(RESUME_STORAGE_DIR, `${dbCandidate.id}${ext}`));
-          fs.copyFileSync(item.storagePath, path.join(RESUME_STORAGE_DIR, `${dbCandidate.id}_${baseName}`));
-          fs.copyFileSync(item.storagePath, path.join(RESUME_STORAGE_DIR, baseName));
-          if (fileHash) {
-            fs.copyFileSync(item.storagePath, path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`));
-          }
+          const buf = fs.readFileSync(item.storagePath);
+          await persistResumeBinary({
+            buffer: buf,
+            fileName: decodedFileName,
+            mimeType: item.fileMime,
+            candidateId: dbCandidate.id,
+            fileHash,
+            orgId: userOrgId,
+            userId: defaultUserId,
+          });
         } catch (copyErr) {
           console.warn('[Bulk Resume Copy Notice]:', copyErr);
         }
       }
 
-      // Persist relational child records
-      if (Array.isArray(structuredProfile.skills) && structuredProfile.skills.length > 0) {
-        await prisma.candidateSkill.createMany({
-          data: structuredProfile.skills.map((s: string) => ({ candidate_id: dbCandidate.id, skill: s })),
-        }).catch(() => null);
-      }
+      // Persist relational child records safely without duplication
+      await syncCandidateChildRelations(dbCandidate.id, {
+        skills: structuredProfile.skills || [],
+        experience: structuredProfile.experience || [],
+        education: structuredProfile.education || [],
+        certifications: structuredProfile.certifications || [],
+      }).catch(() => null);
 
-      if (Array.isArray(structuredProfile.experience) && structuredProfile.experience.length > 0) {
-        await prisma.candidateExperience.createMany({
-          data: structuredProfile.experience.map((ex: any) => ({
-            candidate_id: dbCandidate.id,
-            company: ex.company || 'Company',
-            title: ex.title || 'Role',
-            duration: ex.duration || '',
-            description: ex.description || '',
-            start_date: ex.startDate || ex.start_date || '',
-            end_date: ex.endDate || ex.end_date || '',
-          })),
-        }).catch(() => null);
-      }
-
-      if (Array.isArray(structuredProfile.education) && structuredProfile.education.length > 0) {
-        await prisma.candidateEducation.createMany({
-          data: structuredProfile.education.map((edu: any) => ({
-            candidate_id: dbCandidate.id,
-            degree: edu.degree || 'Degree',
-            institution: edu.institution || 'Institution',
-            field: edu.field || '',
-          })),
-        }).catch(() => null);
-      }
-
-      // Link application if associated with a job
-      if (jobId && jobId !== 'pool' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) {
+      // Link application and Evaluation if associated with a valid DB job
+      if (jobId && jobId !== 'pool' && isUuid(jobId)) {
+        const evaluatedAt = new Date();
         await prisma.candidateApplication.upsert({
           where: {
             job_id_candidate_id: {
@@ -686,26 +786,55 @@ export class BulkUploadService {
           },
         }).catch(() => null);
 
-        // Persist Evaluation record
+        // Upsert Evaluation record (single Evaluation per candidateId + jobId)
         if (finalAtsScore !== null) {
-          await prisma.evaluation.create({
-            data: {
-              organizationId: userOrgId,
-              candidateId: dbCandidate.id,
-              jobId,
-              createdByUserId: defaultUserId,
-              score: finalAtsScore,
-              atsScore: finalAtsScore,
-              matchLevel,
-              mandatoryCompliance,
-              mandatoryFailed: mandatoryCompliance === 'NOT MET',
-              decision,
-              status: 'COMPLETED',
-              auditData: evaluationAudit,
-            },
-          }).catch((evalErr) => {
-            console.warn('[Bulk Pipeline] Evaluation record creation notice:', evalErr?.message || evalErr);
+          const existingEval = await prisma.evaluation.findFirst({
+            where: { candidateId: dbCandidate.id, jobId },
+            orderBy: { updatedAt: 'desc' },
           });
+          if (existingEval) {
+            await prisma.evaluation.update({
+              where: { id: existingEval.id },
+              data: {
+                score: finalAtsScore,
+                atsScore: finalAtsScore,
+                matchLevel,
+                mandatoryCompliance,
+                mandatoryFailed: mandatoryCompliance === 'NOT MET',
+                decision,
+                status: 'COMPLETED',
+                evaluatedBy: defaultUserId,
+                auditData: { ...evaluationAudit, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' },
+                updatedAt: evaluatedAt,
+              },
+            }).catch(() => null);
+          } else {
+            await prisma.evaluation.create({
+              data: {
+                organizationId: userOrgId,
+                candidateId: dbCandidate.id,
+                jobId,
+                createdByUserId: defaultUserId,
+                evaluatedBy: defaultUserId,
+                score: finalAtsScore,
+                atsScore: finalAtsScore,
+                matchLevel,
+                mandatoryCompliance,
+                mandatoryFailed: mandatoryCompliance === 'NOT MET',
+                decision,
+                status: 'COMPLETED',
+                auditData: { ...evaluationAudit, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' },
+              },
+            }).catch((evalErr) => {
+              console.warn('[Bulk Pipeline] Evaluation record creation notice:', evalErr?.message || evalErr);
+            });
+          }
+
+          await updateCandidateProcessingStage(dbCandidate.id, 'completed', {
+            errorMessage: null,
+            preserveParsingStatusIfParsed: true,
+            evaluatedAt,
+          }).catch(() => null);
         }
       }
 
@@ -815,14 +944,15 @@ export class BulkUploadService {
     atsScore?: number;
   }> {
     try {
+      const hashChecks: any[] = [];
+      if (fileHash) hashChecks.push({ file_hash: fileHash });
+      if (fileMd5 && fileMd5 !== fileHash) hashChecks.push({ file_hash: fileMd5 });
+      if (hashChecks.length === 0) return { isDuplicateInJob: false };
+
       const existingCandidate = await prisma.candidate.findFirst({
         where: {
           organizationId: userOrgId,
-          OR: [
-            { file_hash: fileHash },
-            { file_hash: fileMd5 },
-            { resume_file_url: fileName },
-          ],
+          OR: hashChecks,
         },
         include: {
           applications: true,

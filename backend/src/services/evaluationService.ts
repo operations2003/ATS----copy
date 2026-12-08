@@ -11,6 +11,21 @@ import {
   calculateCentralizedATSScore,
   CENTRALIZED_ATS_SCORING_VERSION
 } from './centralizedATSScoringService';
+import {
+  evaluateCandidateWithGemini,
+  getConfigurableScoringWeights,
+} from './geminiEvaluationService';
+
+export class AiScoringFailedError extends Error {
+  public readonly retryable: boolean;
+  public readonly isQuotaExhausted: boolean;
+  constructor(message: string, retryable = true, isQuotaExhausted = false) {
+    super(message);
+    this.name = 'AiScoringFailedError';
+    this.retryable = retryable;
+    this.isQuotaExhausted = isQuotaExhausted;
+  }
+}
 
 export type EvaluationStatus =
   | 'MATCHED'
@@ -67,6 +82,19 @@ export interface CandidateEvaluationPayload {
   overallMatch: number;
   atsScore: number;
   overallScore: number;
+  skillsMatch: number;
+  experienceMatch: number;
+  jobDescriptionMatch: number;
+  workExperienceMatch: number;
+  educationMatch: number;
+  profileRelevance: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+  experienceGaps: string[];
+  relevantExperience?: string;
+  parameterExplanations?: Record<string, string>;
+  summary?: string;
+  status: 'completed' | 'failed';
   matchLevel: MatchTier;
   mandatoryRequirementFailed: boolean;
   mandatoryComplianceScore: number;
@@ -87,6 +115,8 @@ export interface CandidateEvaluationPayload {
     experience: { score: number; max: number; pct: number; label: string };
     responsibilities: { score: number; max: number; pct: number; label: string };
     preferred: { score: number; max: number; pct: number; label: string };
+    workHistory?: { score: number; max: number; pct: number; label: string };
+    profileRelevance?: { score: number; max: number; pct: number; label: string };
   };
   summaryCounts: {
     mandatoryTotal: number;
@@ -180,6 +210,15 @@ export async function evaluateCandidateAgainstRequirements(
     context?: string | null;
   }>
 ): Promise<CandidateEvaluationPayload> {
+  // Guard: Do NOT execute scoring before CV text extraction completes
+  if (candidate.parsingStatus === 'FAILED' || !candidate.rawText || candidate.rawText.trim().length < 20) {
+    throw new AiScoringFailedError(
+      'Cannot evaluate candidate before CV text extraction completes cleanly.',
+      false,
+      false
+    );
+  }
+
   // Enrich requirements with aliases from job.normalized_jd if present
   const aliasLookup = new Map<string, string[]>();
   if (job.normalized_jd) {
@@ -211,41 +250,73 @@ export async function evaluateCandidateAgainstRequirements(
     };
   });
 
-  // 1. Attempt AI-Powered Semantic Evidence Extraction via Python Service if available
-  let aiSemanticEvidence: any[] | undefined = undefined;
-  let evaluator = 'TaskNera Centralized Deterministic ATS Engine v6.0.0';
+  const configuredWeights = getConfigurableScoringWeights();
+
+  // 1. Optional Python Semantic Evidence Extraction + Authoritative Gemini AI Scoring (parallel/guarded)
+  let aiSemanticEvidence: any[] = [];
+  let evaluator = 'TaskNera Gemini AI + Evidence Scoring Engine v7.0.0';
   const serviceUrl = await getHealthyEvaluationServiceUrl();
 
-  if (serviceUrl) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), EVAL_TIMEOUT_MS);
-
-      const response = await fetch(`${serviceUrl}/evaluate-ai`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          candidate,
-          job,
-          requirements: enrichedRequirements
-        }),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-
-      if (response.ok) {
-        const aiResult: any = await response.json();
-        if (aiResult && Array.isArray(aiResult.requirements)) {
-          aiSemanticEvidence = aiResult.requirements;
-          evaluator = 'TaskNera Semantic AI Engine (all-MiniLM-L6-v2) + Central ATS Engine v6.0.0';
+  const pythonPromise = serviceUrl
+    ? (async () => {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), EVAL_TIMEOUT_MS);
+          const response = await fetch(`${serviceUrl}/evaluate-ai`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              candidate,
+              job,
+              requirements: enrichedRequirements
+            }),
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+          if (response.ok) {
+            const aiResult: any = await response.json();
+            if (aiResult && Array.isArray(aiResult.requirements)) {
+              aiSemanticEvidence = aiResult.requirements;
+            }
+          }
+        } catch (err: any) {
+          console.warn(`[EvaluationService] Python semantic service (${serviceUrl}) unavailable:`, err.message);
         }
-      }
-    } catch (err: any) {
-      console.warn(`[EvaluationService] Python semantic service (${serviceUrl}) unavailable:`, err.message);
-    }
+      })()
+    : Promise.resolve();
+
+  const aiEvalPromise = evaluateCandidateWithGemini({
+    candidate,
+    job,
+    requirements: enrichedRequirements,
+    weights: configuredWeights,
+  });
+
+  const [, aiEval] = await Promise.all([pythonPromise, aiEvalPromise]);
+
+  // Strict AI failure rule: if AI scoring fails, do NOT invent a fake score unless explicitly allowed
+  const allowDeterministicFallback = process.env.ALLOW_DETERMINISTIC_FALLBACK_ON_AI_ERROR === 'true';
+  if (!aiEval.success && !allowDeterministicFallback) {
+    throw new AiScoringFailedError(
+      aiEval.error || 'AI evaluation model failed to produce a valid candidate score.',
+      aiEval.retryable !== false,
+      Boolean(aiEval.isQuotaExhausted)
+    );
   }
 
-  // 2. Authoritative Centralized Deterministic ATS Scoring Engine (Single Source of Truth v6.0.0)
+  // Merge AI requirement assessments into semanticEvidence when available
+  const combinedSemanticEvidence = [
+    ...(aiSemanticEvidence || []),
+    ...((aiEval.requirementAssessments || []).map((ra) => ({
+      requirement: ra.requirement,
+      status: ra.status,
+      candidateEvidence: ra.evidence,
+      evidence: ra.evidence,
+      failureReason: ra.failureReason,
+    }))),
+  ];
+
+  // 2. Deterministic CV Evidence Cross-Check Engine (v7.0.0)
   const centralResult = calculateCentralizedATSScore({
     candidate,
     job: {
@@ -258,8 +329,73 @@ export async function evaluateCandidateAgainstRequirements(
       normalized_jd: job.normalized_jd
     },
     requirements: enrichedRequirements as any,
-    semanticEvidence: aiSemanticEvidence
+    semanticEvidence: combinedSemanticEvidence.length > 0 ? combinedSemanticEvidence : undefined
   });
+
+  // 3. Reconcile Verified AI Scores + Evidence Checks into Unified 6-Parameter Score
+  const useAiScores = Boolean(aiEval.success && typeof aiEval.overallScore === 'number');
+  const skillsMatch = useAiScores ? aiEval.skillsMatch! : centralResult.skillsMatch;
+  const experienceMatch = useAiScores ? aiEval.experienceMatch! : centralResult.experienceMatch;
+  const jobDescriptionMatch = useAiScores ? aiEval.jobDescriptionMatch! : centralResult.jobDescriptionMatch;
+  const workExperienceMatch = useAiScores ? aiEval.workExperienceMatch! : centralResult.workExperienceMatch;
+  const educationMatch = useAiScores ? aiEval.educationMatch! : centralResult.educationMatch;
+  const profileRelevance = useAiScores ? aiEval.profileRelevance! : centralResult.profileRelevance;
+
+  const finalScore = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round(
+        (skillsMatch * configuredWeights.technicalSkills +
+          experienceMatch * configuredWeights.relevantExperience +
+          jobDescriptionMatch * configuredWeights.jobDescriptionMatch +
+          workExperienceMatch * configuredWeights.previousWorkExperience +
+          educationMatch * configuredWeights.educationAndCertifications +
+          profileRelevance * configuredWeights.overallProfileRelevance) /
+          100
+      )
+    )
+  );
+
+  const mandatoryFailed = Boolean(centralResult.mandatoryRequirementFailed || aiEval.mandatoryRequirementFailed);
+  const matchLevel =
+    finalScore >= 85
+      ? 'EXCELLENT MATCH'
+      : finalScore >= 70
+      ? 'STRONG MATCH'
+      : finalScore >= 50
+      ? 'MODERATE MATCH'
+      : finalScore >= 35
+      ? 'LOW MATCH'
+      : 'MINIMAL MATCH';
+
+  const recommendation: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
+    finalScore >= 75 && !mandatoryFailed
+      ? 'SUBMIT'
+      : finalScore >= 50 && !mandatoryFailed
+      ? 'REVIEW'
+      : 'DO NOT SUBMIT';
+
+  const matchedSkills = Array.from(
+    new Set([...(aiEval.matchedSkills || []), ...(centralResult.matchedSkills || [])])
+  );
+  const missingSkills = Array.from(
+    new Set([
+      ...(aiEval.missingSkills || []),
+      ...(centralResult.missingSkills || []),
+    ].filter((s) => !matchedSkills.some((m) => m.toLowerCase() === s.toLowerCase())))
+  );
+  const experienceGaps = Array.from(
+    new Set([...(aiEval.experienceGaps || []), ...(centralResult.experienceGaps || [])])
+  );
+  const summaryText = (useAiScores && aiEval.summary) ? aiEval.summary : centralResult.summary;
+  const parameterExplanations = (useAiScores && aiEval.parameterExplanations)
+    ? aiEval.parameterExplanations
+    : centralResult.parameterExplanations;
+
+  if (useAiScores && aiEval.modelUsed) {
+    evaluator = `Gemini AI (${aiEval.modelUsed}) + Centralized Evidence Verification v${CENTRALIZED_ATS_SCORING_VERSION}`;
+  }
 
   const mappedReqs: RequirementEvaluationResult[] = centralResult.requirements.map(r => ({
     id: r.id,
@@ -278,8 +414,6 @@ export async function evaluateCandidateAgainstRequirements(
     evidenceType: r.evidenceType
   }));
 
-  const finalScore = centralResult.atsScore;
-
   return {
     evaluationId: centralResult.evaluationId,
     candidateId: candidate.id,
@@ -292,24 +426,65 @@ export async function evaluateCandidateAgainstRequirements(
     jobId: job.id,
     jobTitle: job.position || job.title || 'Job Position',
     jobClient: job.client || job.company || 'Client',
-    rawScore: centralResult.rawScore,
-    baseDeterministicScore: finalScore,
-    aiSemanticAdjustment: 0.0,
-    aiAssistanceEnabled: Boolean(aiSemanticEvidence && aiSemanticEvidence.length > 0),
+    rawScore: finalScore,
+    baseDeterministicScore: centralResult.atsScore,
+    aiSemanticAdjustment: finalScore - centralResult.atsScore,
+    aiAssistanceEnabled: useAiScores || Boolean(Array.isArray(aiSemanticEvidence) && aiSemanticEvidence.length > 0),
     inferredRequirementsCount: 0,
     overallMatch: finalScore,
     atsScore: finalScore,
     overallScore: finalScore,
-    matchLevel: centralResult.matchLevel,
-    mandatoryRequirementFailed: centralResult.mandatoryRequirementFailed,
+    skillsMatch,
+    experienceMatch,
+    jobDescriptionMatch,
+    workExperienceMatch,
+    educationMatch,
+    profileRelevance,
+    matchedSkills,
+    missingSkills,
+    experienceGaps,
+    relevantExperience: aiEval.relevantExperienceSummary || centralResult.relevantExperience,
+    parameterExplanations,
+    summary: summaryText,
+    status: 'completed',
+    matchLevel,
+    mandatoryRequirementFailed: mandatoryFailed,
     mandatoryComplianceScore: centralResult.mandatoryComplianceScore,
     mandatoryFailures: centralResult.mandatoryFailures,
     mandatoryCompliance: centralResult.mandatoryCompliance,
-    recommendation: centralResult.recommendation,
-    recommendationReason: centralResult.recommendationReason,
-    pillarScores: centralResult.pillarScores,
-    pillars: centralResult.pillars,
-    scoreBreakdown: centralResult.scoreBreakdown,
+    recommendation,
+    recommendationReason: summaryText,
+    pillarScores: {
+      ...centralResult.pillarScores,
+      technicalSkills: skillsMatch,
+      experience: experienceMatch,
+      relevantExperience: experienceMatch,
+      education: educationMatch,
+      responsibilities: jobDescriptionMatch,
+      semanticSimilarity: jobDescriptionMatch,
+      semanticRelevance: profileRelevance,
+      domainFit: profileRelevance,
+    },
+    pillars: {
+      ...centralResult.pillars,
+      technicalSkills: skillsMatch,
+      experience: experienceMatch,
+      relevantExperience: experienceMatch,
+      education: educationMatch,
+      responsibilities: jobDescriptionMatch,
+      semanticSimilarity: jobDescriptionMatch,
+      semanticRelevance: profileRelevance,
+      domainFit: profileRelevance,
+    },
+    scoreBreakdown: {
+      ...centralResult.scoreBreakdown,
+      skills: { score: skillsMatch, max: 100, pct: skillsMatch, label: `Technical Skills Match (${configuredWeights.technicalSkills}%)` },
+      experience: { score: experienceMatch, max: 100, pct: experienceMatch, label: `Relevant Experience (${configuredWeights.relevantExperience}%)` },
+      responsibilities: { score: jobDescriptionMatch, max: 100, pct: jobDescriptionMatch, label: `Job Description Match (${configuredWeights.jobDescriptionMatch}%)` },
+      preferred: { score: educationMatch, max: 100, pct: educationMatch, label: `Education & Certifications (${configuredWeights.educationAndCertifications}%)` },
+      workHistory: { score: workExperienceMatch, max: 100, pct: workExperienceMatch, label: `Previous Work Experience (${configuredWeights.previousWorkExperience}%)` },
+      profileRelevance: { score: profileRelevance, max: 100, pct: profileRelevance, label: `Overall Profile Relevance (${configuredWeights.overallProfileRelevance}%)` },
+    },
     summaryCounts: {
       mandatoryTotal: centralResult.mandatoryCompliance.total,
       preferredTotal: mappedReqs.filter(r => !r.mandatory).length,
@@ -326,16 +501,16 @@ export async function evaluateCandidateAgainstRequirements(
     requirements: mappedReqs,
     requirementResults: mappedReqs,
     strengths: centralResult.strengths,
-    gaps: centralResult.gaps,
+    gaps: Array.from(new Set([...centralResult.gaps, ...experienceGaps])),
     warnings: centralResult.warnings,
     explanation: {
-      summary: `${centralResult.matchLevel} (${finalScore}% ATS Score). ${centralResult.mandatoryCompliance.total > 0 ? `Mandatory: ${centralResult.mandatoryCompliance.matched}/${centralResult.mandatoryCompliance.total}` : 'No mandatory constraints'}.`,
+      summary: summaryText,
       strengths: centralResult.strengths,
-      gaps: centralResult.gaps,
-      mandatoryStatus: centralResult.mandatoryRequirementFailed ? 'FAILED' : 'PASSED'
+      gaps: Array.from(new Set([...centralResult.gaps, ...experienceGaps])),
+      mandatoryStatus: mandatoryFailed ? 'FAILED' : 'PASSED'
     },
     scoringConfigVersion: CENTRALIZED_ATS_SCORING_VERSION,
-    evaluatedAt: centralResult.evaluatedAt,
+    evaluatedAt: new Date().toISOString(),
     evaluator
   };
 }

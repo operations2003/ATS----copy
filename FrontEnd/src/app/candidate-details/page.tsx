@@ -266,8 +266,6 @@ export default function CandidateDetailsPage() {
         d.experience,
         d.process,
         d.languagesKnown,
-        d.aadhaarNumber,
-        d.panNumber,
         d.maritalStatus,
         d.clientName,
         d.jobTitle,
@@ -294,8 +292,6 @@ export default function CandidateDetailsPage() {
       'Experience',
       'Process',
       'Language Known',
-      'Aadhaar Number',
-      'PAN Number',
       'Marital Status',
       'Client',
       'Job Title',
@@ -317,8 +313,6 @@ export default function CandidateDetailsPage() {
         d.experience,
         d.process,
         d.languagesKnown,
-        d.aadhaarNumber,
-        d.panNumber,
         d.maritalStatus,
         d.clientName,
         d.jobTitle,
@@ -338,11 +332,6 @@ export default function CandidateDetailsPage() {
     URL.revokeObjectURL(url);
   };
 
-  const fullKycCount = useMemo(
-    () => details.filter((d) => Boolean(d.aadhaarNumber?.trim() && d.panNumber?.trim())).length,
-    [details]
-  );
-
   return (
     <div className="min-h-screen bg-[#EEF2F6] flex flex-col font-sans">
       <Header />
@@ -355,7 +344,7 @@ export default function CandidateDetailsPage() {
               Candidate Details
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Complete dossier of candidates submitted after CV evaluation, including personal, contact, compensation, and KYC records.
+              Complete dossier of candidates submitted after CV evaluation, including personal, contact, and compensation records.
             </p>
           </div>
           <div className="flex items-center gap-2.5">
@@ -378,7 +367,7 @@ export default function CandidateDetailsPage() {
         </div>
 
         {/* Summary KPI Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
             <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Submitted Profiles</div>
             <div className="text-2xl font-black text-slate-900 mt-1">{details.length}</div>
@@ -386,10 +375,6 @@ export default function CandidateDetailsPage() {
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
             <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Active Processes</div>
             <div className="text-2xl font-black text-brand-orange mt-1">{processOptions.length}</div>
-          </div>
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-            <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Complete KYC (Aadhaar & PAN)</div>
-            <div className="text-2xl font-black text-emerald-700 mt-1">{fullKycCount}</div>
           </div>
         </div>
 
@@ -399,7 +384,7 @@ export default function CandidateDetailsPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by name, father name, phone, email, location, process, PAN, Aadhaar..."
+            placeholder="Search by name, father name, phone, email, location, process..."
             className="flex-1 px-4 py-2 text-sm rounded-xl border border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 outline-none"
           />
           <select
@@ -449,7 +434,6 @@ export default function CandidateDetailsPage() {
                     <th className="py-3.5 px-4">Email & Location</th>
                     <th className="py-3.5 px-4">Process / Client</th>
                     <th className="py-3.5 px-4">Exp & Current CTC</th>
-                    <th className="py-3.5 px-4">KYC (Aadhaar / PAN)</th>
                     <th className="py-3.5 px-4">Saved Files</th>
                     <th className="py-3.5 px-4 text-right">Action</th>
                   </tr>
@@ -484,10 +468,6 @@ export default function CandidateDetailsPage() {
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-slate-800">{d.experience || '—'}</div>
                         <div className="text-slate-500 mt-0.5">CTC: {d.currentCtc || '—'}</div>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono">
-                        <div className="text-slate-800">{d.aadhaarNumber || '—'}</div>
-                        <div className="text-slate-500 mt-0.5">{d.panNumber || '—'}</div>
                       </td>
                       <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                         <div className="flex flex-col items-start gap-1.5 max-w-[200px]">
@@ -671,23 +651,6 @@ export default function CandidateDetailsPage() {
                   <div>
                     <div className="text-slate-400 font-semibold">Process</div>
                     <div className="text-slate-900 font-bold mt-0.5">{selectedDetail.process || '—'}</div>
-                  </div>
-                </div>
-              </section>
-
-              {/* KYC Info */}
-              <section>
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-3">
-                  Identity & KYC Details
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs">
-                  <div>
-                    <div className="text-slate-400 font-semibold">Aadhaar Number</div>
-                    <div className="text-slate-900 font-mono font-bold mt-0.5">{selectedDetail.aadhaarNumber || '—'}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400 font-semibold">PAN Number</div>
-                    <div className="text-slate-900 font-mono font-bold mt-0.5">{selectedDetail.panNumber || '—'}</div>
                   </div>
                 </div>
               </section>

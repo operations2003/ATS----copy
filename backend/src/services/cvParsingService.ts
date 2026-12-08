@@ -1,4 +1,5 @@
 import { PythonDocumentResponse } from './pythonDocumentClient';
+import { cleanAndNormalizeText } from './jdParsingService';
 
 export interface SourceEvidenceItem<T = string> {
   value: T;
@@ -470,7 +471,12 @@ function extractSections(text: string): Record<string, string> {
     const current = sectionMarkers[i];
     const nextLineIndex = i < sectionMarkers.length - 1 ? sectionMarkers[i + 1].lineIndex : lines.length;
     const contentLines = lines.slice(current.lineIndex + 1, nextLineIndex);
-    sections[current.canonical] = contentLines.join('\n').trim();
+    const chunk = contentLines.join('\n').trim();
+    if (!chunk) continue;
+    // Merge repeated headings of the same canonical category rather than overwriting earlier roles
+    sections[current.canonical] = sections[current.canonical]
+      ? `${sections[current.canonical]}\n${chunk}`
+      : chunk;
   }
 
   return sections;
@@ -1141,7 +1147,7 @@ function parseExperienceSection(expText: string, fullText: string): CandidateExp
       jobHeaders.push({
         lineIndex: i,
         consumedNextLine,
-        title: title.trim() || 'Software Engineer',
+        title: title.trim() || '',
         company: company.trim() || 'Company',
         location: location.trim() || undefined,
         startDate: dateInfo.startDate,
@@ -1187,7 +1193,7 @@ function parseExperienceSection(expText: string, fullText: string): CandidateExp
         jobHeaders.push({
           lineIndex: i,
           consumedNextLine: false,
-          title: title.trim() || 'Software Engineer',
+          title: title.trim() || '',
           company: company.trim() || 'Company',
           location: undefined,
           startDate: matchedDate ? matchedDate.startDate : '',
@@ -1243,10 +1249,11 @@ function parseEducationSection(eduText: string, fullText: string): CandidateEduc
     const dateInfo = extractDateRange(line);
     let cleaned = dateInfo.cleanedText.replace(/^[•*\-–—▪▫➢✓✔]\s*/, '').trim();
 
-    // Check if line mentions degree keywords
-    const isEduLine = /bachelor|master|b\.?tech|b\.?e\.?|bca|mca|b\.?sc|m\.?sc|mba|diploma|degree|ph\.?d|high\s*school|secondary|university|college|institute|engineering/i.test(cleaned);
+    // Check if line mentions degree keywords (avoid treating generic coursework/GPA lines as separate degrees)
+    const isEduLine = /bachelor|master|b\.?tech|b\.?e\.?|bca|mca|b\.?sc|m\.?sc|b\.?com|m\.?com|mba|diploma|degree|ph\.?d|high\s*school|secondary|university|college|institute/i.test(cleaned);
+    const isCourseworkNoise = /^(?:relevant\s+coursework|courses?|cgpa|gpa|grade|percentage|honors?|activities|project)\s*[:\-]/i.test(cleaned);
 
-    if (isEduLine || eduText) {
+    if (isEduLine && !isCourseworkNoise) {
       let degreeStr = '';
       let institutionStr = '';
       let cgpaStr = '';
@@ -1599,7 +1606,7 @@ export function extractStructuredCandidateFromText(
     };
   }
 
-  const cleanText = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const cleanText = cleanAndNormalizeText(rawText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = cleanText.split('\n').map(l => l.trim()).filter(Boolean);
   const sourceEvidence: Record<string, string | undefined> = {};
 

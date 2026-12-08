@@ -399,19 +399,23 @@ export default function PipelinePage() {
         const v = String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
         return v && v !== 'cv.pdf' ? v : '';
       };
+      const normPipePhone = (p?: string | null) => {
+        const d = String(p || '').replace(/\D+/g, '');
+        return d.length >= 7 ? d.slice(-10) : '';
+      };
       const isDuplicateRawCand = (cand: any) => {
         const cId = cand?.id ? String(cand.id).trim() : '';
         const cHash = cand?.fileHash ? String(cand.fileHash).trim().toLowerCase() : '';
         const cEmail = cand?.email && String(cand.email).includes('@') ? String(cand.email).trim().toLowerCase() : '';
-        const cFile = normPipeFile(cand?.fileName || cand?.resume_file_url);
-        const cName = String(cand?.name || '').trim().toLowerCase();
-        const hasRealName = cName.length > 2 && !genericPipeNames.has(cName);
+        const cPhone = normPipePhone(cand?.phone);
+        const cIsLocalOnly = cId.startsWith('local-') || cId.startsWith('cand-');
+        const cFile = cIsLocalOnly ? normPipeFile(cand?.fileName || cand?.resume_file_url) : '';
         return rawCandidates.some((r: any) =>
           (cId && r.id && String(r.id).trim() === cId) ||
           (cHash && r.fileHash && String(r.fileHash).trim().toLowerCase() === cHash) ||
           (cEmail && r.email && String(r.email).trim().toLowerCase() === cEmail) ||
-          (cFile && normPipeFile(r.fileName || r.resume_file_url) === cFile) ||
-          (hasRealName && r.name && String(r.name).trim().toLowerCase() === cName && String(r.job_id || r.jobId || '') === String(cand?.job_id || cand?.jobId || ''))
+          (cPhone && normPipePhone(r.phone) === cPhone) ||
+          (cFile && normPipeFile(r.fileName || r.resume_file_url) === cFile)
         );
       };
 

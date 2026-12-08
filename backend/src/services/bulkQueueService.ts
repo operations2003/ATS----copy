@@ -204,9 +204,15 @@ class DurableBulkQueue {
    * Executes processing of a single CV item with error capture.
    */
   private async executeItem(itemId: string): Promise<void> {
+    let timeoutId: NodeJS.Timeout | undefined;
     try {
       if (this.processor) {
-        await this.processor(itemId);
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new Error(`Processing timed out after ${Math.round(QUEUE_CONFIG.itemTimeoutMs / 1000)}s`));
+          }, QUEUE_CONFIG.itemTimeoutMs);
+        });
+        await Promise.race([this.processor(itemId), timeoutPromise]);
       }
     } catch (err: any) {
       console.error(`[Bulk Queue Worker] Unhandled failure on item ${itemId}:`, err);
@@ -218,6 +224,8 @@ class DurableBulkQueue {
           errorMessage: err?.message || 'Unexpected processing error occurred',
         },
       }).catch(() => null);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 }

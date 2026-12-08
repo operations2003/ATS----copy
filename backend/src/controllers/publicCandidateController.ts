@@ -21,7 +21,19 @@ import {
   parseTenureStringToMonthsAndYears,
   formatNumericExperience,
 } from '../services/cvParsingService';
-import { evaluateCandidateAgainstRequirements } from '../services/evaluationService';
+import { evaluateCandidateAgainstRequirements, AiScoringFailedError } from '../services/evaluationService';
+import { extractCvWithGemini, extractCvFromPdfWithGemini } from '../services/geminiCvService';
+import { isUuid } from '../utils/orgUtils';
+import {
+  withIdentityLock,
+  resolveOrCreateCandidateInDb,
+  syncCandidateChildRelations,
+  updateCandidateProcessingStage,
+  persistResumeBinary,
+  normalizeEmail,
+  normalizePhone,
+  decodeUploadedFileName,
+} from '../services/candidateLifecycleService';
 
 /**
  * Generate a clean, URL-safe 10-character unique token
@@ -517,7 +529,7 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
       return;
     }
 
-    const fileName = file.originalname || `${candidateName.replace(/\s+/g, '_')}_Resume.pdf`;
+    const fileName = decodeUploadedFileName(file.originalname || `${candidateName.replace(/\s+/g, '_')}_Resume.pdf`);
     const fileSize = file.size;
     const fileMime = file.mimetype || 'application/pdf';
     const fileHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
@@ -533,36 +545,372 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
     console.log(`[Public Application] Org: ${targetOrgId} | Token: ${token} | File: ${fileName} (${fileSize} bytes)`);
     console.log(`=============================================================`);
 
-    // 6. Check duplicate candidate within this Job
-    const existingJobCandidates = CANDIDATE_STORE.get(job.id) || [];
-    const isDupInStore = existingJobCandidates.find(c =>
-      (c.email && c.email.toLowerCase() === candidateEmail) ||
-      (c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)) ||
-      (candidatePhone && c.phone && c.phone.replace(/[^0-9]/g, '') === candidatePhone.replace(/[^0-9]/g, '') && candidatePhone.length > 5)
-    );
+    // 6-12. Serialize under identity mutex (fileHash + email + phone) so double-submits never create duplicate records
+    const lockKeys = [fileHash, normalizeEmail(candidateEmail), normalizePhone(candidatePhone)];
+    const applicationResult = await withIdentityLock(lockKeys, async () => {
+      const existingJobCandidates = CANDIDATE_STORE.get(job.id) || [];
+      const normPhone = normalizePhone(candidatePhone);
+      const isDupInStore = existingJobCandidates.find(c =>
+        (c.email && normalizeEmail(c.email) === normalizeEmail(candidateEmail)) ||
+        (c.fileHash && (c.fileHash === fileHash || c.fileHash === fileMd5)) ||
+        (normPhone && c.phone && normalizePhone(c.phone) === normPhone)
+      );
 
-    let existingDbCandidate: any = null;
-    try {
-      existingDbCandidate = await prisma.candidate.findFirst({
-        where: {
-          organizationId: targetOrgId,
-          OR: [
-            { email: { equals: candidateEmail, mode: 'insensitive' } },
-            { file_hash: fileHash },
-            { file_hash: fileMd5 }
-          ]
-        },
-        include: { applications: true }
+      let existingDbCandidate: any = null;
+      try {
+        const orClauses: any[] = [
+          { email: { equals: candidateEmail, mode: 'insensitive' } },
+          { file_hash: fileHash },
+          { file_hash: fileMd5 },
+        ];
+        if (normPhone) {
+          orClauses.push({ phone: { contains: normPhone.slice(-10) } });
+        }
+        existingDbCandidate = await prisma.candidate.findFirst({
+          where: {
+            organizationId: targetOrgId,
+            OR: orClauses,
+          },
+          include: { applications: true },
+        });
+      } catch {}
+
+      const isAlreadyInThisJob = Boolean(isDupInStore) || Boolean(existingDbCandidate && (
+        existingDbCandidate.job_id === job.id ||
+        (existingDbCandidate.applications && existingDbCandidate.applications.some((a: any) => a.job_id === job.id))
+      ));
+
+      if (isAlreadyInThisJob) {
+        console.log(`[Public Application Duplicate] Candidate already submitted for job ${job.id}`);
+        return { kind: 'duplicate' as const };
+      }
+
+      // 7. Extract document text via Python FastAPI service with local fallback & Gemini PDF OCR
+      console.log(`[Public Application Step 1] Extracting document text for ${fileName}...`);
+      let rawText = '';
+      let extractionMethod = 'python-document-processor';
+      let pageCount = 1;
+      let ocrUsed = false;
+      let charCount = 0;
+      let wordCount = 0;
+
+      const pythonResult: PythonDocumentResponse = await extractDocumentTextViaPython(
+        file.buffer,
+        fileName,
+        fileMime
+      );
+
+      if (pythonResult.success && pythonResult.text && pythonResult.text.trim().length > 20) {
+        rawText = pythonResult.normalizedText || pythonResult.text;
+        extractionMethod = pythonResult.extractionMethod || 'python-service';
+        pageCount = pythonResult.pageCount || 1;
+        ocrUsed = pythonResult.ocrUsed || false;
+        charCount = pythonResult.characterCount || rawText.length;
+        wordCount = pythonResult.wordCount || rawText.split(/\s+/).filter(Boolean).length;
+      } else {
+        console.log(`[Public Application Fallback] Attempting direct local extraction for ${fileName}...`);
+        const localFallback = await extractDocumentTextLocally(file.buffer, fileName, fileMime);
+        if (localFallback.text && localFallback.text.trim().length > 20) {
+          rawText = localFallback.normalizedText || localFallback.text;
+          extractionMethod = localFallback.extractionMethod;
+          pageCount = localFallback.pageCount;
+          charCount = localFallback.characterCount;
+          wordCount = localFallback.wordCount;
+          ocrUsed = localFallback.ocrUsed;
+        }
+      }
+
+      // Gemini multimodal PDF fallback when text is sparse/scanned
+      const isPdf = fileMime.includes('pdf') || fileName.toLowerCase().endsWith('.pdf');
+      let geminiProfile: any = null;
+      if (isPdf && (!rawText || !validateCvTextQuality(rawText).isValid)) {
+        const pdfGemini = await extractCvFromPdfWithGemini(file.buffer, fileName).catch(() => null);
+        if (pdfGemini?.success && pdfGemini.profile) {
+          geminiProfile = pdfGemini.profile;
+          rawText = pdfGemini.rawText || rawText || JSON.stringify(pdfGemini.profile);
+          extractionMethod = 'gemini-multimodal-pdf';
+          ocrUsed = true;
+          charCount = rawText.length;
+          wordCount = rawText.split(/\s+/).filter(Boolean).length;
+        }
+      }
+
+      // 8. Quality validation
+      const textQuality = validateCvTextQuality(rawText || '');
+      if (!rawText || !textQuality.isValid) {
+        console.warn(`[Public Application] Document text quality failed for ${fileName}: ${textQuality.reason}`);
+        return { kind: 'bad_text' as const };
+      }
+
+      // 9. Structured Candidate Parsing + Gemini enrichment
+      const deterministicProfile = extractStructuredCandidateFromText(rawText, fileName, {
+        fileType: fileMime,
+        pageCount,
+        extractionMethod,
+        ocrUsed,
+        characterCount: charCount,
+        wordCount,
       });
-    } catch {}
 
-    const isAlreadyInThisJob = isDupInStore || (existingDbCandidate && (
-      existingDbCandidate.job_id === job.id ||
-      (existingDbCandidate.applications && existingDbCandidate.applications.some((a: any) => a.job_id === job.id))
-    ));
+      if (!geminiProfile) {
+        const gemText = await extractCvWithGemini(rawText, fileName).catch(() => null);
+        if (gemText?.success && gemText.profile) {
+          geminiProfile = gemText.profile;
+        }
+      }
 
-    if (isAlreadyInThisJob) {
-      console.log(`[Public Application Duplicate] Candidate already submitted for job ${job.id}`);
+      const structuredProfile = {
+        ...deterministicProfile,
+        ...(geminiProfile || {}),
+        name: candidateName,
+        email: candidateEmail,
+        phone: candidatePhone || geminiProfile?.phone || deterministicProfile.phone || '',
+        skills: Array.from(new Set([
+          ...(geminiProfile?.skills || []),
+          ...(pythonResult.skills || []),
+          ...(deterministicProfile.skills || []),
+        ])),
+      };
+      structuredProfile.technologies = structuredProfile.skills;
+
+      if (pythonResult.yearsOfExperience) {
+        const pyTenure = parseTenureStringToMonthsAndYears(pythonResult.yearsOfExperience);
+        const spTenure = parseTenureStringToMonthsAndYears(structuredProfile.totalExperience);
+
+        const bestMonths = Math.max(pyTenure.totalMonths, spTenure.totalMonths);
+        if (bestMonths > 0) {
+          const formatted = formatNumericExperience(bestMonths);
+          const bestYears = parseFloat((bestMonths / 12).toFixed(1));
+          structuredProfile.totalExperience = formatted;
+          structuredProfile.relevantExperience = formatted;
+          structuredProfile.totalExperienceYears = bestYears;
+          structuredProfile.totalExperienceMonths = bestMonths;
+        }
+      }
+
+      // 10. Automatically evaluate candidate against JD requirements AFTER extraction completes
+      console.log(`[Public Application Step 2] Evaluating candidate against JD requirements...`);
+      const tempRecord: CandidateRecord = {
+        id: `cand-pub-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        jobId: job.id,
+        organizationId: targetOrgId,
+        ...structuredProfile,
+        fileName,
+        fileSize,
+        fileHash,
+        source: 'public_application',
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: jobOwnerId || undefined,
+        createdBy: jobOwnerId || undefined,
+      };
+
+      const jobData = {
+        id: job.id,
+        position: job.position,
+        title: job.position,
+        client: job.client,
+        company: job.client,
+        jd_text: job.jd_text || job.original_jd || undefined,
+        normalized_jd: (job as any).normalized_jd,
+        created_by: jobOwnerId,
+      };
+
+      const reqs = job.requirements || [];
+      let evalPayload: any = null;
+      let finalScore: number | null = null;
+      let atsScore: number | null = null;
+      let complianceStr = 'N/A';
+      let decision = 'REVIEW';
+      let matchLevel = 'MODERATE MATCH';
+      let scoringErrorMessage: string | null = null;
+
+      try {
+        evalPayload = await evaluateCandidateAgainstRequirements(tempRecord, jobData, reqs);
+        const evalScoreNum = evalPayload.overallScore ?? evalPayload.overallMatch ?? 0;
+        const evalAtsNum = evalPayload.atsScore ?? evalScoreNum;
+        finalScore = evalScoreNum;
+        atsScore = evalAtsNum;
+        complianceStr = evalPayload.mandatoryCompliance
+          ? `${evalPayload.mandatoryCompliance.met}/${evalPayload.mandatoryCompliance.total}`
+          : 'N/A';
+        decision = 'REVIEW';
+        matchLevel = evalPayload.matchLevel || (evalScoreNum >= 80 ? 'STRONG MATCH' : (evalScoreNum >= 55 ? 'MODERATE MATCH' : 'LOW FIT'));
+        tempRecord.matchScore = evalScoreNum;
+        tempRecord.atsScore = evalAtsNum;
+        tempRecord.matchLevel = matchLevel;
+        tempRecord.mandatoryCompliance = complianceStr;
+        tempRecord.decision = 'REVIEW';
+        tempRecord.recommendation = evalPayload.recommendation || 'REVIEW';
+        tempRecord.evaluation = evalPayload;
+        tempRecord.processingStage = 'completed';
+        console.log(`[Public Application Result] ATS Score: ${atsScore}% | Decision: ${decision} | Match: ${matchLevel}`);
+      } catch (scoringErr: any) {
+        if (scoringErr instanceof AiScoringFailedError) {
+          scoringErrorMessage = scoringErr.message;
+          tempRecord.processingStage = 'failed';
+          tempRecord.scoringError = scoringErr.message;
+          console.warn(`[Public Application Scoring Notice] AI scoring failed for ${candidateName} (retaining extracted profile for retry):`, scoringErr.message);
+        } else {
+          throw scoringErr;
+        }
+      }
+
+      // 11. Resolve/Create single authoritative Candidate row in DB (never bare create!)
+      try {
+        const resolution = await resolveOrCreateCandidateInDb({
+          jobId: isUuid(job.id) ? job.id : null,
+          organizationId: targetOrgId,
+          createdBy: jobOwnerId || 'system',
+          source: 'public_application',
+          fileHash,
+          fileName,
+          rawText,
+          profile: {
+            name: tempRecord.name,
+            email: tempRecord.email,
+            phone: tempRecord.phone,
+            location: tempRecord.location,
+            totalExperience: tempRecord.totalExperience,
+            relevantExperience: tempRecord.relevantExperience || tempRecord.totalExperience,
+            currentTitle: tempRecord.currentTitle,
+            currentCompany: tempRecord.currentCompany,
+            summary: tempRecord.summary,
+            skills: tempRecord.skills || [],
+            experience: tempRecord.experience || [],
+            education: tempRecord.education || [],
+            certifications: tempRecord.certifications || [],
+          },
+          processingStage: scoringErrorMessage ? 'failed' : 'completed',
+        });
+
+        if (resolution.isDuplicateInTargetJob) {
+          return { kind: 'duplicate' as const };
+        }
+
+        const dbCand = resolution.candidate;
+        tempRecord.id = dbCand.id;
+
+        if (scoringErrorMessage) {
+          await updateCandidateProcessingStage(dbCand.id, 'failed', {
+            errorMessage: scoringErrorMessage,
+            preserveParsingStatusIfParsed: true,
+          }).catch(() => null);
+        }
+
+        await persistResumeBinary({
+          buffer: file.buffer,
+          fileName,
+          mimeType: fileMime,
+          candidateId: dbCand.id,
+          fileHash,
+          orgId: targetOrgId,
+          userId: jobOwnerId || undefined,
+        }).catch(() => null);
+
+        await syncCandidateChildRelations(dbCand.id, {
+          skills: tempRecord.skills || [],
+          experience: tempRecord.experience || [],
+          education: tempRecord.education || [],
+          certifications: tempRecord.certifications || [],
+        }).catch(() => null);
+
+        if (isUuid(job.id)) {
+          const stage = 'PARSED';
+          await prisma.candidateApplication.upsert({
+            where: {
+              job_id_candidate_id: {
+                job_id: job.id,
+                candidate_id: dbCand.id,
+              },
+            },
+            update: {
+              match_score: finalScore,
+              stage,
+              status: 'active',
+            },
+            create: {
+              job_id: job.id,
+              candidate_id: dbCand.id,
+              match_score: finalScore,
+              stage,
+              status: 'active',
+            },
+          }).catch(() => null);
+
+          if (finalScore !== null && evalPayload) {
+            const evaluatedAt = new Date();
+            const existingEval = await prisma.evaluation.findFirst({
+              where: { candidateId: dbCand.id, jobId: job.id },
+              orderBy: { updatedAt: 'desc' },
+            });
+            if (existingEval) {
+              await prisma.evaluation.update({
+                where: { id: existingEval.id },
+                data: {
+                  score: finalScore,
+                  atsScore: atsScore ?? finalScore,
+                  matchLevel,
+                  mandatoryCompliance: complianceStr,
+                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+                  decision,
+                  status: 'COMPLETED',
+                  evaluatedBy: jobOwnerId,
+                  organizationId: targetOrgId,
+                  auditData: { ...evalPayload, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
+                  updatedAt: evaluatedAt,
+                },
+              }).catch(() => null);
+            } else {
+              await prisma.evaluation.create({
+                data: {
+                  candidateId: dbCand.id,
+                  jobId: job.id,
+                  candidateJobId: job.id,
+                  score: finalScore,
+                  atsScore: atsScore ?? finalScore,
+                  matchLevel,
+                  mandatoryCompliance: complianceStr,
+                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+                  decision,
+                  status: 'COMPLETED',
+                  createdByUserId: jobOwnerId,
+                  evaluatedBy: jobOwnerId,
+                  organizationId: targetOrgId,
+                  auditData: { ...evalPayload, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
+                },
+              }).catch((err) => console.warn('[Evaluation DB Save Notice]:', err));
+            }
+            await updateCandidateProcessingStage(dbCand.id, 'completed', {
+              errorMessage: null,
+              preserveParsingStatusIfParsed: true,
+              evaluatedAt,
+            }).catch(() => null);
+          }
+        }
+      } catch (dbErr) {
+        console.warn('[Public Application DB Warning] Candidate recorded in memory cache:', dbErr);
+      }
+
+      // 12. Update in-memory stores so recruiter sees it immediately in real-time
+      const currentList = CANDIDATE_STORE.get(job.id) || [];
+      if (!currentList.some(c => c.id === tempRecord.id || (c.fileHash && c.fileHash === fileHash))) {
+        currentList.unshift(tempRecord);
+        CANDIDATE_STORE.set(job.id, currentList);
+      }
+      GLOBAL_CANDIDATES.set(tempRecord.id, tempRecord);
+      if (tempRecord.fileHash) GLOBAL_CANDIDATES.set(tempRecord.fileHash, tempRecord);
+
+      saveCandidateToPersistentPool(tempRecord);
+      const poolStore = CANDIDATE_STORE.get('pool') || [];
+      if (!poolStore.some(c => c.id === tempRecord.id)) {
+        poolStore.unshift({ ...tempRecord });
+        CANDIDATE_STORE.set('pool', poolStore);
+      }
+
+      return { kind: 'ok' as const, candidateRecord: tempRecord };
+    });
+
+    if (applicationResult.kind === 'duplicate') {
       res.status(200).json({
         success: true,
         isDuplicate: true,
@@ -571,249 +919,14 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
       return;
     }
 
-    // 7. Extract document text via Python FastAPI service with local fallback (REUSE EXISTING PARSER)
-    console.log(`[Public Application Step 1] Extracting document text for ${fileName}...`);
-    let rawText = '';
-    let extractionMethod = 'python-document-processor';
-    let pageCount = 1;
-    let ocrUsed = false;
-    let charCount = 0;
-    let wordCount = 0;
-
-    const pythonResult: PythonDocumentResponse = await extractDocumentTextViaPython(
-      file.buffer,
-      fileName,
-      fileMime
-    );
-
-    if (pythonResult.success && pythonResult.text && pythonResult.text.trim().length > 20) {
-      rawText = pythonResult.normalizedText || pythonResult.text;
-      extractionMethod = pythonResult.extractionMethod || 'python-service';
-      pageCount = pythonResult.pageCount || 1;
-      ocrUsed = pythonResult.ocrUsed || false;
-      charCount = pythonResult.characterCount || rawText.length;
-      wordCount = pythonResult.wordCount || rawText.split(/\s+/).filter(Boolean).length;
-    } else {
-      console.log(`[Public Application Fallback] Attempting direct local extraction for ${fileName}...`);
-      const localFallback = await extractDocumentTextLocally(file.buffer, fileName, fileMime);
-      if (localFallback.text && localFallback.text.trim().length > 20) {
-        rawText = localFallback.normalizedText || localFallback.text;
-        extractionMethod = localFallback.extractionMethod;
-        pageCount = localFallback.pageCount;
-        charCount = localFallback.characterCount;
-        wordCount = localFallback.wordCount;
-        ocrUsed = localFallback.ocrUsed;
-      }
-    }
-
-    // 8. Quality validation
-    const textQuality = validateCvTextQuality(rawText || '');
-    if (!rawText || !textQuality.isValid) {
-      console.warn(`[Public Application] Document text quality failed for ${fileName}: ${textQuality.reason}`);
+    if (applicationResult.kind === 'bad_text') {
       res.status(400).json({
-        error: 'Unable to extract readable text from the uploaded resume. Please upload a clear PDF or Word document.'
+        error: 'Unable to extract readable text from the uploaded resume. Please upload a clear PDF or Word document.',
       });
       return;
     }
 
-    // 9. Structured Candidate Parsing (REUSE EXISTING STRUCTURAL PARSER)
-    const structuredProfile = extractStructuredCandidateFromText(rawText, fileName, {
-      fileType: fileMime,
-      pageCount,
-      extractionMethod,
-      ocrUsed,
-      characterCount: charCount,
-      wordCount,
-    });
-
-    // Explicit form fields take precedence over OCR
-    structuredProfile.name = candidateName;
-    structuredProfile.email = candidateEmail;
-    if (candidatePhone) structuredProfile.phone = candidatePhone;
-
-    // Blend python document processor skills if any
-    if (pythonResult.skills && pythonResult.skills.length > 0) {
-      structuredProfile.skills = Array.from(new Set([...pythonResult.skills, ...structuredProfile.skills]));
-      structuredProfile.technologies = structuredProfile.skills;
-    }
-    if (pythonResult.yearsOfExperience) {
-      const pyTenure = parseTenureStringToMonthsAndYears(pythonResult.yearsOfExperience);
-      const spTenure = parseTenureStringToMonthsAndYears(structuredProfile.totalExperience);
-
-      const bestMonths = Math.max(pyTenure.totalMonths, spTenure.totalMonths);
-      if (bestMonths > 0) {
-        const formatted = formatNumericExperience(bestMonths);
-        const bestYears = parseFloat((bestMonths / 12).toFixed(1));
-        structuredProfile.totalExperience = formatted;
-        structuredProfile.relevantExperience = formatted;
-        structuredProfile.totalExperienceYears = bestYears;
-        structuredProfile.totalExperienceMonths = bestMonths;
-      }
-    }
-
-    const candidateId = `cand-pub-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    const candidateRecord: CandidateRecord = {
-      id: candidateId,
-      jobId: job.id,
-      organizationId: targetOrgId,
-      ...structuredProfile,
-      fileName,
-      fileSize,
-      fileHash,
-      source: 'public_application',
-      uploadedAt: new Date().toISOString(),
-      uploadedBy: jobOwnerId || undefined,
-      createdBy: jobOwnerId || undefined,
-    };
-
-    // 10. Automatically calculate ATS SCORE using the EXACT EXISTING ATS EVALUATION ENGINE!
-    console.log(`[Public Application Step 2] Evaluating candidate against JD requirements...`);
-    const jobData = {
-      id: job.id,
-      position: job.position,
-      title: job.position,
-      client: job.client,
-      company: job.client,
-      jd_text: job.jd_text || job.original_jd || undefined,
-      created_by: jobOwnerId,
-    };
-
-    const reqs = job.requirements || [];
-    const evalPayload = await evaluateCandidateAgainstRequirements(candidateRecord, jobData, reqs);
-    const finalScore = evalPayload.overallScore ?? evalPayload.overallMatch ?? 0;
-    const atsScore = evalPayload.atsScore ?? finalScore;
-    const complianceStr = evalPayload.mandatoryCompliance
-      ? `${evalPayload.mandatoryCompliance.met}/${evalPayload.mandatoryCompliance.total}`
-      : 'N/A';
-    const decision = evalPayload.recommendation || (finalScore >= 80 ? 'SUBMIT' : (finalScore >= 60 ? 'REVIEW' : 'DO NOT SUBMIT'));
-    const matchLevel = evalPayload.matchLevel || (finalScore >= 80 ? 'STRONG MATCH' : (finalScore >= 55 ? 'MODERATE MATCH' : 'LOW FIT'));
-
-    candidateRecord.matchScore = finalScore;
-    candidateRecord.atsScore = atsScore;
-    candidateRecord.matchLevel = matchLevel;
-    candidateRecord.mandatoryCompliance = complianceStr;
-    candidateRecord.decision = decision;
-    candidateRecord.recommendation = decision;
-    candidateRecord.evaluation = evalPayload;
-
-    console.log(`[Public Application Result] ATS Score: ${atsScore}% | Decision: ${decision} | Match: ${matchLevel}`);
-
-    // 11. Persist to PostgreSQL Database with source="public_application" & organizationId
-    try {
-      const createdDbCand = await prisma.candidate.create({
-        data: {
-          job_id: job.id,
-          name: candidateRecord.name,
-          email: candidateRecord.email,
-          phone: candidateRecord.phone,
-          location: candidateRecord.location,
-          total_experience: candidateRecord.totalExperience,
-          current_title: candidateRecord.currentTitle,
-          current_company: candidateRecord.currentCompany,
-          summary: candidateRecord.summary,
-          resume_file_url: fileName,
-          raw_text: rawText,
-          file_hash: fileHash,
-          parsing_status: 'PARSED',
-          source: 'public_application',
-          created_by: jobOwnerId,
-          organizationId: targetOrgId,
-        }
-      });
-
-      candidateRecord.id = createdDbCand.id;
-
-      // Persist child skills, experiences, educations
-      if (candidateRecord.skills && candidateRecord.skills.length > 0) {
-        await prisma.candidateSkill.createMany({
-          data: candidateRecord.skills.map(s => ({ candidate_id: createdDbCand.id, skill: s })),
-        }).catch(() => null);
-      }
-      if (candidateRecord.experience && candidateRecord.experience.length > 0) {
-        await prisma.candidateExperience.createMany({
-          data: candidateRecord.experience.map(ex => ({
-            candidate_id: createdDbCand.id,
-            company: ex.company || 'Company',
-            title: ex.title || 'Role',
-            duration: ex.duration || '',
-            description: ex.description || '',
-            start_date: ex.startDate || '',
-            end_date: ex.endDate || '',
-          })),
-        }).catch(() => null);
-      }
-      if (candidateRecord.education && candidateRecord.education.length > 0) {
-        await prisma.candidateEducation.createMany({
-          data: candidateRecord.education.map(e => ({
-            candidate_id: createdDbCand.id,
-            degree: e.degree || 'Degree',
-            institution: e.institution || 'Institution',
-            field: e.field || '',
-          })),
-        }).catch(() => null);
-      }
-
-      // Persist candidate application
-      const stage = finalScore >= 80 ? 'SHORTLISTED' : (finalScore >= 55 ? 'REVIEW' : 'SOURCED');
-      await prisma.candidateApplication.upsert({
-        where: {
-          job_id_candidate_id: {
-            job_id: job.id,
-            candidate_id: createdDbCand.id
-          }
-        },
-        update: {
-          match_score: finalScore,
-          stage,
-          status: 'active'
-        },
-        create: {
-          job_id: job.id,
-          candidate_id: createdDbCand.id,
-          match_score: finalScore,
-          stage,
-          status: 'active'
-        }
-      }).catch(() => null);
-
-      // Persist Evaluation
-      await prisma.evaluation.create({
-        data: {
-          candidateId: createdDbCand.id,
-          jobId: job.id,
-          candidateJobId: job.id,
-          score: finalScore,
-          atsScore: atsScore,
-          matchLevel,
-          mandatoryCompliance: complianceStr,
-          mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-          decision,
-          status: 'COMPLETED',
-          createdByUserId: jobOwnerId,
-          evaluatedBy: jobOwnerId,
-          organizationId: targetOrgId,
-          auditData: evalPayload as any,
-        }
-      }).catch((err) => console.warn('[Evaluation DB Save Notice]:', err));
-    } catch (dbErr) {
-      console.warn('[Public Application DB Warning] Candidate recorded in memory cache:', dbErr);
-    }
-
-    // 12. Update in-memory stores so recruiter sees it immediately in real-time
-    const currentList = CANDIDATE_STORE.get(job.id) || [];
-    currentList.unshift(candidateRecord);
-    CANDIDATE_STORE.set(job.id, currentList);
-    GLOBAL_CANDIDATES.set(candidateRecord.id, candidateRecord);
-    if (candidateRecord.fileHash) GLOBAL_CANDIDATES.set(candidateRecord.fileHash, candidateRecord);
-
-    // Save to persistent candidate pool as well
-    saveCandidateToPersistentPool(candidateRecord);
-    const poolStore = CANDIDATE_STORE.get('pool') || [];
-    if (!poolStore.some(c => c.id === candidateRecord.id)) {
-      poolStore.unshift({ ...candidateRecord });
-      CANDIDATE_STORE.set('pool', poolStore);
-    }
+    const candidateRecord = applicationResult.candidateRecord;
 
     // 13. Return clean, user-friendly response to candidate (NO ATS SCORE EXPOSED)
     res.status(201).json({

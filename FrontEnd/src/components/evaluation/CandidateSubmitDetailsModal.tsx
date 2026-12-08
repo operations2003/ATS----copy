@@ -553,34 +553,6 @@ export default function CandidateSubmitDetailsModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Aadhaar Number
-              </label>
-              <input
-                type="text"
-                value={form.aadhaarNumber}
-                onChange={(e) => updateField('aadhaarNumber', e.target.value)}
-                placeholder="XXXX XXXX XXXX"
-                maxLength={14}
-                className="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                PAN Number
-              </label>
-              <input
-                type="text"
-                value={form.panNumber}
-                onChange={(e) => updateField('panNumber', e.target.value.toUpperCase())}
-                placeholder="ABCDE1234F"
-                maxLength={10}
-                className="w-full px-3.5 py-2 text-sm font-mono uppercase rounded-xl border border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 outline-none"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
                 Marital Status
               </label>
               <select

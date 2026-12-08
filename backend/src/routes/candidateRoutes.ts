@@ -15,7 +15,10 @@ import {
   getCandidateById,
   deleteCandidate,
   uploadCandidateCVs,
-  updateCandidateDecision
+  updateCandidateDecision,
+  previewDuplicateCandidates,
+  cleanupDuplicateCandidates,
+  downloadCandidateCv,
 } from '../controllers/candidateController';
 import {
   matchCandidateWithJobController,
@@ -56,6 +59,10 @@ const router = Router();
 
 // Retrieve all candidates in central candidate pool (scoped to organization)
 router.get('/', protect, getAllCandidates);
+
+// Safe duplicate candidate detection preview & cleanup (identity-verified, never name-only)
+router.get('/duplicates/preview', protect, previewDuplicateCandidates);
+router.post('/duplicates/cleanup', protect, cleanupDuplicateCandidates);
 
 // Candidate Submission Details (15-field form + attached files)
 router.get('/submission-details', protect, getAllCandidateSubmissionDetails);
@@ -110,7 +117,8 @@ router.post('/:candidateId/summary/pdf', protect, downloadCandidateSummaryPdfCon
 router.get('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 router.post('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 
-// Single candidate lookup, decision update & delete
+// Single candidate lookup, original CV download, decision update & delete
+router.get('/:candidateId/cv', protect, downloadCandidateCv);
 router.get('/:candidateId', protect, getCandidateById);
 router.patch('/:candidateId/decision', protect, updateCandidateDecision);
 router.delete('/:candidateId', protect, deleteCandidate);

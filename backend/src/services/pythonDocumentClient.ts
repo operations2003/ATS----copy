@@ -339,8 +339,8 @@ export const extractDocumentTextViaPython = async (
         return result;
       }
 
-      // Check for transient server errors (502, 503, 504 - e.g. Render waking up)
-      if (statusCode === 502 || statusCode === 503 || statusCode === 504) {
+      // Check for transient server/rate-limit errors (429, 500, 502, 503, 504)
+      if (statusCode === 429 || statusCode === 500 || statusCode === 502 || statusCode === 503 || statusCode === 504) {
         if (attempt <= MAX_RETRIES) {
           console.warn(`[Python Document Client] Transient HTTP ${statusCode} for ${filename}. Retrying (attempt ${attempt}/${MAX_RETRIES}) in ${RETRY_DELAY_MS}ms...`);
           await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
@@ -348,18 +348,21 @@ export const extractDocumentTextViaPython = async (
         }
       }
 
-      // Permanent 4xx error or exhausting retries
+      // Permanent 4xx error or exhausting retries -> local fallback preserving Python diagnostic
       console.warn(`[Document Processor] Python returned non-2xx status ${statusCode} for ${filename}. Falling back to local extractor.`);
-      return extractDocumentTextLocally(buffer, filename, mimeType);
+      const localRes = await extractDocumentTextLocally(buffer, filename, mimeType);
+      return { ...localRes, error: localRes.error || `Python processor returned HTTP ${statusCode}` };
 
     } catch (reqErr: any) {
-      if (attempt <= MAX_RETRIES && reqErr.message?.includes('timed out')) {
-        console.warn(`[Python Document Client] Timeout on ${filename}. Retrying (attempt ${attempt}/${MAX_RETRIES})...`);
+      const transientSocket = /timed out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(String(reqErr?.message || reqErr?.code || ''));
+      if (attempt <= MAX_RETRIES && transientSocket) {
+        console.warn(`[Python Document Client] Transient network error (${reqErr.message}) on ${filename}. Retrying (attempt ${attempt}/${MAX_RETRIES})...`);
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
         continue;
       }
       console.warn(`[Document Processor] Python request failed for ${filename} (${reqErr.message}). Falling back to local extractor.`);
-      return extractDocumentTextLocally(buffer, filename, mimeType);
+      const localRes = await extractDocumentTextLocally(buffer, filename, mimeType);
+      return { ...localRes, error: localRes.error || `Python processor error: ${reqErr?.message || 'network failure'}` };
     }
   }
 

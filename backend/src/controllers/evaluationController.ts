@@ -2,7 +2,8 @@ import { Request, Response } from 'express';
 import { createHash } from 'crypto';
 import prisma from '../config/prisma';
 import { isUuid, isSameOrg } from '../utils/orgUtils';
-import { evaluateCandidateAgainstRequirements, CandidateEvaluationPayload } from '../services/evaluationService';
+import { evaluateCandidateAgainstRequirements, CandidateEvaluationPayload, AiScoringFailedError } from '../services/evaluationService';
+import { resolveOrCreateCandidateInDb, updateCandidateProcessingStage } from '../services/candidateLifecycleService';
 import { CandidateRecord, findCandidateRecord, getAllCandidateRecords, mapDbCandidateToRecord } from './candidateController';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { calculateCentralizedATSScore } from '../services/centralizedATSScoringService';
@@ -432,12 +433,12 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
             category: r.category || 'Skill',
             mandatory: r.is_mandatory,
             isMandatory: r.is_mandatory,
-            evidence: r.source_evidence || 'Candidate alignment verified against requisition profile',
-            candidateEvidence: r.source_evidence || 'Candidate profile aligns with requirement',
-            status: 'FULLY MET',
-            confidence: 'High',
+            evidence: r.source_evidence || 'No cached requirement audit recorded; re-run evaluation to verify CV evidence.',
+            candidateEvidence: 'Verification pending re-evaluation',
+            status: 'UNVERIFIED',
+            confidence: 'Low',
             weight: r.weight || 1.0,
-            score: Math.round(evalRecord.score)
+            score: 0
           }))
         : getStandardRequirementsForPosition(jobTitle, jobClient).map(r => ({
             id: r.id,
@@ -445,12 +446,12 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
             category: r.category || 'Skill',
             mandatory: r.is_mandatory,
             isMandatory: r.is_mandatory,
-            evidence: 'Candidate profile evaluated against criteria',
-            candidateEvidence: 'Verified in candidate record',
-            status: 'FULLY MET',
-            confidence: 'High',
+            evidence: 'No cached requirement audit recorded; re-run evaluation to verify CV evidence.',
+            candidateEvidence: 'Verification pending re-evaluation',
+            status: 'UNVERIFIED',
+            confidence: 'Low',
             weight: r.weight || 1.0,
-            score: Math.round(evalRecord.score)
+            score: 0
           }));
 
       res.status(200).json({
@@ -643,43 +644,81 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
       return;
     }
 
-    // Run deterministic / AI semantic evaluation
-    const evaluation = await evaluateCandidateAgainstRequirements(candidateData, jobData, requirements);
+    // Mark processing stage before scoring
+    if (isUuid(candidateId)) {
+      await updateCandidateProcessingStage(candidateId, 'scoring', {
+        preserveParsingStatusIfParsed: true,
+      }).catch(() => null);
+    }
+
+    // Run AI semantic + CV-evidence evaluation (scoring engine throws AiScoringFailedError on AI failure)
+    let evaluation: CandidateEvaluationPayload;
+    try {
+      evaluation = await evaluateCandidateAgainstRequirements(candidateData, jobData, requirements);
+    } catch (evalErr: any) {
+      if (isUuid(candidateId)) {
+        await updateCandidateProcessingStage(candidateId, 'failed', {
+          errorMessage: evalErr?.message || 'AI scoring failed',
+          preserveParsingStatusIfParsed: true,
+        }).catch(() => null);
+      }
+      if (evalErr instanceof AiScoringFailedError) {
+        res.status(evalErr.isQuotaExhausted ? 429 : 502).json({
+          success: false,
+          status: 'failed',
+          processingStage: 'failed',
+          retryable: evalErr.retryable,
+          isQuotaExhausted: evalErr.isQuotaExhausted,
+          error: evalErr.message,
+          candidateId,
+          jobId,
+        });
+        return;
+      }
+      throw evalErr;
+    }
 
     if (jobData?.id && jobData.id !== 'pool') {
       markJdAsConsumed(jobData.id, jobData.organizationId || orgId, user?.userId).catch(() => null);
     }
 
-    // Ensure Candidate exists in PostgreSQL database with valid UUID
+    // Resolve Candidate in database without ever creating duplicates
     let dbCandidateId: string | null = null;
-    const isCandUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateId);
-    if (isCandUuid) {
+    if (isUuid(candidateId)) {
       const dbCand = await prisma.candidate.findUnique({ where: { id: candidateId } }).catch(() => null);
       if (dbCand) dbCandidateId = dbCand.id;
     }
     if (!dbCandidateId) {
-      const createdDbCand = await prisma.candidate.create({
-        data: {
-          name: candidateData.name || 'Candidate Profile',
-          email: candidateData.email || null,
-          phone: candidateData.phone || null,
-          location: candidateData.location || null,
-          current_title: candidateData.currentTitle || null,
-          current_company: candidateData.currentCompany || null,
-          summary: candidateData.summary || null,
-          raw_text: candidateData.rawText || '',
-          parsing_status: 'PARSED',
-          created_by: user.userId,
-          organizationId: orgId,
-        }
+      const resolved = await resolveOrCreateCandidateInDb({
+        jobId: isUuid(jobId) ? jobId : null,
+        organizationId: orgId,
+        createdBy: user.userId,
+        fileHash: candidateData.fileHash || `eval-${candidateId}-${Date.now()}`,
+        fileName: candidateData.fileName || `${candidateData.name || 'Candidate'}_CV.pdf`,
+        rawText: candidateData.rawText || '',
+        profile: {
+          name: candidateData.name,
+          email: candidateData.email,
+          phone: candidateData.phone,
+          location: candidateData.location,
+          currentTitle: candidateData.currentTitle,
+          currentCompany: candidateData.currentCompany,
+          summary: candidateData.summary,
+          totalExperience: candidateData.totalExperience,
+          relevantExperience: (candidateData as any).relevantExperience || candidateData.totalExperience,
+          skills: candidateData.skills || [],
+          experience: candidateData.experience || [],
+          education: candidateData.education || [],
+          certifications: candidateData.certifications || [],
+        },
+        processingStage: 'completed',
       }).catch(() => null);
-      if (createdDbCand) dbCandidateId = createdDbCand.id;
+      if (resolved?.candidate?.id) dbCandidateId = resolved.candidate.id;
     }
 
-    // Ensure Job exists in PostgreSQL database with valid UUID
+    // Resolve Job in database using ObjectId-aware isUuid() check (prevent duplicate job rows)
     let dbJobId: string | null = null;
-    const isJobUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId);
-    if (isJobUuid) {
+    if (isUuid(jobId)) {
       const dbJ = await prisma.job.findUnique({ where: { id: jobId } }).catch(() => null);
       if (dbJ) dbJobId = dbJ.id;
     }
@@ -687,7 +726,6 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
       let matchingJob = await prisma.job.findFirst({
         where: {
           organizationId: orgId,
-          created_by: user.userId,
           position: jobData.position
         }
       }).catch(() => null);
@@ -705,24 +743,26 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
       if (matchingJob) dbJobId = matchingJob.id;
     }
 
-    // Permanently save/upsert Evaluation to database
+    // Permanently save/upsert Evaluation to database (single Evaluation per candidateId + jobId)
     if (dbCandidateId && dbJobId) {
+      const evaluatedAt = new Date();
       const finalScore = evaluation.overallScore ?? evaluation.overallMatch ?? 0;
       const complianceStr = evaluation.mandatoryCompliance
         ? `${evaluation.mandatoryCompliance.met}/${evaluation.mandatoryCompliance.total}`
         : 'N/A';
-      const decision = evaluation.recommendation || (finalScore >= 80 ? 'SUBMIT' : (finalScore >= 60 ? 'REVIEW' : 'DO NOT SUBMIT'));
-
       const existingEval = await prisma.evaluation.findFirst({
         where: {
           candidateId: dbCandidateId,
           jobId: dbJobId,
-          OR: [
-            { evaluatedBy: user.userId },
-            { createdByUserId: user.userId }
-          ]
-        }
+        },
+        orderBy: { updatedAt: 'desc' }
       });
+
+      // Preserve an explicit human Submit/Reject decision if already made; otherwise keep undecided ('REVIEW')
+      const preservedDecision =
+        existingEval?.decision === 'SUBMIT' || existingEval?.decision === 'REJECT'
+          ? existingEval.decision
+          : 'REVIEW';
 
       if (existingEval) {
         await prisma.evaluation.update({
@@ -733,10 +773,11 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
             matchLevel: evaluation.matchLevel,
             mandatoryCompliance: complianceStr,
             mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-            decision,
-            auditData: evaluation as any,
+            decision: preservedDecision,
+            status: 'COMPLETED',
+            auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
             evaluatedBy: user.userId,
-            updatedAt: new Date()
+            updatedAt: evaluatedAt
           }
         }).catch(() => null);
       } else {
@@ -747,15 +788,15 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
             candidateJobId: jobId,
             createdByUserId: user.userId,
             evaluatedBy: user.userId,
-            organizationId: user.organizationId || 'org-tasknera',
+            organizationId: orgId,
             score: finalScore,
             atsScore: evaluation.atsScore ?? finalScore,
             matchLevel: evaluation.matchLevel,
             mandatoryCompliance: complianceStr,
             mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-            decision,
+            decision: 'REVIEW',
             status: 'COMPLETED',
-            auditData: evaluation as any
+            auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any
           }
         }).catch(() => null);
       }
@@ -1033,9 +1074,9 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
     }
 
     // 2. Validate Job & Confirmed Requirements
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(jobId);
+    const isValidJobId = isUuid(jobId);
     let dbJob: any = null;
-    if (isUuid) {
+    if (isValidJobId) {
       dbJob = await prisma.job.findUnique({
         where: { id: jobId },
         include: { requirements: true }
@@ -1118,19 +1159,64 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
     }
 
     // 4. Run Requirement Matching & AI Semantic Scoring Engine
-    const evaluation = await evaluateCandidateAgainstRequirements(candidateData, jobData, requirements);
+    if (isUuid(candidateId)) {
+      await updateCandidateProcessingStage(candidateId, 'scoring', {
+        preserveParsingStatusIfParsed: true,
+      }).catch(() => null);
+    }
+
+    let evaluation: CandidateEvaluationPayload;
+    try {
+      evaluation = await evaluateCandidateAgainstRequirements(candidateData, jobData, requirements);
+    } catch (evalErr: any) {
+      if (isUuid(candidateId)) {
+        await updateCandidateProcessingStage(candidateId, 'failed', {
+          errorMessage: evalErr?.message || 'AI scoring failed',
+          preserveParsingStatusIfParsed: true,
+        }).catch(() => null);
+      }
+      if (evalErr instanceof AiScoringFailedError) {
+        res.status(evalErr.isQuotaExhausted ? 429 : 502).json({
+          success: false,
+          status: 'failed',
+          processingStage: 'failed',
+          retryable: evalErr.retryable,
+          isQuotaExhausted: evalErr.isQuotaExhausted,
+          error: evalErr.message,
+          candidateId,
+          jobId,
+        });
+        return;
+      }
+      throw evalErr;
+    }
 
     if (jobData?.id && jobData.id !== 'pool') {
       markJdAsConsumed(jobData.id, jobData.organizationId || organizationId, user?.userId).catch(() => null);
     }
 
+    const evaluatedAt = new Date();
     const finalScore = evaluation.overallScore ?? evaluation.overallMatch ?? 0;
     const complianceStr = evaluation.mandatoryCompliance
       ? `${evaluation.mandatoryCompliance.met}/${evaluation.mandatoryCompliance.total}`
       : 'N/A';
     const decision = evaluation.recommendation || (finalScore >= 80 ? 'SUBMIT' : (finalScore >= 60 ? 'REVIEW' : 'DO NOT SUBMIT'));
 
-    // 5. Store / Upsert in PostgreSQL Evaluation Table (Enforcing Authenticated User Ownership)
+    if (isUuid(candidateId)) {
+      await updateCandidateProcessingStage(candidateId, 'completed', {
+        errorMessage: null,
+        preserveParsingStatusIfParsed: true,
+        evaluatedAt,
+      }).catch(() => null);
+    }
+
+    // Keep human decision undecided ('REVIEW') on automated match unless already Submit/Reject
+    const preservedMatchDecision =
+      existingEvalRecord?.decision === 'SUBMIT' || existingEvalRecord?.decision === 'REJECT'
+        ? existingEvalRecord.decision
+        : 'REVIEW';
+
+    // 5. Store / Upsert in Database Evaluation Table
     let savedEvalRecord;
     if (existingEvalRecord) {
       savedEvalRecord = await prisma.evaluation.update({
@@ -1141,10 +1227,11 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
           matchLevel: evaluation.matchLevel,
           mandatoryCompliance: complianceStr,
           mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-          decision,
+          decision: preservedMatchDecision,
+          status: 'COMPLETED',
           evaluatedBy: createdByUserId,
-          auditData: evaluation as any,
-          updatedAt: new Date()
+          auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
+          updatedAt: evaluatedAt
         }
       });
     } else {
@@ -1160,9 +1247,9 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
           matchLevel: evaluation.matchLevel,
           mandatoryCompliance: complianceStr,
           mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-          decision,
+          decision: 'REVIEW',
           status: 'COMPLETED',
-          auditData: evaluation as any
+          auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any
         }
       });
     }
@@ -1171,10 +1258,9 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
     const cacheKey = `${candidateId}___${jobId}`;
     EVALUATION_CACHE.set(cacheKey, evaluation);
 
-    // 6. Record/Upsert Candidate + Job association in PostgreSQL without duplicating Candidate
-    const isCandUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidateId);
-    if (isUuid && isCandUuid) {
-      const stage = finalScore >= 80 ? 'SHORTLISTED' : (finalScore >= 55 ? 'REVIEW' : 'REJECTED');
+    // 6. Record/Upsert Candidate + Job association in database without duplicating Candidate
+    if (isUuid(jobId) && isUuid(candidateId)) {
+      const stage = 'REVIEW';
       await prisma.candidateApplication.upsert({
         where: {
           job_id_candidate_id: {

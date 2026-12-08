@@ -1041,18 +1041,21 @@ export async function buildDecisionIntelligencePayload(
     );
   }
 
-  // 12.5 Deterministic ATS Score Calculation & Pillar Attribution
+  // 12.5 Evidence-Grounded ATS Score Calculation & Configurable Weight Attribution
   const pillarScores = audit.pillarScores || (latestEval as any)?.pillarScores;
+  const auditBreakdown = (audit as any).scoreBreakdown || (audit as any).weights || {};
 
   const coreSkillsPct =
+    (audit as any).skillsMatch ??
     pillarScores?.technicalSkills ??
     (breakdown.coreSkills.total > 0
       ? Math.round(
           (breakdown.coreSkills.proven / breakdown.coreSkills.total) * 100,
         )
-      : Math.min(100, Math.round(existingAtsScore * 1.05)));
+      : Math.round(existingAtsScore));
 
   const experiencePct =
+    (audit as any).experienceMatch ??
     pillarScores?.experience ??
     (breakdown.experience.requiredYears > 0
       ? Math.min(
@@ -1063,19 +1066,21 @@ export async function buildDecisionIntelligencePayload(
               100,
           ),
         )
-      : breakdown.experience.candidateYears >= 3
-        ? 100
-        : Math.round((breakdown.experience.candidateYears / 3) * 100));
+      : breakdown.experience.candidateYears > 0
+        ? Math.min(100, Math.round((breakdown.experience.candidateYears / 3) * 100))
+        : 0);
 
   const educationPct =
+    (audit as any).educationMatch ??
     pillarScores?.education ??
     (breakdown.education.status === "MEETS"
       ? 100
       : breakdown.education.status === "PARTIAL"
-        ? 70
-        : 50);
+        ? 60
+        : 20);
 
   const mandatoryPct =
+    (audit as any).jobDescriptionMatch ??
     pillarScores?.mandatoryCompliance ??
     (breakdown.mandatoryRequirements.total > 0
       ? Math.round(
@@ -1083,27 +1088,33 @@ export async function buildDecisionIntelligencePayload(
             breakdown.mandatoryRequirements.total) *
             100,
         )
-      : 100);
+      : Math.round(existingAtsScore));
 
   const semanticPct =
+    (audit as any).profileRelevance ??
     pillarScores?.semanticRelevance ??
     pillarScores?.semanticSimilarity ??
-    Math.min(100, Math.max(30, Math.round(existingAtsScore * 0.85)));
+    Math.round(existingAtsScore);
 
-  const preferredBonus =
-    (audit as any).preferredBonus ??
-    (breakdown.preferredRequirements.total > 0 &&
-    breakdown.preferredRequirements.proven /
-      breakdown.preferredRequirements.total >=
-      0.75
-      ? 5
-      : 0);
+  const workExpPct =
+    (audit as any).workExperienceMatch ??
+    pillarScores?.workExperience ??
+    experiencePct;
 
-  const coreSkillsPoints = parseFloat((coreSkillsPct * 0.35).toFixed(1));
-  const experiencePoints = parseFloat((experiencePct * 0.25).toFixed(1));
-  const educationPoints = parseFloat((educationPct * 0.15).toFixed(1));
-  const mandatoryPoints = parseFloat((mandatoryPct * 0.15).toFixed(1));
-  const semanticPoints = parseFloat((semanticPct * 0.1).toFixed(1));
+  const preferredBonus = 0;
+
+  const wSkills = Number(auditBreakdown?.technicalSkills?.weight ?? 30);
+  const wExp = Number(auditBreakdown?.relevantExperience?.weight ?? 25);
+  const wJd = Number(auditBreakdown?.jobDescriptionMatch?.weight ?? 20);
+  const wWork = Number(auditBreakdown?.previousWorkExperience?.weight ?? 10);
+  const wEdu = Number(auditBreakdown?.educationCertifications?.weight ?? 5);
+  const wRel = Number(auditBreakdown?.overallProfileRelevance?.weight ?? 10);
+
+  const coreSkillsPoints = parseFloat((coreSkillsPct * (wSkills / 100)).toFixed(1));
+  const experiencePoints = parseFloat((experiencePct * (wExp / 100)).toFixed(1));
+  const educationPoints = parseFloat((educationPct * (wEdu / 100)).toFixed(1));
+  const mandatoryPoints = parseFloat((mandatoryPct * (wJd / 100)).toFixed(1));
+  const semanticPoints = parseFloat((((semanticPct * (wRel / 100)) + (workExpPct * (wWork / 100)))).toFixed(1));
 
   let matchTier = "MODERATE MATCH";
   if (existingAtsScore >= 90) matchTier = "EXCELLENT MATCH";
@@ -1116,52 +1127,56 @@ export async function buildDecisionIntelligencePayload(
     finalScore: existingAtsScore,
     matchTier,
     formula:
-      "ATS Score = (Core Skills × 35%) + (Experience × 25%) + (Education × 15%) + (Mandatory × 15%) + (Semantic × 10%) + Preferred Bonus",
+      `ATS Score = (Skills × ${wSkills}%) + (Relevant Exp × ${wExp}%) + (JD Match × ${wJd}%) + (Work History × ${wWork}%) + (Education × ${wEdu}%) + (Profile Relevance × ${wRel}%)`,
     pillars: {
       coreSkills: {
-        name: "Core Technical & Functional Skills",
-        weightPct: 35,
+        name: "Technical Skills Match",
+        weightPct: wSkills,
         scorePct: coreSkillsPct,
         pointsEarned: coreSkillsPoints,
-        maxPoints: 35,
-        evidence: `${breakdown.coreSkills.label || "Technical capabilities & tool competencies evaluated"}`,
+        maxPoints: wSkills,
+        evidence: `${(audit as any).parameterExplanations?.skillsMatch || breakdown.coreSkills.label || "Technical capabilities & tool competencies evaluated"}`,
       },
       experience: {
-        name: "Professional Experience & Career Tenure",
-        weightPct: 25,
+        name: "Relevant Experience",
+        weightPct: wExp,
         scorePct: experiencePct,
         pointsEarned: experiencePoints,
-        maxPoints: 25,
-        evidence: `${formatNumericExperience(effectiveMonths)} verified tenure vs ${breakdown.experience.requiredYears} yrs required`,
+        maxPoints: wExp,
+        evidence: `${(audit as any).parameterExplanations?.experienceMatch || `${formatNumericExperience(effectiveMonths)} verified tenure vs ${breakdown.experience.requiredYears} yrs required`}`,
       },
       education: {
-        name: "Education & Qualifications",
-        weightPct: 15,
+        name: "Education & Certifications",
+        weightPct: wEdu,
         scorePct: educationPct,
         pointsEarned: educationPoints,
-        maxPoints: 15,
-        evidence: `${breakdown.education.candidateDegree || "Degree & relevant academic background evaluated"}`,
+        maxPoints: wEdu,
+        evidence: `${(audit as any).parameterExplanations?.educationMatch || breakdown.education.candidateDegree || "Degree & certifications evaluated"}`,
       },
       mandatory: {
-        name: "Mandatory Compliance & Knockout Gatekeeper",
-        weightPct: 15,
+        name: "Job Description Match",
+        weightPct: wJd,
         scorePct: mandatoryPct,
         pointsEarned: mandatoryPoints,
-        maxPoints: 15,
-        evidence: `${breakdown.mandatoryRequirements.label || "Critical must-have criteria verified"}`,
+        maxPoints: wJd,
+        evidence: `${(audit as any).parameterExplanations?.jobDescriptionMatch || breakdown.mandatoryRequirements.label || "Core job description requirements verified"}`,
       },
       semantic: {
-        name: "Semantic Relevance & Domain Alignment",
-        weightPct: 10,
-        scorePct: semanticPct,
+        name: "Work History & Profile Relevance",
+        weightPct: wWork + wRel,
+        scorePct: Math.round((workExpPct + semanticPct) / 2),
         pointsEarned: semanticPoints,
-        maxPoints: 10,
+        maxPoints: wWork + wRel,
         evidence:
-          "Job description keyword density, industry domain context, and methodology alignment",
+          (audit as any).parameterExplanations?.profileRelevance ||
+          (audit as any).parameterExplanations?.workExperienceMatch ||
+          "Employment history alignment and overall domain relevance",
       },
     },
     preferredBonus,
-    explanation: `Candidate achieved an overall ATS score of ${existingAtsScore}% calculated through deterministic weights across 5 verified evidence pillars.`,
+    explanation:
+      (audit as any).summary ||
+      `Candidate achieved an overall ATS score of ${existingAtsScore}% calculated through weighted evidence evaluation across all 6 ATS parameters.`,
   };
 
   // 13. Audit Metadata

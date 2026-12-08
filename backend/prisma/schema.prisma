@@ -119,20 +119,23 @@ model Candidate {
   name             String?
   email            String?
   phone            String?
-  location         String?
-  total_experience String?                @map("total_experience")
-  current_title    String?                @map("current_title")
-  current_company  String?                @map("current_company")
-  summary          String?
-  resume_file_url  String?                @map("resume_file_url")
-  raw_text         String?                @map("raw_text")
-  file_hash        String?                @map("file_hash")
-  parsing_status   ParsingStatus          @default(UPLOADED) @map("parsing_status")
-  error_message    String?                @map("error_message")
-  source           String?                @default("manual_upload")
-  created_by       String                 @map("created_by")
-  created_at       DateTime               @default(now()) @map("created_at")
-  updated_at       DateTime               @updatedAt @map("updated_at")
+  location            String?
+  total_experience    String?                @map("total_experience")
+  relevant_experience String?                @map("relevant_experience")
+  current_title       String?                @map("current_title")
+  current_company     String?                @map("current_company")
+  summary             String?
+  resume_file_url     String?                @map("resume_file_url")
+  raw_text            String?                @map("raw_text")
+  file_hash           String?                @map("file_hash")
+  parsing_status      ParsingStatus          @default(UPLOADED) @map("parsing_status")
+  processing_stage    String?                @default("uploaded") @map("processing_stage")
+  error_message       String?                @map("error_message")
+  last_evaluated_at   DateTime?              @map("last_evaluated_at")
+  source              String?                @default("manual_upload")
+  created_by          String                 @map("created_by")
+  created_at          DateTime               @default(now()) @map("created_at")
+  updated_at          DateTime               @updatedAt @map("updated_at")
 
   job              Job?                     @relation(fields: [job_id], references: [id], onDelete: Cascade)
   user             User                     @relation(fields: [created_by], references: [id], onDelete: Cascade)
@@ -152,6 +155,9 @@ model Candidate {
   @@index([created_by], map: "idx_candidates_created_by")
   @@index([file_hash], map: "idx_candidates_file_hash")
   @@index([organizationId], map: "idx_candidates_organization_id")
+  @@index([organizationId, file_hash], map: "idx_candidates_org_file_hash")
+  @@index([organizationId, email], map: "idx_candidates_org_email")
+  @@index([organizationId, phone], map: "idx_candidates_org_phone")
   @@index([source], map: "idx_candidates_source")
   @@map("candidates")
 }

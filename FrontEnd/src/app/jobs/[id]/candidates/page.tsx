@@ -92,6 +92,9 @@ export interface CandidateRecord {
   languages: string[];
   rawText: string;
   parsingStatus: 'PARSED' | 'FAILED' | 'PROCESSING' | 'UPLOADED' | 'UPLOADING' | 'DUPLICATE';
+  processingStage?: 'uploaded' | 'extracting' | 'extracted' | 'scoring' | 'completed' | 'failed' | string;
+  evaluationStatus?: 'pending' | 'completed' | 'failed' | 'not_evaluated' | string;
+  scoringError?: string | null;
   parsingMetadata: {
     fileName: string;
     fileType: string;
@@ -164,22 +167,24 @@ const mergeAndDeduplicateCandidates = (
   baseList: CandidateRecord[],
   ...incomingLists: CandidateRecord[][]
 ): CandidateRecord[] => {
-  const genericNames = new Set(['candidate', 'candidate profile', 'applicant', 'unknown', 'resume', 'cv', 'cv.pdf']);
   const normalizeFile = (f?: string | null) => {
     const v = String(f || '').trim().toLowerCase().replace(/â€“|â€”/g, '-').replace(/[^a-z0-9.]+/g, ' ').trim();
     return v && v !== 'cv.pdf' ? v : '';
   };
 
+  // Deduplicate strictly by verified identity keys (never by candidate name alone,
+  // because two distinct applicants can legally share the same full name).
   const keysFor = (c: any): string[] => {
     const keys: string[] = [];
-    if (c?.id) keys.push(`id:${String(c.id).trim()}`);
+    const cid = c?.id ? String(c.id).trim() : '';
+    if (cid) keys.push(`id:${cid}`);
     if (c?.fileHash && String(c.fileHash).trim()) keys.push(`hash:${String(c.fileHash).trim().toLowerCase()}`);
     if (c?.email && String(c.email).includes('@')) keys.push(`email:${String(c.email).trim().toLowerCase()}`);
-    const normFile = normalizeFile(c?.fileName || c?.resume_file_url);
-    if (normFile) keys.push(`file:${normFile}`);
-    const cleanName = String(c?.name || '').trim().toLowerCase();
-    if (cleanName.length > 2 && !genericNames.has(cleanName)) {
-      keys.push(`name:${cleanName}`);
+    const phoneDigits = String(c?.phone || '').replace(/\D+/g, '');
+    if (phoneDigits.length >= 7) keys.push(`phone:${phoneDigits.slice(-10)}`);
+    if (!cid || cid.startsWith('local-') || cid.startsWith('cand-')) {
+      const normFile = normalizeFile(c?.fileName || c?.resume_file_url);
+      if (normFile) keys.push(`file:${normFile}`);
     }
     return keys;
   };
@@ -217,6 +222,12 @@ const mergeAndDeduplicateCandidates = (
           experience: (next.experience && next.experience.length > 0) ? next.experience : (prev.experience || []),
           education: (next.education && next.education.length > 0) ? next.education : (prev.education || []),
           rawText: (next.rawText && next.rawText.length >= (prev.rawText || '').length) ? next.rawText : (prev.rawText || ''),
+          matchScore: typeof next.matchScore === 'number' ? next.matchScore : prev.matchScore,
+          atsScore: typeof next.atsScore === 'number' ? next.atsScore : prev.atsScore,
+          evaluation: next.evaluation || prev.evaluation,
+          processingStage: next.processingStage || prev.processingStage,
+          evaluationStatus: next.evaluationStatus || prev.evaluationStatus,
+          scoringError: next.evaluationStatus === 'completed' ? null : (next.scoringError ?? prev.scoringError),
           parsingStatus: prev.parsingStatus === 'PARSED' && next.parsingStatus === 'FAILED' ? 'PARSED' : next.parsingStatus,
         };
         unique[existingIdx] = merged;
@@ -722,6 +733,9 @@ export default function JobCandidatesPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const uploadLockRef = useRef(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [downloadingCvId, setDownloadingCvId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [newlyAddedCandidateId, setNewlyAddedCandidateId] = useState<string | null>(null);
   const candidatesTableRef = useRef<HTMLDivElement>(null);
@@ -1830,9 +1844,9 @@ export default function JobCandidatesPage() {
 
       const rawStored = String((c as any).decision || '').toUpperCase().trim();
       const effectiveDecision =
-        rawStored === 'SUBMIT' || rawStored === 'ACCEPT' || rawStored === 'SHORTLISTED'
+        rawStored === 'SUBMIT' || rawStored === 'ACCEPT'
           ? 'SUBMIT'
-          : rawStored === 'REJECT' || rawStored === 'DO NOT SUBMIT' || rawStored === 'REJECTED'
+          : rawStored === 'REJECT' || rawStored === 'REJECTED'
           ? 'REJECT'
           : '';
 
@@ -1856,9 +1870,12 @@ export default function JobCandidatesPage() {
     });
   }, [uniqueCandidates, job]);
 
-  // ── Handle File Selection (Supports batch of 10+ PDFs/DOCX with duplicate prevention) ──
+  // ── Handle File Selection (Supports batch of 10+ PDFs/DOCX with synchronous submit lock) ──
   const handleFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    if (uploadLockRef.current || isUploading) {
+      return;
+    }
 
     const allowedExts = ['.pdf', '.docx', '.doc', '.txt'];
     const newItems: UploadQueueItem[] = [];
@@ -1924,6 +1941,7 @@ export default function JobCandidatesPage() {
     }
 
     if (newItems.length > 0) {
+      uploadLockRef.current = true;
       setUploadQueue(prev => [...newItems, ...prev]);
       processUploadBatch(newItems);
     }
@@ -1931,6 +1949,7 @@ export default function JobCandidatesPage() {
 
   // ── Process Upload Queue in Batch ───────────────────────────────────────────
   const processUploadBatch = async (items: UploadQueueItem[]) => {
+    uploadLockRef.current = true;
     setIsUploading(true);
     let latestParsedCandidateId: string | undefined;
 
@@ -1963,10 +1982,15 @@ export default function JobCandidatesPage() {
         );
 
         try {
+          const idempotencyKey = `upload-${jobId}-${chunk
+            .map((it) => `${it.name.trim().toLowerCase()}:${it.size}:${it.file.lastModified}`)
+            .sort()
+            .join('|')}`;
           const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/upload`, {
             method: 'POST',
             headers: {
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+              'X-Idempotency-Key': idempotencyKey,
             },
             body: formData,
           });
@@ -2057,11 +2081,14 @@ export default function JobCandidatesPage() {
         )
       );
     } finally {
+      uploadLockRef.current = false;
       setIsUploading(false);
     }
   };
 
   const handleRetryCandidate = async (candidateId: string) => {
+    if (retryingId === candidateId) return;
+    setRetryingId(candidateId);
     try {
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
       const res = await fetch(`${backendUrl}/jobs/${jobId}/candidates/${candidateId}/retry`, {
@@ -2086,6 +2113,60 @@ export default function JobCandidatesPage() {
     } catch (err) {
       console.error('Error retrying candidate:', err);
       alert('Network error while attempting retry.');
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleDownloadOriginalCv = async (candidate: CandidateRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!candidate?.id || downloadingCvId === candidate.id) return;
+    setDownloadingCvId(candidate.id);
+    try {
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+      let res = await fetch(
+        `${backendUrl}/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidate.id)}/cv`,
+        { headers }
+      );
+      if (res.status === 404) {
+        const poolRes = await fetch(
+          `${backendUrl}/candidates/${encodeURIComponent(candidate.id)}/cv`,
+          { headers }
+        );
+        if (poolRes.ok) res = poolRes;
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.error || 'Original uploaded CV file is not available for download.');
+        return;
+      }
+
+      const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') || '';
+      const utfMatch = disp.match(/filename\*=UTF-8''([^;\n]+)/i);
+      const plainMatch = disp.match(/filename="([^"]+)"/i);
+      const headerName = res.headers.get('x-candidate-file-name');
+      const resolvedFileName =
+        (utfMatch?.[1] ? decodeURIComponent(utfMatch[1]) : '') ||
+        plainMatch?.[1] ||
+        headerName ||
+        candidate.fileName ||
+        `${candidate.name || 'Candidate'}_CV.pdf`;
+
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = resolvedFileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (err) {
+      console.error('Error downloading original CV:', err);
+      alert('Failed to download original CV file.');
+    } finally {
+      setDownloadingCvId(null);
     }
   };
 
@@ -2481,17 +2562,21 @@ export default function JobCandidatesPage() {
               onDragOver={onDragOver}
               onDragLeave={onDragLeave}
               onDrop={onDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`border-2 border-dashed rounded-xl p-8 sm:p-12 text-center cursor-pointer transition-all ${
-                isDragging
-                  ? 'border-brand-orange bg-orange-50/50 scale-[0.99]'
-                  : 'border-slate-300 hover:border-brand-orange bg-slate-50/60'
+              onClick={() => { if (!isUploading && !uploadLockRef.current) fileInputRef.current?.click(); }}
+              aria-disabled={isUploading}
+              className={`border-2 border-dashed rounded-xl p-8 sm:p-12 text-center transition-all ${
+                isUploading
+                  ? 'border-slate-200 bg-slate-100/70 opacity-70 cursor-not-allowed'
+                  : isDragging
+                  ? 'border-brand-orange bg-orange-50/50 scale-[0.99] cursor-pointer'
+                  : 'border-slate-300 hover:border-brand-orange bg-slate-50/60 cursor-pointer'
               }`}
             >
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
+                disabled={isUploading}
                 accept=".pdf,.docx,.doc,.txt"
                 className="hidden"
                 onChange={e => handleFilesSelected(e.target.files)}
@@ -2830,10 +2915,34 @@ export default function JobCandidatesPage() {
                               );
                             }
                             const rawScore = c.matchScore ?? (c as any).atsScore;
+                            const isScoringFailed =
+                              (c.processingStage === 'failed' || c.evaluationStatus === 'failed' || Boolean(c.scoringError)) &&
+                              (typeof rawScore !== 'number' || isNaN(rawScore));
+                            if (isScoringFailed) {
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={retryingId === c.id}
+                                  onClick={() => handleRetryCandidate(c.id)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  title={c.scoringError || c.errorMessage || 'AI scoring failed — click to retry scoring without re-uploading'}
+                                >
+                                  <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" />
+                                  </svg>
+                                  <span>{retryingId === c.id ? 'Retrying Score...' : 'Score Failed • Retry'}</span>
+                                </button>
+                              );
+                            }
                             if (typeof rawScore !== 'number' || isNaN(rawScore)) {
+                              const stageText = c.processingStage === 'scoring'
+                                ? 'Scoring...'
+                                : c.processingStage === 'extracting'
+                                ? 'Extracting...'
+                                : 'Not Evaluated';
                               return (
                                 <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-500 border border-slate-200 whitespace-nowrap">
-                                  Not Evaluated
+                                  {stageText}
                                 </span>
                               );
                             }
@@ -2912,9 +3021,9 @@ export default function JobCandidatesPage() {
                                   }
                                 : c.parsingStatus === 'PARSED'
                                 ? {
-                                    bg: 'bg-amber-50 text-amber-800 border-amber-200',
-                                    dot: 'bg-amber-500',
-                                    label: 'Not Reviewed',
+                                    bg: 'bg-slate-100 text-slate-700 border-slate-300',
+                                    dot: 'bg-slate-400',
+                                    label: 'Not Decided',
                                   }
                                 : badge;
                             return (
@@ -2929,6 +3038,21 @@ export default function JobCandidatesPage() {
                         {/* Actions */}
                         <td className="pl-4 pr-5 py-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={downloadingCvId === c.id}
+                              onClick={(e) => handleDownloadOriginalCv(c, e)}
+                              className="p-2 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-all border border-slate-200 hover:border-slate-300 cursor-pointer shrink-0 disabled:opacity-50"
+                              title={c.fileName ? `Download original CV (${c.fileName})` : 'Download original CV'}
+                            >
+                              {downloadingCvId === c.id ? (
+                                <span className="inline-block w-4 h-4 border-2 border-slate-400 border-t-slate-800 rounded-full animate-spin" />
+                              ) : (
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                </svg>
+                              )}
+                            </button>
                             <button
                               onClick={() => {
                                 setSelectedCandidate(c);
@@ -3138,6 +3262,18 @@ export default function JobCandidatesPage() {
                     }`}
                   >
                     <span>✕ {getCandidateDecision(selectedCandidate) === 'REJECT' ? 'Rejected' : 'Reject'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingCvId === selectedCandidate.id}
+                    onClick={() => handleDownloadOriginalCv(selectedCandidate)}
+                    className="px-3.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg transition-all shadow-2xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                    title={selectedCandidate.fileName || 'Download original uploaded CV'}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    <span>{downloadingCvId === selectedCandidate.id ? 'Downloading...' : 'Download CV'}</span>
                   </button>
                   <button
                     onClick={() => handleRetryCandidate(selectedCandidate.id)}
