@@ -238,6 +238,7 @@ export default function PipelinePage() {
 
   // Shortlist Role Selection Modal State (Screened -> Shortlisted)
   const [shortlistCandidateTarget, setShortlistCandidateTarget] = useState<PipelineCandidate | null>(null);
+  const [shortlistJdMode, setShortlistJdMode] = useState<'same' | 'different'>('same');
   const [shortlistSelectedJobId, setShortlistSelectedJobId] = useState<string>('');
   const [shortlistError, setShortlistError] = useState<string>('');
 
@@ -1456,12 +1457,19 @@ export default function PipelinePage() {
     const nextStage = stages[currentIndex + direction];
     if (!nextStage) return;
 
-    // When moving from Screened to Shortlisted, prompt admin to select the target job opening
+    // When moving from Screened to Shortlisted, ask Admin whether to keep the Same JD or select a Different JD
     if (candidate.stage === 'Screened' && nextStage === 'Shortlisted') {
       const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
       const matchedJob = jobOpenings.find(r => r.id === candidate.requisitionId);
+      const hasCurrentJd = Boolean(
+        matchedJob ||
+        candidate.requisitionId ||
+        (candidate.requisitionTitle && candidate.requisitionTitle.trim()) ||
+        (candidate.role && candidate.role.trim())
+      );
       setShortlistCandidateTarget(candidate);
-      setShortlistSelectedJobId(matchedJob ? matchedJob.id : (jobOpenings[0]?.id || ''));
+      setShortlistJdMode(hasCurrentJd ? 'same' : 'different');
+      setShortlistSelectedJobId('');
       setShortlistError('');
       return;
     }
@@ -1474,13 +1482,40 @@ export default function PipelinePage() {
     if (!shortlistCandidateTarget) return;
 
     const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
+    const candId = shortlistCandidateTarget.id;
+
+    if (shortlistJdMode === 'same') {
+      const matchedJob = jobOpenings.find(r => r.id === shortlistCandidateTarget.requisitionId);
+      const sameTitle =
+        matchedJob?.label ||
+        shortlistCandidateTarget.requisitionTitle ||
+        shortlistCandidateTarget.role;
+      const sameReqId = matchedJob?.id || shortlistCandidateTarget.requisitionId;
+      const sameClient = matchedJob?.client || shortlistCandidateTarget.clientName;
+
+      if (!sameTitle && !sameReqId) {
+        setShortlistError('Candidate has no existing JD assigned. Please choose "Different JD".');
+        return;
+      }
+
+      setShortlistCandidateTarget(null);
+      setShortlistError('');
+
+      void applyStageMove(candId, 'Shortlisted', undefined, {
+        requisitionId: sameReqId,
+        requisitionTitle: sameTitle,
+        role: sameTitle,
+        clientName: sameClient,
+      });
+      return;
+    }
+
     const selectedJob = jobOpenings.find(r => r.id === shortlistSelectedJobId);
     if (!selectedJob) {
       setShortlistError('Please select a job opening from the list.');
       return;
     }
 
-    const candId = shortlistCandidateTarget.id;
     setShortlistCandidateTarget(null);
     setShortlistError('');
 
@@ -1952,6 +1987,21 @@ export default function PipelinePage() {
       {/* ── SHORTLIST ROLE / JOB OPENING SELECTION MODAL ── */}
       {shortlistCandidateTarget && (() => {
         const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
+        const matchedCurrentJob = jobOpenings.find(r => r.id === shortlistCandidateTarget.requisitionId);
+        const currentJdLabel =
+          matchedCurrentJob?.label ||
+          shortlistCandidateTarget.requisitionTitle ||
+          shortlistCandidateTarget.role ||
+          'No current JD assigned';
+        const currentJdClient =
+          matchedCurrentJob?.client || shortlistCandidateTarget.clientName || '';
+        const hasCurrentJd = Boolean(
+          matchedCurrentJob ||
+          shortlistCandidateTarget.requisitionId ||
+          (shortlistCandidateTarget.requisitionTitle && shortlistCandidateTarget.requisitionTitle.trim()) ||
+          (shortlistCandidateTarget.role && shortlistCandidateTarget.role.trim())
+        );
+
         return (
           <div
             className="fixed inset-0 z-[310] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4"
@@ -1974,10 +2024,10 @@ export default function PipelinePage() {
                     Move to Shortlisted
                   </span>
                   <h2 id="shortlist-role-title" className="mt-1.5 text-xl font-bold text-[#172033]">
-                    Select job opening
+                    Shortlist for Same JD or Different JD?
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    Choose which job opening <span className="font-semibold text-slate-700">{shortlistCandidateTarget.name}</span> is being shortlisted for.
+                    Choose whether to shortlist <span className="font-semibold text-slate-700">{shortlistCandidateTarget.name}</span> under their current JD or move them to a different job opening.
                   </p>
                 </div>
                 <button
@@ -1994,30 +2044,77 @@ export default function PipelinePage() {
               </div>
 
               <form className="space-y-4" onSubmit={handleConfirmShortlistRole}>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Job opening / Role <span className="text-rose-600">*</span>
-                  <select
-                    required
-                    value={shortlistSelectedJobId}
-                    onChange={event => {
-                      setShortlistSelectedJobId(event.target.value);
-                      if (shortlistError && event.target.value) setShortlistError('');
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!hasCurrentJd}
+                    onClick={() => {
+                      setShortlistJdMode('same');
+                      setShortlistError('');
                     }}
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
+                    className={`rounded-2xl border p-3.5 text-left transition ${
+                      shortlistJdMode === 'same'
+                        ? 'border-[#3563E9] bg-[#EFF4FF]/70 ring-2 ring-[#3563E9]/15'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    } ${!hasCurrentJd ? 'cursor-not-allowed opacity-50' : ''}`}
                   >
-                    <option value="">Select a job opening...</option>
-                    {jobOpenings.map(job => (
-                      <option key={job.id} value={job.id}>
-                        {job.label}{job.client ? ` — ${job.client}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <p className="text-xs font-bold text-[#172033]">Same JD</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">Keep current job opening</p>
+                  </button>
 
-                {jobOpenings.length === 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-                    No active job openings found in the system. Please create a job first.
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShortlistJdMode('different');
+                      setShortlistError('');
+                    }}
+                    className={`rounded-2xl border p-3.5 text-left transition ${
+                      shortlistJdMode === 'different'
+                        ? 'border-[#3563E9] bg-[#EFF4FF]/70 ring-2 ring-[#3563E9]/15'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-[#172033]">Different JD</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">Pick another job opening</p>
+                  </button>
+                </div>
+
+                {shortlistJdMode === 'same' ? (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Current JD</p>
+                    <p className="mt-1 text-sm font-bold text-[#172033]">{currentJdLabel}</p>
+                    {currentJdClient && (
+                      <p className="mt-0.5 text-xs text-slate-500">Client: {currentJdClient}</p>
+                    )}
                   </div>
+                ) : (
+                  <>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Select job opening / role <span className="text-rose-600">*</span>
+                      <select
+                        required
+                        value={shortlistSelectedJobId}
+                        onChange={event => {
+                          setShortlistSelectedJobId(event.target.value);
+                          if (shortlistError && event.target.value) setShortlistError('');
+                        }}
+                        className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
+                      >
+                        <option value="">Select a job opening...</option>
+                        {jobOpenings.map(job => (
+                          <option key={job.id} value={job.id}>
+                            {job.label}{job.client ? ` — ${job.client}` : ''}{job.id === shortlistCandidateTarget.requisitionId ? ' (Current JD)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {jobOpenings.length === 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+                        No active job openings found in the system. Please create a job first.
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {shortlistError && (
@@ -2037,7 +2134,7 @@ export default function PipelinePage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={jobOpenings.length === 0}
+                    disabled={shortlistJdMode === 'different' && jobOpenings.length === 0}
                     className="rounded-xl bg-[#3563E9] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Shortlist Candidate
