@@ -101,9 +101,9 @@ const mapStageToDbStage = (uiStage?: string): string => {
   if (s === 'joined') return 'JOINED';
   if (s === 'offered') return 'OFFERED';
   if (s === 'selected') return 'SELECTED';
+  if (s.includes('round 3')) return 'INTERVIEW_ROUND_3';
   if (s.includes('round 2')) return 'INTERVIEW_ROUND_2';
   if (s.includes('round 1') || s.includes('interview')) return 'INTERVIEW_ROUND_1';
-  if (s.includes('recruiter')) return 'RECRUITER_SCREEN';
   if (s.includes('shortlist')) return 'SHORTLISTED';
   return 'SCREENING';
 };
@@ -153,17 +153,17 @@ const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): s
   if (s.includes('JOIN')) return 'Joined';
   if (s.includes('OFFER')) return 'Offered';
   if (s.includes('SELECT')) return 'Selected';
-  if (s.includes('ROUND_2') || s.includes('ROUND 2')) return 'Round 2 Phase';
-  if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW') return 'Round 1 Phase';
-  if (s.includes('RECRUITER')) return 'Recruiter Name';
+  if (s.includes('ROUND_3') || s.includes('ROUND 3')) return 'Round 3';
+  if (s.includes('ROUND_2') || s.includes('ROUND 2')) return 'Round 2';
+  if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW' || s.includes('RECRUITER')) return 'Round 1';
   if (s.includes('SHORTLIST') || s === 'SUBMIT') return 'Shortlisted';
   return 'Screened';
 };
 
 const ADVANCED_UI_STAGES = new Set([
-  'Recruiter Name',
-  'Round 1 Phase',
-  'Round 2 Phase',
+  'Round 1',
+  'Round 2',
+  'Round 3',
   'Selected',
   'Offered',
   'Joined',
@@ -404,10 +404,17 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
 
       // Never auto-advance stages from hiring activities, interviews, or scores;
       // only explicit Admin moves saved in savedState.stage move a candidate forward.
+      const rawSavedStage = String(savedState.stage || '').trim();
       const uiStage =
-        savedState.stage === 'Screening' || savedState.stage === 'Sourced'
+        !rawSavedStage || rawSavedStage === 'Screening' || rawSavedStage === 'Sourced'
           ? 'Screened'
-          : (savedState.stage || 'Screened');
+          : rawSavedStage === 'Round 1 Phase' || rawSavedStage === 'Recruiter Name' || rawSavedStage === 'Recruiter Screen'
+            ? 'Round 1'
+            : rawSavedStage === 'Round 2 Phase'
+              ? 'Round 2'
+              : rawSavedStage === 'Round 3 Phase'
+                ? 'Round 3'
+                : rawSavedStage;
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
@@ -618,7 +625,7 @@ export const getInterviewsController = async (req: AuthRequest, res: Response): 
         };
       })
       .filter((q) =>
-        ['Shortlisted', 'Recruiter Name', 'Recruiter Screen', 'Round 1 Phase', 'Round 2 Phase'].includes(q.stage)
+        ['Shortlisted', 'Round 1', 'Round 2', 'Round 3'].includes(q.stage)
       );
 
     res.status(200).json({

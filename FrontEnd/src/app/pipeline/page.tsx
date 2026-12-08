@@ -11,9 +11,9 @@ import ClientSubmissionDossierModal, { SubmissionDossierData } from '@/component
 type PipelineStage =
   | 'Screened'
   | 'Shortlisted'
-  | 'Recruiter Name'
-  | 'Round 1 Phase'
-  | 'Round 2 Phase'
+  | 'Round 1'
+  | 'Round 2'
+  | 'Round 3'
   | 'Selected'
   | 'Offered'
   | 'Joined';
@@ -115,7 +115,13 @@ function isRound1(roundName?: string) {
 function isRound2(roundName?: string) {
   if (!roundName) return false;
   const lower = roundName.toLowerCase();
-  return lower.includes('round 2') || lower.includes('(round 2)') || lower.includes('phase 2') || lower.includes('managerial') || lower.includes('leadership');
+  return lower.includes('round 2') || lower.includes('(round 2)') || lower.includes('phase 2') || lower.includes('managerial');
+}
+
+function isRound3(roundName?: string) {
+  if (!roundName) return false;
+  const lower = roundName.toLowerCase();
+  return lower.includes('round 3') || lower.includes('(round 3)') || lower.includes('phase 3') || lower.includes('leadership') || lower.includes('final');
 }
 
 const defaultFeedbackRatings: InterviewFeedbackRatings = {
@@ -132,9 +138,9 @@ const INTERVIEW_STORAGE_KEY = 'tasknera_interviews_frontend_v1';
 const stages: PipelineStage[] = [
   'Screened',
   'Shortlisted',
-  'Recruiter Name',
-  'Round 1 Phase',
-  'Round 2 Phase',
+  'Round 1',
+  'Round 2',
+  'Round 3',
   'Selected',
   'Offered',
   'Joined',
@@ -222,22 +228,22 @@ export default function PipelinePage() {
   const [requisitionFilter, setRequisitionFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
 
-  // Schedule Interview Modal State (triggered when moving to Round 1 Phase or Round 2 Phase)
+  // Schedule Interview Modal State
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [schedulingCandidate, setSchedulingCandidate] = useState<PipelineCandidate | null>(null);
-  const [schedulingTargetStage, setSchedulingTargetStage] = useState<PipelineStage>('Round 1 Phase');
+  const [schedulingTargetStage, setSchedulingTargetStage] = useState<PipelineStage>('Round 1');
   const [scheduleError, setScheduleError] = useState('');
   const [scheduleForm, setScheduleForm] = useState<ScheduleForm>({
-    round: 'Round 1 Phase',
+    round: 'Round 1',
     startAt: getDefaultStartAt(),
     interviewer: '',
     meetingPlace: '',
     notes: '',
   });
 
-  // Interviewer Feedback & Multi-Round History State (Round 1 & Round 2 tracking)
+  // Interviewer Feedback & Multi-Round History State (Round 1, Round 2 & Round 3 tracking)
   const [feedbackCandidate, setFeedbackCandidate] = useState<PipelineCandidate | null>(null);
-  const [feedbackRound, setFeedbackRound] = useState<string>('Round 1 Phase');
+  const [feedbackRound, setFeedbackRound] = useState<string>('Round 1');
   const [feedbackRatings, setFeedbackRatings] = useState<InterviewFeedbackRatings>(defaultFeedbackRatings);
   const [feedbackRecommendation, setFeedbackRecommendation] = useState<'Strong Hire' | 'Hire' | 'Hold' | 'Do Not Hire'>('Hire');
   const [feedbackComments, setFeedbackComments] = useState('');
@@ -298,11 +304,18 @@ export default function PipelinePage() {
           }>('/pipeline/candidates', {}, token);
 
           if (pipeRes?.success && Array.isArray(pipeRes.candidates)) {
+            const normalizeStageName = (s?: string | null): PipelineStage => {
+              if (!s || s === 'Screening' || s === 'Sourced') return 'Screened';
+              if (s === 'Round 1 Phase' || s === 'Recruiter Name' || s === 'Recruiter Screen') return 'Round 1';
+              if (s === 'Round 2 Phase') return 'Round 2';
+              if (s === 'Round 3 Phase') return 'Round 3';
+              return (stages.includes(s as PipelineStage) ? s : 'Screened') as PipelineStage;
+            };
             const cleanedPipeCandidates = pipeRes.candidates
               .filter((c) => !isDummyCandidate(c))
               .map((c) => ({
                 ...c,
-                stage: ((c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced' || !c.stage ? 'Screened' : c.stage) as PipelineStage,
+                stage: normalizeStageName(c.stage),
               }));
             const cleanedPipeIds = new Set(cleanedPipeCandidates.map((c) => String(c.id).toLowerCase()));
 
@@ -545,9 +558,13 @@ export default function PipelinePage() {
                   const mappedStage =
                     c.stage === 'Sourced' || c.stage === 'Screening'
                       ? 'Screened'
-                      : c.stage === 'Recruiter Screen'
-                        ? 'Recruiter Name'
-                        : c.stage;
+                      : c.stage === 'Recruiter Screen' || c.stage === 'Recruiter Name' || c.stage === 'Round 1 Phase'
+                        ? 'Round 1'
+                        : c.stage === 'Round 2 Phase'
+                          ? 'Round 2'
+                          : c.stage === 'Round 3 Phase'
+                            ? 'Round 3'
+                            : c.stage;
                   if (stages.includes(mappedStage)) {
                     if (c.id) stageOverrides[c.id] = mappedStage;
                     if (c.name) stageOverrides[c.name.toLowerCase().trim()] = mappedStage;
@@ -560,9 +577,13 @@ export default function PipelinePage() {
                   const mappedStage =
                     cStage === 'Sourced' || cStage === 'Screening'
                       ? 'Screened'
-                      : cStage === 'Recruiter Screen'
-                        ? 'Recruiter Name'
-                        : (cStage as PipelineStage);
+                      : cStage === 'Recruiter Screen' || cStage === 'Recruiter Name' || cStage === 'Round 1 Phase'
+                        ? 'Round 1'
+                        : cStage === 'Round 2 Phase'
+                          ? 'Round 2'
+                          : cStage === 'Round 3 Phase'
+                            ? 'Round 3'
+                            : (cStage as PipelineStage);
                   if (stages.includes(mappedStage)) {
                     stageOverrides[cId] = mappedStage;
                   }
@@ -616,7 +637,15 @@ export default function PipelinePage() {
         // - All newly submitted candidates from Jobs & Requisitions start in "Screened"
         const savedStage = stageOverrides[id] || (name ? stageOverrides[name.toLowerCase().trim()] : undefined);
         const normalizedCandidateStage =
-          (c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced' ? 'Screened' : c.stage;
+          (c.stage as string) === 'Screening' || (c.stage as string) === 'Sourced'
+            ? 'Screened'
+            : (c.stage as string) === 'Round 1 Phase' || (c.stage as string) === 'Recruiter Name' || (c.stage as string) === 'Recruiter Screen'
+              ? 'Round 1'
+              : (c.stage as string) === 'Round 2 Phase'
+                ? 'Round 2'
+                : (c.stage as string) === 'Round 3 Phase'
+                  ? 'Round 3'
+                  : c.stage;
         let stage: PipelineStage = 'Screened';
         if (savedStage && savedStage !== 'Screened') {
           stage = savedStage;
@@ -962,21 +991,23 @@ export default function PipelinePage() {
       // 3. Determine client portal status based on newStage
       const isShortlisted = [
         'Shortlisted',
-        'Recruiter Name',
-        'Round 1 Phase',
-        'Round 2 Phase',
+        'Round 1',
+        'Round 2',
+        'Round 3',
         'Selected',
         'Offered',
         'Joined',
       ].includes(newStage);
 
       let portalStatus = 'Active Screening';
-      if (newStage === 'Shortlisted' || newStage === 'Recruiter Name') {
+      if (newStage === 'Shortlisted') {
         portalStatus = 'Shared with Client';
-      } else if (newStage === 'Round 1 Phase') {
+      } else if (newStage === 'Round 1') {
         portalStatus = 'Interview Scheduled (Round 1)';
-      } else if (newStage === 'Round 2 Phase') {
+      } else if (newStage === 'Round 2') {
         portalStatus = 'Interview Scheduled (Round 2)';
+      } else if (newStage === 'Round 3') {
+        portalStatus = 'Interview Scheduled (Round 3)';
       } else if (newStage === 'Selected') {
         portalStatus = 'Selected';
       } else if (newStage === 'Offered') {
@@ -1070,12 +1101,12 @@ export default function PipelinePage() {
           candidateStatus: candidate.candidateStatus || portalStatus,
           screeningStatus: candidate.screeningStatus || 'Verified (100% Mandatory Criteria Met)',
           recruiterRemarks: remarks,
-          interviewRound1: candidate.interviewRound1 || (extraInterviewInfo?.round === 'Round 1 Phase' && extraInterviewInfo?.startAt
+          interviewRound1: candidate.interviewRound1 || (extraInterviewInfo?.round === 'Round 1' && extraInterviewInfo?.startAt
             ? `Scheduled: ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || recruiter}`
-            : (newStage === 'Round 1 Phase' ? 'Round 1 Scheduled' : 'Ready for Client Scheduling')),
-          interviewRound2: candidate.interviewRound2 || (extraInterviewInfo?.round === 'Round 2 Phase' && extraInterviewInfo?.startAt
+            : (newStage === 'Round 1' ? 'Round 1 Scheduled' : 'Ready for Client Scheduling')),
+          interviewRound2: candidate.interviewRound2 || (extraInterviewInfo?.round === 'Round 2' && extraInterviewInfo?.startAt
             ? `Scheduled: ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || recruiter}`
-            : (newStage === 'Round 2 Phase' ? 'Round 2 Scheduled' : 'Pending Round 1')),
+            : (newStage === 'Round 2' ? 'Round 2 Scheduled' : 'Pending Round 1')),
           finalInterview: candidate.finalInterview || (newStage === 'Selected' ? 'Completed & Recommended' : 'Pending'),
           offerStatus: candidate.offerStatus || (newStage === 'Offered' ? 'Offer Extended' : newStage === 'Selected' ? 'Selected / Offer Formulation' : 'Pending Client Shortlist Review'),
           joiningDate: candidate.joiningDate || (newStage === 'Joined' ? 'Joined' : 'Pending Offer Acceptance'),
@@ -1168,18 +1199,24 @@ export default function PipelinePage() {
         activityTitle = `Candidate Shortlisted: ${candidate.name}`;
         activityDetail = `${actor} shortlisted ${candidate.name} (${candidate.role}) for ${requisitionTitle || 'requisition'} with ATS Score ${candidate.score}%. Profile and deterministic scorecard submitted for client review.`;
         activityBadge = 'Shortlisted';
-      } else if (newStage === 'Round 1 Phase') {
+      } else if (newStage === 'Round 1') {
         activityTitle = `Round 1 Interview Initiated: ${candidate.name}`;
         activityDetail = extraInterviewInfo?.startAt
           ? `Round 1 interview scheduled for ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || actor}.`
-          : `Candidate ${candidate.name} advanced to Round 1 Phase for ${requisitionTitle || 'position'}.`;
-        activityBadge = 'Round 1 Phase';
-      } else if (newStage === 'Round 2 Phase') {
+          : `Candidate ${candidate.name} moved to Round 1 for ${requisitionTitle || 'position'}.`;
+        activityBadge = 'Round 1';
+      } else if (newStage === 'Round 2') {
         activityTitle = `Round 2 Interview Initiated: ${candidate.name}`;
         activityDetail = extraInterviewInfo?.startAt
           ? `Round 2 interview scheduled for ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || actor}.`
-          : `Candidate ${candidate.name} advanced to Round 2 Phase for ${requisitionTitle || 'position'}.`;
-        activityBadge = 'Round 2 Phase';
+          : `Candidate ${candidate.name} moved to Round 2 for ${requisitionTitle || 'position'}.`;
+        activityBadge = 'Round 2';
+      } else if (newStage === 'Round 3') {
+        activityTitle = `Round 3 Interview Initiated: ${candidate.name}`;
+        activityDetail = extraInterviewInfo?.startAt
+          ? `Round 3 interview scheduled for ${new Date(extraInterviewInfo.startAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} with ${extraInterviewInfo.interviewer || actor}.`
+          : `Candidate ${candidate.name} moved to Round 3 for ${requisitionTitle || 'position'}.`;
+        activityBadge = 'Round 3';
       } else if (newStage === 'Selected') {
         activityTitle = `Candidate Selected: ${candidate.name}`;
         activityDetail = `${candidate.name} marked as Selected for ${requisitionTitle || 'position'}. Final hiring steps initiated.`;
@@ -1267,7 +1304,7 @@ export default function PipelinePage() {
     let movedCandidate: PipelineCandidate | undefined;
     if (existingCandidate) {
       const newDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
-        ['Shortlisted', 'Recruiter Name', 'Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(newStage)
+        ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(newStage)
           ? 'SUBMIT'
           : (existingCandidate.decision || 'REVIEW');
       movedCandidate = { ...existingCandidate, stage: newStage, decision: newDecision };
@@ -1277,7 +1314,7 @@ export default function PipelinePage() {
       const updated = current.map(candidate => {
         if (candidate.id !== candidateId) return candidate;
         const newDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
-          ['Shortlisted', 'Recruiter Name', 'Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(newStage)
+          ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(newStage)
             ? 'SUBMIT'
             : (candidate.decision || 'REVIEW');
         const nextCand = { ...candidate, stage: newStage, decision: newDecision };
@@ -1446,7 +1483,7 @@ export default function PipelinePage() {
         status: 'scheduled' as const,
       };
 
-      const roundLabel = schedulingTargetStage === 'Round 2 Phase' ? 'Round 2' : 'Round 1';
+      const roundLabel = schedulingTargetStage === 'Round 3' ? 'Round 3' : schedulingTargetStage === 'Round 2' ? 'Round 2' : 'Round 1';
       const activityItem = {
         id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         title: `${roundLabel} Interview scheduled`,
@@ -1673,24 +1710,12 @@ export default function PipelinePage() {
                             <h3 className="truncate text-[14px] font-bold leading-5 text-[#172033]" title={candidate.name}>{candidate.name}</h3>
                             <p className="mt-1 truncate text-[12px] text-slate-500" title={candidate.role}>{candidate.role}</p>
 
-                            {/* Recruiter who added this candidate */}
-                            {stage === 'Recruiter Name' ? (
-                              <div className="mt-2.5 rounded-xl border border-indigo-100 bg-indigo-50/80 px-2.5 py-1.5 text-[11px] text-indigo-900 shadow-xs">
-                                <div className="flex items-center gap-1.5 font-semibold">
-                                  <svg className="h-3.5 w-3.5 shrink-0 text-indigo-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                  </svg>
-                                  <span className="truncate">Added by: <strong className="font-bold text-indigo-700">{candidate.recruiterName || user?.name || 'Recruiter'}</strong></span>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="mt-1.5 flex items-center gap-1 text-[11px] text-slate-400">
-                                <svg className="h-3 w-3 shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                </svg>
-                                <span className="truncate">{candidate.recruiterName || user?.name || 'Recruiter'}</span>
-                              </div>
-                            )}
+                            <div className="mt-1.5 flex items-center gap-1 text-[11px] text-slate-400">
+                              <svg className="h-3 w-3 shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                              </svg>
+                              <span className="truncate">{candidate.recruiterName || user?.name || 'Recruiter'}</span>
+                            </div>
 
                             <div className="mt-2.5 flex items-center justify-between gap-2">
                               <span className={`inline-flex max-w-[205px] items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] ${match.className}`}>
@@ -1701,7 +1726,7 @@ export default function PipelinePage() {
                             </div>
 
                             {/* ── Multi-Round Progress Tracker & History Trigger ── */}
-                            {['Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(stage) && (() => {
+                            {['Round 1', 'Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(stage) && (() => {
                               const cid = candidate.id.toLowerCase();
                               const cname = candidate.name.toLowerCase();
                               const history = candidateRoundHistory[cid] || candidateRoundHistory[cname] || [];
@@ -1709,11 +1734,15 @@ export default function PipelinePage() {
 
                               const r1Outcome = history.find(o => isRound1(o.round));
                               const r2Outcome = history.find(o => isRound2(o.round));
+                              const r3Outcome = history.find(o => isRound3(o.round));
 
                               const r1Interview = interviews.find(i => isRound1(i.round));
                               const r2Interview = interviews.find(i => isRound2(i.round));
+                              const r3Interview = interviews.find(i => isRound3(i.round));
 
-                              const isPastR1 = ['Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(stage);
+                              const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(stage);
+                              const isPastR2 = ['Round 3', 'Selected', 'Offered', 'Joined'].includes(stage);
+                              const isPastR3 = ['Selected', 'Offered', 'Joined'].includes(stage);
                               const hasHistory = history.length > 0;
 
                               return (
@@ -1734,13 +1763,13 @@ export default function PipelinePage() {
                                     )}
                                   </div>
 
-                                  <div className="grid grid-cols-2 gap-1.5 text-xs">
+                                  <div className="grid grid-cols-3 gap-1.5 text-xs">
                                     {/* Round 1 pill */}
-                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${r1Outcome
+                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r1Outcome
                                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                                       : r1Interview
                                         ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : (stage === 'Round 1 Phase' || isPastR1)
+                                        : (stage === 'Round 1' || isPastR1)
                                           ? 'border-amber-200 bg-amber-50 text-amber-800'
                                           : 'border-slate-200 bg-white text-slate-400'
                                       }`}>
@@ -1753,18 +1782,18 @@ export default function PipelinePage() {
                                           ? (r1Outcome.finalRecommendation || r1Outcome.outcome)
                                           : r1Interview
                                             ? (r1Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                            : stage === 'Round 1 Phase'
+                                            : stage === 'Round 1'
                                               ? 'In Progress'
                                               : 'Completed'}
                                       </span>
                                     </div>
 
                                     {/* Round 2 pill */}
-                                    <div className={`rounded-xl border p-2 flex flex-col justify-between transition-all ${r2Outcome
+                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r2Outcome
                                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                                       : r2Interview
                                         ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : stage === 'Round 2 Phase'
+                                        : (stage === 'Round 2' || isPastR2)
                                           ? 'border-amber-200 bg-amber-50 text-amber-800'
                                           : 'border-slate-200 bg-white text-slate-400'
                                       }`}>
@@ -1777,31 +1806,59 @@ export default function PipelinePage() {
                                           ? (r2Outcome.finalRecommendation || r2Outcome.outcome)
                                           : r2Interview
                                             ? (r2Interview.status === 'completed' ? 'Completed' : 'Booked')
-                                            : stage === 'Round 2 Phase'
+                                            : stage === 'Round 2'
                                               ? 'In Progress'
-                                              : ['Selected', 'Offered', 'Joined'].includes(stage)
+                                              : isPastR2
+                                                ? 'Completed'
+                                                : 'Pending'}
+                                      </span>
+                                    </div>
+
+                                    {/* Round 3 pill */}
+                                    <div className={`rounded-xl border p-1.5 flex flex-col justify-between transition-all ${r3Outcome
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : r3Interview
+                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
+                                        : (stage === 'Round 3' || isPastR3)
+                                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                          : 'border-slate-200 bg-white text-slate-400'
+                                      }`}>
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[10px] font-bold">Round 3</span>
+                                        {r3Outcome && <span className="text-[10px] text-amber-500 font-bold">★ {r3Outcome.averageRating?.toFixed(1)}</span>}
+                                      </div>
+                                      <span className="text-[10px] font-medium truncate mt-0.5">
+                                        {r3Outcome
+                                          ? (r3Outcome.finalRecommendation || r3Outcome.outcome)
+                                          : r3Interview
+                                            ? (r3Interview.status === 'completed' ? 'Completed' : 'Booked')
+                                            : stage === 'Round 3'
+                                              ? 'In Progress'
+                                              : isPastR3
                                                 ? 'Completed'
                                                 : 'Pending'}
                                       </span>
                                     </div>
                                   </div>
 
-                                  {/* Action button if currently in Round 1 or Round 2 */}
-                                  {(stage === 'Round 1 Phase' || stage === 'Round 2 Phase') && (
+                                  {/* Action button if currently in Round 1, Round 2, or Round 3 */}
+                                  {(stage === 'Round 1' || stage === 'Round 2' || stage === 'Round 3') && (
                                     <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
                                       <span className="text-[10px] text-slate-500">
-                                        {stage === 'Round 1 Phase'
+                                        {stage === 'Round 1'
                                           ? (r1Outcome ? 'R1 Rated' : 'R1 Feedback due')
-                                          : (r2Outcome ? 'R2 Rated' : 'R2 Feedback due')}
+                                          : stage === 'Round 2'
+                                            ? (r2Outcome ? 'R2 Rated' : 'R2 Feedback due')
+                                            : (r3Outcome ? 'R3 Rated' : 'R3 Feedback due')}
                                       </span>
                                       <button
                                         type="button"
                                         onClick={() => {
                                           setFeedbackCandidate(candidate);
-                                          const targetRound = stage === 'Round 2 Phase' ? 'Round 2 Phase' : 'Round 1 Phase';
+                                          const targetRound = stage;
                                           setFeedbackRound(targetRound);
                                           setFeedbackRatings(defaultFeedbackRatings);
-                                          const currOutcome = stage === 'Round 2 Phase' ? r2Outcome : r1Outcome;
+                                          const currOutcome = stage === 'Round 3' ? r3Outcome : stage === 'Round 2' ? r2Outcome : r1Outcome;
                                           setFeedbackRecommendation(currOutcome?.finalRecommendation === 'Strong Hire' || currOutcome?.finalRecommendation === 'Hire' || currOutcome?.finalRecommendation === 'Hold' || currOutcome?.finalRecommendation === 'Do Not Hire' ? currOutcome.finalRecommendation : 'Hire');
                                           setFeedbackComments(currOutcome?.comments || '');
                                         }}
@@ -1810,7 +1867,7 @@ export default function PipelinePage() {
                                         <svg className="h-3 w-3 text-[#3563E9]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                         </svg>
-                                        {(stage === 'Round 1 Phase' ? r1Outcome : r2Outcome) ? 'Edit feedback' : 'Record feedback'}
+                                        {(stage === 'Round 3' ? r3Outcome : stage === 'Round 2' ? r2Outcome : r1Outcome) ? 'Edit feedback' : 'Record feedback'}
                                       </button>
                                     </div>
                                   )}
@@ -1877,12 +1934,18 @@ export default function PipelinePage() {
             <div className="mb-5 flex items-start justify-between gap-4">
               <div>
                 <h2 id="schedule-interview-title" className="text-xl font-bold text-[#172033]">
-                  {schedulingTargetStage === 'Round 2 Phase' ? 'Schedule Round 2 interview' : 'Schedule interview'}
+                  {schedulingTargetStage === 'Round 3'
+                    ? 'Schedule Round 3 interview'
+                    : schedulingTargetStage === 'Round 2'
+                      ? 'Schedule Round 2 interview'
+                      : 'Schedule interview'}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  {schedulingTargetStage === 'Round 2 Phase'
-                    ? 'Add the round 2 details, new date & time, and meeting link.'
-                    : 'Add the round details for the candidate and interview team.'}
+                  {schedulingTargetStage === 'Round 3'
+                    ? 'Add the round 3 details, date & time, and meeting link.'
+                    : schedulingTargetStage === 'Round 2'
+                      ? 'Add the round 2 details, new date & time, and meeting link.'
+                      : 'Add the round details for the candidate and interview team.'}
                 </p>
               </div>
               <button
@@ -1920,11 +1983,9 @@ export default function PipelinePage() {
                     }
                     className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
                   >
-                    {schedulingTargetStage === 'Round 2 Phase' ? (
-                      <option value="Round 2 Phase">Round 2 Phase</option>
-                    ) : (
-                      <option value="Round 1 Phase">Round 1 Phase</option>
-                    )}
+                    <option value="Round 1">Round 1</option>
+                    <option value="Round 2">Round 2</option>
+                    <option value="Round 3">Round 3</option>
                   </select>
                 </label>
 
@@ -2018,7 +2079,11 @@ export default function PipelinePage() {
                     type="submit"
                     className="rounded-xl bg-[#3563E9] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6]"
                   >
-                    {schedulingTargetStage === 'Round 2 Phase' ? 'Confirm Round 2 interview' : 'Confirm interview'}
+                    {schedulingTargetStage === 'Round 3'
+                      ? 'Confirm Round 3 interview'
+                      : schedulingTargetStage === 'Round 2'
+                        ? 'Confirm Round 2 interview'
+                        : 'Confirm interview'}
                   </button>
                 </div>
               </div>
@@ -2189,8 +2254,9 @@ export default function PipelinePage() {
                     onChange={e => setFeedbackRound(e.target.value)}
                     className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
                   >
-                    <option value="Round 1 Phase">Round 1 Phase</option>
-                    <option value="Round 2 Phase">Round 2 Phase</option>
+                    <option value="Round 1">Round 1</option>
+                    <option value="Round 2">Round 2</option>
+                    <option value="Round 3">Round 3</option>
                   </select>
                 </label>
 
@@ -2323,10 +2389,14 @@ export default function PipelinePage() {
 
         const r1Outcome = historyOutcomes.find(o => isRound1(o.round));
         const r2Outcome = historyOutcomes.find(o => isRound2(o.round));
+        const r3Outcome = historyOutcomes.find(o => isRound3(o.round));
         const r1Interview = historyInterviews.find(i => isRound1(i.round));
         const r2Interview = historyInterviews.find(i => isRound2(i.round));
+        const r3Interview = historyInterviews.find(i => isRound3(i.round));
 
-        const isPastR1 = ['Round 2 Phase', 'Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR1 = ['Round 2', 'Round 3', 'Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR2 = ['Round 3', 'Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
+        const isPastR3 = ['Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage);
 
         return (
           <div
@@ -2382,13 +2452,13 @@ export default function PipelinePage() {
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
                     Interview Rounds Progress
                   </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {/* Round 1 Card */}
                     <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r1Outcome
                       ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
                       : r1Interview
                         ? 'border-violet-200 bg-violet-50/70 text-violet-900'
-                        : (selectedHistoryCandidate.stage === 'Round 1 Phase' || isPastR1)
+                        : (selectedHistoryCandidate.stage === 'Round 1' || isPastR1)
                           ? 'border-amber-200 bg-amber-50/70 text-amber-900'
                           : 'border-slate-200 bg-slate-50/70 text-slate-500'
                       }`}>
@@ -2401,7 +2471,7 @@ export default function PipelinePage() {
                         )}
                       </div>
                       <div className="mt-2 text-sm font-bold">
-                        {r1Outcome ? 'Evaluation Recorded' : r1Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 1 Phase' ? 'In Round 1 Phase' : isPastR1 ? 'Completed' : 'Pending'}
+                        {r1Outcome ? 'Evaluation Recorded' : r1Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 1' ? 'In Round 1' : isPastR1 ? 'Completed' : 'Pending'}
                       </div>
                       <div className="mt-1 text-xs opacity-80">
                         {r1Outcome
@@ -2417,7 +2487,7 @@ export default function PipelinePage() {
                       ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
                       : r2Interview
                         ? 'border-violet-200 bg-violet-50/70 text-violet-900'
-                        : selectedHistoryCandidate.stage === 'Round 2 Phase'
+                        : (selectedHistoryCandidate.stage === 'Round 2' || isPastR2)
                           ? 'border-amber-200 bg-amber-50/70 text-amber-900'
                           : 'border-slate-200 bg-slate-50/70 text-slate-500'
                       }`}>
@@ -2430,7 +2500,7 @@ export default function PipelinePage() {
                         )}
                       </div>
                       <div className="mt-2 text-sm font-bold">
-                        {r2Outcome ? 'Evaluation Recorded' : r2Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 2 Phase' ? 'In Round 2 Phase' : ['Selected', 'Offered', 'Joined'].includes(selectedHistoryCandidate.stage) ? 'Completed' : 'Pending'}
+                        {r2Outcome ? 'Evaluation Recorded' : r2Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 2' ? 'In Round 2' : isPastR2 ? 'Completed' : 'Pending'}
                       </div>
                       <div className="mt-1 text-xs opacity-80">
                         {r2Outcome
@@ -2438,6 +2508,35 @@ export default function PipelinePage() {
                           : r2Interview
                             ? `Date: ${new Date(r2Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
                             : 'Awaiting Round 1 completion'}
+                      </div>
+                    </div>
+
+                    {/* Round 3 Card */}
+                    <div className={`rounded-2xl border p-3.5 flex flex-col justify-between transition-all ${r3Outcome
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                      : r3Interview
+                        ? 'border-violet-200 bg-violet-50/70 text-violet-900'
+                        : (selectedHistoryCandidate.stage === 'Round 3' || isPastR3)
+                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-500'
+                      }`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider">Round 3</span>
+                        {r3Outcome && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold text-amber-600 shadow-2xs">
+                            ★ {r3Outcome.averageRating?.toFixed(1)} / 5.0
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 text-sm font-bold">
+                        {r3Outcome ? 'Evaluation Recorded' : r3Interview ? 'Interview Scheduled' : selectedHistoryCandidate.stage === 'Round 3' ? 'In Round 3' : isPastR3 ? 'Completed' : 'Pending'}
+                      </div>
+                      <div className="mt-1 text-xs opacity-80">
+                        {r3Outcome
+                          ? `Recommendation: ${r3Outcome.finalRecommendation || r3Outcome.outcome}`
+                          : r3Interview
+                            ? `Date: ${new Date(r3Interview.startAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
+                            : 'Awaiting Round 2 completion'}
                       </div>
                     </div>
                   </div>
@@ -2461,7 +2560,7 @@ export default function PipelinePage() {
                             <div>
                               <div className="flex items-center gap-2">
                                 <span className="inline-flex rounded-md bg-[#EFF4FF] px-2 py-0.5 text-[11px] font-bold text-[#3563E9]">
-                                  {isRound1(item.round) ? 'Round 1' : isRound2(item.round) ? 'Round 2' : 'Interview Round'}
+                                  {isRound1(item.round) ? 'Round 1' : isRound2(item.round) ? 'Round 2' : isRound3(item.round) ? 'Round 3' : 'Interview Round'}
                                 </span>
                                 <span className="text-sm font-bold text-slate-800">{item.round}</span>
                               </div>
@@ -2573,7 +2672,7 @@ export default function PipelinePage() {
                       const cand = selectedHistoryCandidate;
                       setSelectedHistoryCandidate(null);
                       setFeedbackCandidate(cand);
-                      const targetRound = cand.stage === 'Round 2 Phase' ? 'Round 2 Phase' : 'Round 1 Phase';
+                      const targetRound = cand.stage === 'Round 3' ? 'Round 3' : cand.stage === 'Round 2' ? 'Round 2' : 'Round 1';
                       setFeedbackRound(targetRound);
                       setFeedbackRatings(defaultFeedbackRatings);
                       setFeedbackRecommendation('Hire');
