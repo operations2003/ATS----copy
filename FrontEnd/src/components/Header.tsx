@@ -320,16 +320,6 @@ const Header: React.FC = () => {
       ),
     },
     {
-      label: 'Interviews',
-      href: '/interviews',
-      icon: (
-        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <rect x="3.5" y="5" width="17" height="16" rx="2" strokeWidth={2} />
-          <path d="M7.5 3.5v3M16.5 3.5v3M3.5 9h17M8 13h2m4 0h2m-8 4h2" strokeWidth={2} strokeLinecap="round" />
-        </svg>
-      ),
-    },
-    {
       label: 'Clients',
       href: '/clients',
       icon: (
@@ -713,8 +703,8 @@ const Header: React.FC = () => {
                   })}
                 </div>
 
-              <Link href="/interviews" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
-                View interviews <span aria-hidden="true">›</span>
+              <Link href="/pipeline" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
+                View recruitment pipeline <span aria-hidden="true">›</span>
               </Link>
               </div>
             )}
