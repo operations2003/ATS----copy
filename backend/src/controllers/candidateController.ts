@@ -3189,7 +3189,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
           }
         }
 
-        const stage = standardDecision === 'SUBMIT' ? 'SHORTLISTED' : standardDecision === 'REJECT' ? 'REJECTED' : 'REVIEW';
+        const stage = standardDecision === 'SUBMIT' ? 'SCREENING' : standardDecision === 'REJECT' ? 'REJECTED' : 'REVIEW';
         await prisma.candidateApplication.updateMany({
           where: { candidate_id: candidateId, ...(resolvedUuidJobId ? { job_id: resolvedUuidJobId } : {}) },
           data: { stage, status: standardDecision === 'REJECT' ? 'rejected' : 'active' }
@@ -3202,7 +3202,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
               organizationId: existingCandidate?.organizationId || userOrgId,
               jobId: resolvedUuidJobId,
               candidateId,
-              status: standardDecision === 'SUBMIT' ? 'SHORTLISTED' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
+              status: standardDecision === 'SUBMIT' ? 'SCREENING' : standardDecision === 'REJECT' ? 'REJECTED' : 'PENDING_REVIEW',
               updatedBy,
               updatedByRole: String(req.user?.role || 'MEMBER').toUpperCase(),
             },
@@ -3213,6 +3213,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
           candidateId,
           jobId: resolvedUuidJobId || jobId,
           decision: standardDecision,
+          stage: 'Screening',
           organizationId: existingCandidate?.organizationId || userOrgId,
           user: req.user,
           candidateData: {
@@ -3228,6 +3229,7 @@ export const updateCandidateDecision = async (req: AuthRequest, res: Response): 
         candidateId,
         jobId,
         decision: standardDecision,
+        stage: 'Screening',
         organizationId: userOrgId,
         user: req.user,
         candidateData: {

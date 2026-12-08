@@ -230,14 +230,12 @@ export async function syncCandidateToPipeline(params: {
     ? existingForOrg.details
     : {}) as Record<string, any>;
 
-  let nextStage = params.stage || existingState.stage || 'Screening';
-  if (normalizedDecision === 'SUBMIT') {
-    if (!params.stage && !ADVANCED_UI_STAGES.has(String(existingState.stage || ''))) {
-      nextStage = 'Shortlisted';
-    } else if (params.stage) {
-      nextStage = params.stage;
-    }
-  } else if (normalizedDecision === 'REVIEW' && !params.stage && !existingState.stage) {
+  let nextStage = existingState.stage || 'Screening';
+  if (ADVANCED_UI_STAGES.has(String(existingState.stage || '')) || existingState.stage === 'Shortlisted') {
+    nextStage = existingState.stage;
+  } else if (params.stage) {
+    nextStage = params.stage;
+  } else {
     nextStage = 'Screening';
   }
 
@@ -277,7 +275,7 @@ export async function syncCandidateToPipeline(params: {
       ...(normalizedDecision === 'SUBMIT'
         ? {
             candidateStatus: existingState.candidateStatus || 'Submitted',
-            screeningStatus: existingState.screeningStatus || 'Shortlisted',
+            screeningStatus: existingState.screeningStatus || 'Screening',
           }
         : {}),
     },
@@ -358,17 +356,36 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       }
     }
 
-    const visibleCandidates = (
-      isSuper || isAdmin
-        ? candidates
-        : candidates.filter((c) => {
-            if (c.created_by === callerUserId) return true;
-            const sub = submissionByCand.get(c.id);
-            if (sub?.submittedByUserId === callerUserId) return true;
-            if (pipelineStateByCand.has(c.id)) return true;
-            return (c.evaluations || []).some((e) => e.decision === 'SUBMIT');
-          })
-    ).filter((c) => !isDummyPipelineRecord(c.id, c.name));
+    const visibleCandidates = candidates.filter((c) => {
+      if (isDummyPipelineRecord(c.id, c.name)) return false;
+
+      const latestEvalDecision = String(c.evaluations?.[0]?.decision || '').toUpperCase().trim();
+      const latestAppStage = String(c.applications?.[0]?.stage || '').toUpperCase().trim();
+      const savedState = pipelineStateByCand.get(c.id);
+      const savedDecision = String(savedState?.decision || '').toUpperCase().trim();
+
+      // Never show explicitly rejected candidates on the active recruitment pipeline board
+      if (latestEvalDecision === 'REJECT' || latestAppStage === 'REJECTED' || savedDecision === 'REJECT') {
+        return false;
+      }
+
+      // Include only candidates submitted or actively placed into a pipeline stage
+      const isSubmittedOrInPipeline =
+        latestEvalDecision === 'SUBMIT' ||
+        savedDecision === 'SUBMIT' ||
+        pipelineStateByCand.has(c.id) ||
+        submissionByCand.has(c.id) ||
+        ['SCREENING', 'SHORTLISTED', 'RECRUITER_SCREEN', 'INTERVIEW_ROUND_1', 'INTERVIEW_ROUND_2', 'SELECTED', 'OFFERED', 'JOINED'].includes(latestAppStage);
+
+      if (!isSubmittedOrInPipeline) return false;
+      if (isSuper || isAdmin) return true;
+
+      if (c.created_by === callerUserId) return true;
+      const sub = submissionByCand.get(c.id);
+      if (sub?.submittedByUserId === callerUserId) return true;
+      if (pipelineStateByCand.has(c.id)) return true;
+      return (c.evaluations || []).some((e) => e.decision === 'SUBMIT');
+    });
 
     const formatted: any[] = visibleCandidates.map((c) => {
       const app = c.applications?.[0] || null;
@@ -397,10 +414,7 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           ? 'DO NOT SUBMIT'
           : 'REVIEW';
 
-      const uiStage =
-        decision === 'SUBMIT' && baseStage === 'Screening' && !savedState.stage
-          ? 'Shortlisted'
-          : baseStage;
+      const uiStage = baseStage || 'Screening';
 
       return {
         ...savedState,

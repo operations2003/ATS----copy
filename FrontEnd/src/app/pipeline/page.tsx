@@ -596,17 +596,14 @@ export default function PipelinePage() {
         const requisitionTitle = jobMap.get(requisitionId) || c.jobTitle || undefined;
 
         // Stage placement rule:
-        // - Honored if updated by client in portal or moved by recruiter
-        // - If candidate has been approved for client, do not keep in Screening - place in Shortlisted
-        // - All other parsed CVs start in "Screening"
+        // - Honored if explicitly updated by client in portal or moved by recruiter
+        // - All newly submitted candidates from Jobs & Requisitions start in "Screening"
         const savedStage = stageOverrides[id] || (name ? stageOverrides[name.toLowerCase().trim()] : undefined);
         let stage: PipelineStage = 'Screening';
         if (savedStage && savedStage !== 'Screening') {
           stage = savedStage;
         } else if (c.stage && stages.includes(c.stage) && c.stage !== 'Screening') {
           stage = c.stage;
-        } else if (c.isRecruiterApproved === true || c.recruiterApprovalStatus === 'APPROVED' || c.stage === 'Shortlisted') {
-          stage = 'Shortlisted';
         } else if (savedStage) {
           stage = savedStage;
         } else {

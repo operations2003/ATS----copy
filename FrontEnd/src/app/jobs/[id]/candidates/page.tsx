@@ -942,10 +942,15 @@ export default function JobCandidatesPage() {
           } catch {}
         }
         if (Array.isArray(pipeList)) {
-          const newStage = newDecision === 'SUBMIT' ? 'Shortlisted' : 'Screening';
+          const newStage = 'Screening';
           const existingIdx = pipeList.findIndex(c => c.id === candidateId || (targetCand?.name && c.name === targetCand.name));
           if (existingIdx >= 0) {
-            pipeList[existingIdx] = { ...pipeList[existingIdx], stage: newStage, decision: newDecision };
+            const curStage = pipeList[existingIdx]?.stage;
+            pipeList[existingIdx] = {
+              ...pipeList[existingIdx],
+              stage: curStage && curStage !== 'Screening' ? curStage : newStage,
+              decision: newDecision,
+            };
           } else if (targetCand) {
             pipeList.unshift({
               id: candidateId,

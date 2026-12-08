@@ -247,12 +247,12 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       });
     }
 
-    // Always synchronize submitted candidate into Recruiter Pipeline
+    // Always synchronize submitted candidate into Recruiter Pipeline starting in Screening
     await syncCandidateToPipeline({
       candidateId,
       jobId: record.jobId,
       decision: 'SUBMIT',
-      stage: 'Shortlisted',
+      stage: 'Screening',
       organizationId: targetCandidate?.organizationId || userOrgId,
       user: req.user,
       candidateData: {
