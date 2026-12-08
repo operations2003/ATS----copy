@@ -333,31 +333,7 @@ model Organization {
   @@map("organizations")
 }
 
-model AuditLog {
-  id             String        @id @default(uuid()) @map("_id")
-  organizationId String?       @map("organization_id")
-  userId         String?       @map("user_id")
-  action         String
-  targetType     String?       @map("target_type")
-  targetId       String?       @map("target_id")
-  details        Json?
-  ipAddress      String?       @map("ip_address")
-  createdAt      DateTime      @default(now()) @map("created_at")
 
-  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
-
-  @@index([organizationId], map: "idx_audit_logs_org_id")
-  @@index([userId], map: "idx_audit_logs_user_id")
-  @@index([action], map: "idx_audit_logs_action")
-  @@map("audit_logs")
-}
-
-model BulkUploadBatch {
-  id              String       @id @default(uuid()) @map("_id")
-  jobId           String?      @map("job_id")
-  organizationId  String       @default("org-tasknera") @map("organization_id")
-  uploadedBy      String       @map("uploaded_by")
   status          String       @default("PENDING")
   totalFiles      Int          @default(0) @map("total_files")
   uploadedCount   Int          @default(0) @map("uploaded_count")

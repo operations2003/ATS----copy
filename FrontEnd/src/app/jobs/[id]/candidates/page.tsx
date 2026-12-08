@@ -2137,8 +2137,22 @@ export default function JobCandidatesPage() {
         if (poolRes.ok) res = poolRes;
       }
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        alert(errData.error || 'Original uploaded CV file is not available for download.');
+        const errData = await res.json().catch(() => null);
+        // Fallback if candidate extracted text exists locally when original binary is unavailable on backend
+        if (candidate.rawText && candidate.rawText.trim().length > 20) {
+          const textBlob = new Blob([candidate.rawText], { type: 'text/plain;charset=utf-8' });
+          const textUrl = URL.createObjectURL(textBlob);
+          const fallbackName = `${(candidate.fileName || candidate.name || 'Candidate_CV').replace(/\.[^.]+$/, '')}.txt`;
+          const a = document.createElement('a');
+          a.href = textUrl;
+          a.download = fallbackName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(textUrl), 1000);
+          return;
+        }
+        alert(errData?.error || `CV file is not stored on the server (HTTP ${res.status}). Re-upload the CV to save a downloadable copy.`);
         return;
       }
 

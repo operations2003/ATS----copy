@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import PDFDocument from 'pdfkit';
 import prisma from '../config/prisma';
 import { extractDocumentTextViaPython, extractDocumentTextLocally, PythonDocumentResponse } from '../services/pythonDocumentClient';
 import { extractCvWithGemini, extractCvFromPdfWithGemini } from '../services/geminiCvService';
@@ -3402,6 +3403,11 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
         select: {
           id: true,
           name: true,
+          email: true,
+          phone: true,
+          location: true,
+          current_title: true,
+          raw_text: true,
           organizationId: true,
           file_hash: true,
           resume_file_url: true,
@@ -3426,7 +3432,42 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
     const rawFileName = dbCandidate?.resume_file_url || memCandidate?.fileName || null;
     const decodedName = rawFileName ? decodeUploadedFileName(rawFileName) : null;
 
-    const loaded = await loadResumeBinary(candidateId, fileHash, decodedName);
+    let loaded = await loadResumeBinary(candidateId, fileHash, decodedName);
+    let isGeneratedFallback = false;
+
+    // Legacy fallback: candidates uploaded before binary DB persistence only have extracted raw_text
+    if (!loaded || !loaded.buffer || loaded.buffer.length === 0) {
+      const storedRawText = String(dbCandidate?.raw_text || memCandidate?.rawText || '').trim();
+      if (storedRawText.length > 0) {
+        const candTitleName = String(dbCandidate?.name || memCandidate?.name || 'Candidate').trim();
+        const pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
+          const doc = new PDFDocument({ margin: 45, size: 'A4' });
+          const chunks: Buffer[] = [];
+          doc.on('data', (chunk) => chunks.push(chunk));
+          doc.on('end', () => resolve(Buffer.concat(chunks)));
+          doc.on('error', reject);
+          doc.fontSize(15).font('Helvetica-Bold').text(candTitleName || 'Candidate CV');
+          const contactLine = [dbCandidate?.email || memCandidate?.email, dbCandidate?.phone || memCandidate?.phone, dbCandidate?.location || memCandidate?.location]
+            .filter(Boolean)
+            .join('  |  ');
+          if (contactLine) {
+            doc.moveDown(0.2).fontSize(9.5).font('Helvetica').fillColor('#475569').text(contactLine);
+          }
+          doc.moveDown(0.6).fillColor('#0f172a').fontSize(10).font('Helvetica').text(storedRawText, {
+            lineGap: 3,
+          });
+          doc.end();
+        });
+        const baseFallback = (decodedName || `${candTitleName}_CV`).replace(/\.[^.]+$/, '');
+        loaded = {
+          buffer: pdfBuffer,
+          fileName: `${baseFallback}.pdf`,
+          mimeType: 'application/pdf',
+        };
+        isGeneratedFallback = true;
+      }
+    }
+
     if (!loaded || !loaded.buffer || loaded.buffer.length === 0) {
       res.status(404).json({
         error: 'Original uploaded CV file is not stored on the server for this candidate. Re-upload the CV to save a downloadable copy.',
@@ -3434,7 +3475,11 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    const finalFileName = decodeUploadedFileName(decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`);
+    const finalFileName = decodeUploadedFileName(
+      isGeneratedFallback
+        ? loaded.fileName
+        : (decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`)
+    );
     const asciiSafeName = finalFileName.replace(/[^\w.\- ()]/g, '_');
 
     res.setHeader('Content-Type', loaded.mimeType || 'application/octet-stream');
@@ -3444,7 +3489,10 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
       `attachment; filename="${asciiSafeName}"; filename*=UTF-8''${encodeURIComponent(finalFileName)}`
     );
     res.setHeader('X-Candidate-File-Name', asciiSafeName);
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Candidate-File-Name');
+    if (isGeneratedFallback) {
+      res.setHeader('X-CV-Fallback', 'generated-from-extracted-text');
+    }
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Candidate-File-Name, X-CV-Fallback');
     res.status(200).send(loaded.buffer);
   } catch (err: any) {
     console.error('[Download Candidate CV Error]:', err);

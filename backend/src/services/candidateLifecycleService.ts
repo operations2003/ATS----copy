@@ -282,7 +282,7 @@ export async function loadResumeBinary(
     }
   } catch { }
 
-  // 2. Fallback to MongoDB stored binary
+  // 2. Fallback to MongoDB stored binary (CANDIDATE_RESUME or CANDIDATE_DETAIL_FILE)
   const lookupIds = [candidateId, fileHash].filter((v): v is string => Boolean(v && v.trim()));
   if (lookupIds.length > 0) {
     const log = await prisma.auditLog.findFirst({
@@ -300,6 +300,25 @@ export async function loadResumeBinary(
         fileName: det.fileName || fileName || 'resume.pdf',
         mimeType: det.mimeType || 'application/pdf',
       };
+    }
+
+    if (candidateId) {
+      const detailFileLog = await prisma.auditLog.findFirst({
+        where: {
+          targetType: 'CANDIDATE_DETAIL_FILE',
+          targetId: { startsWith: `${candidateId}::` },
+        },
+        orderBy: { createdAt: 'desc' },
+      }).catch(() => null);
+
+      const dDet: any = detailFileLog?.details;
+      if (dDet && typeof dDet.dataBase64 === 'string' && dDet.dataBase64.length > 0) {
+        return {
+          buffer: Buffer.from(dDet.dataBase64, 'base64'),
+          fileName: dDet.fileName || fileName || 'resume.pdf',
+          mimeType: dDet.mimeType || 'application/pdf',
+        };
+      }
     }
   }
 
