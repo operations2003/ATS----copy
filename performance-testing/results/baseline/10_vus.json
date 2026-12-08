@@ -1,0 +1,435 @@
+{
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {
+            "01_login": {
+                "name": "01_login",
+                "path": "::01_login",
+                "id": "ba0e7ad4dd8ff6ecaf35603bb7e89ab2",
+                "groups": {},
+                "checks": {
+                    "login HTTP 200": {
+                        "path": "::01_login::login HTTP 200",
+                        "id": "9ea4e8bb6460cab39a25e6075b1076d3",
+                        "passes": 29,
+                        "fails": 12,
+                        "name": "login HTTP 200"
+                    },
+                    "login token issued": {
+                        "name": "login token issued",
+                        "path": "::01_login::login token issued",
+                        "id": "3bb7857f0f8626c39f9f6aff680f7f8b",
+                        "passes": 29,
+                        "fails": 12
+                    }
+                }
+            },
+            "02_dashboard": {
+                "groups": {},
+                "checks": {
+                    "dashboard HTTP 200": {
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "dashboard HTTP 200",
+                        "path": "::02_dashboard::dashboard HTTP 200",
+                        "id": "ce3701af966f617854e1f1f624a3448f"
+                    },
+                    "dashboard < 3000ms": {
+                        "name": "dashboard < 3000ms",
+                        "path": "::02_dashboard::dashboard < 3000ms",
+                        "id": "02471a31cdd93b2b9b0d3bd7dfd78003",
+                        "passes": 29,
+                        "fails": 0
+                    },
+                    "dashboard tenant isolated": {
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "dashboard tenant isolated",
+                        "path": "::02_dashboard::dashboard tenant isolated",
+                        "id": "18538a4512a5d03a7b50cadb7e893cf3"
+                    }
+                },
+                "name": "02_dashboard",
+                "path": "::02_dashboard",
+                "id": "8e8e6f46d71a997f80437a86c3cd66a9"
+            },
+            "03_candidate_listings": {
+                "path": "::03_candidate_listings",
+                "id": "78b0219820c7cd5ac1134f4c9adc0e3d",
+                "groups": {},
+                "checks": {
+                    "candidates pool HTTP 200": {
+                        "name": "candidates pool HTTP 200",
+                        "path": "::03_candidate_listings::candidates pool HTTP 200",
+                        "id": "58a41d226a2880628862ebfb1501b712",
+                        "passes": 29,
+                        "fails": 0
+                    },
+                    "candidates pool tenant isolated": {
+                        "name": "candidates pool tenant isolated",
+                        "path": "::03_candidate_listings::candidates pool tenant isolated",
+                        "id": "a4a8ff410919391b6d9b61b84ceabe98",
+                        "passes": 29,
+                        "fails": 0
+                    },
+                    "job candidates HTTP 200": {
+                        "name": "job candidates HTTP 200",
+                        "path": "::03_candidate_listings::job candidates HTTP 200",
+                        "id": "00f1a6548a84ea4a93796d37dee5deaf",
+                        "passes": 29,
+                        "fails": 0
+                    }
+                },
+                "name": "03_candidate_listings"
+            },
+            "04_search_filter": {
+                "groups": {},
+                "checks": {
+                    "search candidates HTTP 200": {
+                        "path": "::04_search_filter::search candidates HTTP 200",
+                        "id": "043646eb52f805be7acf5017a9c66a5e",
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "search candidates HTTP 200"
+                    },
+                    "evaluations HTTP 200": {
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "evaluations HTTP 200",
+                        "path": "::04_search_filter::evaluations HTTP 200",
+                        "id": "cfcece0d438d89b8570c33168accae72"
+                    }
+                },
+                "name": "04_search_filter",
+                "path": "::04_search_filter",
+                "id": "2f22941a2d4d72fcdede90109e09d5c2"
+            },
+            "05_candidate_profile": {
+                "name": "05_candidate_profile",
+                "path": "::05_candidate_profile",
+                "id": "2bbb4fb97677625fdce1d006ae3a1610",
+                "groups": {},
+                "checks": {
+                    "candidate profile HTTP 200": {
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "candidate profile HTTP 200",
+                        "path": "::05_candidate_profile::candidate profile HTTP 200",
+                        "id": "3a6036c46659b7cf4dea5c9f98065c5c"
+                    },
+                    "candidate eval history HTTP 200": {
+                        "name": "candidate eval history HTTP 200",
+                        "path": "::05_candidate_profile::candidate eval history HTTP 200",
+                        "id": "29d7e83af3b4aea4ada5a4d0b4930b3e",
+                        "passes": 29,
+                        "fails": 0
+                    }
+                }
+            },
+            "06_upload_cv": {
+                "path": "::06_upload_cv",
+                "id": "2d4749e71b6a050147959135a4ff857e",
+                "groups": {},
+                "checks": {
+                    "batch create HTTP 201": {
+                        "name": "batch create HTTP 201",
+                        "path": "::06_upload_cv::batch create HTTP 201",
+                        "id": "f7fb4054295651c4afec42deda97bb9d",
+                        "passes": 29,
+                        "fails": 0
+                    },
+                    "cv upload HTTP 200": {
+                        "name": "cv upload HTTP 200",
+                        "path": "::06_upload_cv::cv upload HTTP 200",
+                        "id": "e71efa13d679a3b7fb59d556255ebbe0",
+                        "passes": 29,
+                        "fails": 0
+                    }
+                },
+                "name": "06_upload_cv"
+            },
+            "08_view_jobs": {
+                "groups": {},
+                "checks": {
+                    "jobs list HTTP 200": {
+                        "id": "73455dbb76445467c054d85d1d0cc63f",
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "jobs list HTTP 200",
+                        "path": "::08_view_jobs::jobs list HTTP 200"
+                    },
+                    "jobs tenant isolated": {
+                        "path": "::08_view_jobs::jobs tenant isolated",
+                        "id": "3cf437ec060ea2a39b3aff3d675b70f4",
+                        "passes": 29,
+                        "fails": 0,
+                        "name": "jobs tenant isolated"
+                    },
+                    "job detail HTTP 200": {
+                        "name": "job detail HTTP 200",
+                        "path": "::08_view_jobs::job detail HTTP 200",
+                        "id": "b0a159013714375c9168b4a6d242b6a1",
+                        "passes": 0,
+                        "fails": 29
+                    }
+                },
+                "name": "08_view_jobs",
+                "path": "::08_view_jobs",
+                "id": "bd674a787b706a326bd14fc9baf1f5c9"
+            },
+            "07_ai_parsing_scoring": {
+                "path": "::07_ai_parsing_scoring",
+                "id": "b9b4dcc45ec80e08bd77e086851c2f8c",
+                "groups": {},
+                "checks": {
+                    "async CV batch settled within timeout": {
+                        "id": "4869ff1152b9dc5b37cc174a51f85208",
+                        "passes": 0,
+                        "fails": 29,
+                        "name": "async CV batch settled within timeout",
+                        "path": "::07_ai_parsing_scoring::async CV batch settled within timeout"
+                    },
+                    "trigger AI scoring HTTP 200": {
+                        "path": "::07_ai_parsing_scoring::trigger AI scoring HTTP 200",
+                        "id": "f37b803bbe9b1fa4497d44c7808e71f6",
+                        "passes": 27,
+                        "fails": 0,
+                        "name": "trigger AI scoring HTTP 200"
+                    }
+                },
+                "name": "07_ai_parsing_scoring"
+            },
+            "09_update_status": {
+                "name": "09_update_status",
+                "path": "::09_update_status",
+                "id": "e48e70e9cb3769ecfc3a5f671d2874f4",
+                "groups": {},
+                "checks": {
+                    "candidate decision update HTTP 200": {
+                        "name": "candidate decision update HTTP 200",
+                        "path": "::09_update_status::candidate decision update HTTP 200",
+                        "id": "99fa28c820ffcab5d5202c8bdd5754a9",
+                        "passes": 27,
+                        "fails": 0
+                    },
+                    "pipeline candidates HTTP 200": {
+                        "id": "b87c69728758b789e9b8fdc14a616e7e",
+                        "passes": 27,
+                        "fails": 0,
+                        "name": "pipeline candidates HTTP 200",
+                        "path": "::09_update_status::pipeline candidates HTTP 200"
+                    }
+                }
+            },
+            "10_logout": {
+                "path": "::10_logout",
+                "id": "246a4e6e63b6d04289a9326dbdc646a9",
+                "groups": {},
+                "checks": {
+                    "post-logout /auth/me rejected (401)": {
+                        "fails": 0,
+                        "name": "post-logout /auth/me rejected (401)",
+                        "path": "::10_logout::post-logout /auth/me rejected (401)",
+                        "id": "86919c05c482e731a20b50574249d7bf",
+                        "passes": 27
+                    }
+                },
+                "name": "10_logout"
+            }
+        },
+        "checks": {}
+    },
+    "metrics": {
+        "ats_profile_duration": {
+            "min": 55.9484,
+            "med": 85.52065,
+            "max": 241.2621,
+            "p(90)": 177.17707000000001,
+            "p(95)": 194.21193999999997,
+            "avg": 102.96778275862067
+        },
+        "ats_cv_upload_duration": {
+            "avg": 95.7786827586207,
+            "min": 86.2197,
+            "med": 92.2162,
+            "max": 129.7135,
+            "p(90)": 107.95876,
+            "p(95)": 114.45041999999998
+        },
+        "vus": {
+            "value": 2,
+            "min": 2,
+            "max": 10
+        },
+        "http_req_connecting": {
+            "avg": 0.02864562569213732,
+            "min": 0,
+            "med": 0,
+            "max": 3.3124,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "http_req_sending": {
+            "med": 0,
+            "max": 2.0559,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0.027312513842746404,
+            "min": 0
+        },
+        "data_received": {
+            "count": 7752684,
+            "rate": 221495.1373464534
+        },
+        "ats_tenant_leak_rate": {
+            "passes": 0,
+            "fails": 87,
+            "thresholds": {
+                "rate==0": false
+            },
+            "value": 0
+        },
+        "group_duration": {
+            "max": 9659.2436,
+            "p(90)": 1193.46375,
+            "p(95)": 6185.8135,
+            "avg": 898.5055773648645,
+            "min": 0.8405,
+            "med": 293.0992
+        },
+        "ats_search_duration": {
+            "p(90)": 380.3986200000001,
+            "p(95)": 418.94291499999997,
+            "avg": 222.55740517241387,
+            "min": 46.2307,
+            "med": 202.4356,
+            "max": 464.3963
+        },
+        "ats_dashboard_duration": {
+            "avg": 363.8051310344827,
+            "min": 269.7138,
+            "med": 318.6154,
+            "max": 1135.1389,
+            "p(90)": 402.63813999999996,
+            "p(95)": 433.4842199999999,
+            "thresholds": {
+                "p(95)<3000": false
+            }
+        },
+        "http_req_duration": {
+            "min": 0.8405,
+            "med": 42.4844,
+            "max": 4093.0081,
+            "p(90)": 314.50160000000005,
+            "p(95)": 403.81568,
+            "avg": 137.5230923588041,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "http_req_failed": {
+            "passes": 68,
+            "fails": 835,
+            "thresholds": {
+                "rate<0.01": true
+            },
+            "value": 0.0753045404208195
+        },
+        "ats_ai_eval_duration": {
+            "max": 4093.0081,
+            "p(90)": 2269.271,
+            "p(95)": 2439.282,
+            "avg": 895.9399037037039,
+            "min": 253.9715,
+            "med": 387.3567
+        },
+        "http_req_tls_handshaking": {
+            "avg": 0,
+            "min": 0,
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "http_req_waiting": {
+            "p(90)": 313.48298000000005,
+            "p(95)": 403.79353999999995,
+            "avg": 137.101266223699,
+            "min": 0.7345,
+            "med": 42.2366,
+            "max": 4093.0081
+        },
+        "http_req_receiving": {
+            "med": 0,
+            "max": 19.896,
+            "p(90)": 0.9871400000000001,
+            "p(95)": 1.0247199999999999,
+            "avg": 0.39451362126245826,
+            "min": 0
+        },
+        "http_reqs": {
+            "rate": 25.798821288710776,
+            "count": 903
+        },
+        "ats_status_update_duration": {
+            "avg": 139.84588888888888,
+            "min": 79.1544,
+            "med": 136.2581,
+            "max": 313.1925,
+            "p(90)": 183.52066000000002,
+            "p(95)": 191.39525999999998
+        },
+        "data_sent": {
+            "count": 485107,
+            "rate": 13859.566776193376
+        },
+        "vus_max": {
+            "value": 10,
+            "min": 10,
+            "max": 10
+        },
+        "http_req_blocked": {
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0.033951937984496125,
+            "min": 0,
+            "med": 0,
+            "max": 3.3124
+        },
+        "checks": {
+            "passes": 572,
+            "fails": 82,
+            "value": 0.8746177370030581
+        },
+        "iteration_duration": {
+            "avg": 6990.505417948719,
+            "min": 502.021,
+            "med": 9475.414,
+            "max": 12504.1301,
+            "p(90)": 10378.280120000001,
+            "p(95)": 10663.1363
+        },
+        "iterations": {
+            "count": 39,
+            "rate": 1.1142348064891698
+        },
+        "http_req_duration{expected_response:true}": {
+            "avg": 146.26300011976056,
+            "min": 11.3053,
+            "med": 45.609,
+            "max": 4093.0081,
+            "p(90)": 318.30224000000004,
+            "p(95)": 411.3835499999996
+        },
+        "ats_candidates_list_duration": {
+            "p(95)": 304.39669,
+            "avg": 169.79796724137933,
+            "min": 39.6624,
+            "med": 169.26935,
+            "max": 323.5747,
+            "p(90)": 288.73899
+        }
+    }
+}

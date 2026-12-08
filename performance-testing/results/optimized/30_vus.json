@@ -1,0 +1,439 @@
+{
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {
+            "01_login": {
+                "name": "01_login",
+                "path": "::01_login",
+                "id": "ba0e7ad4dd8ff6ecaf35603bb7e89ab2",
+                "groups": {},
+                "checks": {
+                    "login HTTP 200": {
+                        "name": "login HTTP 200",
+                        "path": "::01_login::login HTTP 200",
+                        "id": "9ea4e8bb6460cab39a25e6075b1076d3",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "login token issued": {
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "login token issued",
+                        "path": "::01_login::login token issued",
+                        "id": "3bb7857f0f8626c39f9f6aff680f7f8b"
+                    }
+                }
+            },
+            "02_dashboard": {
+                "name": "02_dashboard",
+                "path": "::02_dashboard",
+                "id": "8e8e6f46d71a997f80437a86c3cd66a9",
+                "groups": {},
+                "checks": {
+                    "dashboard HTTP 200": {
+                        "name": "dashboard HTTP 200",
+                        "path": "::02_dashboard::dashboard HTTP 200",
+                        "id": "ce3701af966f617854e1f1f624a3448f",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "dashboard < 3000ms": {
+                        "name": "dashboard < 3000ms",
+                        "path": "::02_dashboard::dashboard < 3000ms",
+                        "id": "02471a31cdd93b2b9b0d3bd7dfd78003",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "dashboard tenant isolated": {
+                        "name": "dashboard tenant isolated",
+                        "path": "::02_dashboard::dashboard tenant isolated",
+                        "id": "18538a4512a5d03a7b50cadb7e893cf3",
+                        "passes": 67,
+                        "fails": 0
+                    }
+                }
+            },
+            "03_candidate_listings": {
+                "name": "03_candidate_listings",
+                "path": "::03_candidate_listings",
+                "id": "78b0219820c7cd5ac1134f4c9adc0e3d",
+                "groups": {},
+                "checks": {
+                    "candidates pool HTTP 200": {
+                        "name": "candidates pool HTTP 200",
+                        "path": "::03_candidate_listings::candidates pool HTTP 200",
+                        "id": "58a41d226a2880628862ebfb1501b712",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "candidates pool tenant isolated": {
+                        "name": "candidates pool tenant isolated",
+                        "path": "::03_candidate_listings::candidates pool tenant isolated",
+                        "id": "a4a8ff410919391b6d9b61b84ceabe98",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "job candidates HTTP 200": {
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "job candidates HTTP 200",
+                        "path": "::03_candidate_listings::job candidates HTTP 200",
+                        "id": "00f1a6548a84ea4a93796d37dee5deaf"
+                    }
+                }
+            },
+            "04_search_filter": {
+                "groups": {},
+                "checks": {
+                    "search candidates HTTP 200": {
+                        "path": "::04_search_filter::search candidates HTTP 200",
+                        "id": "043646eb52f805be7acf5017a9c66a5e",
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "search candidates HTTP 200"
+                    },
+                    "evaluations HTTP 200": {
+                        "name": "evaluations HTTP 200",
+                        "path": "::04_search_filter::evaluations HTTP 200",
+                        "id": "cfcece0d438d89b8570c33168accae72",
+                        "passes": 67,
+                        "fails": 0
+                    }
+                },
+                "name": "04_search_filter",
+                "path": "::04_search_filter",
+                "id": "2f22941a2d4d72fcdede90109e09d5c2"
+            },
+            "05_candidate_profile": {
+                "name": "05_candidate_profile",
+                "path": "::05_candidate_profile",
+                "id": "2bbb4fb97677625fdce1d006ae3a1610",
+                "groups": {},
+                "checks": {
+                    "candidate profile HTTP 200": {
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "candidate profile HTTP 200",
+                        "path": "::05_candidate_profile::candidate profile HTTP 200",
+                        "id": "3a6036c46659b7cf4dea5c9f98065c5c"
+                    },
+                    "candidate eval history HTTP 200": {
+                        "name": "candidate eval history HTTP 200",
+                        "path": "::05_candidate_profile::candidate eval history HTTP 200",
+                        "id": "29d7e83af3b4aea4ada5a4d0b4930b3e",
+                        "passes": 67,
+                        "fails": 0
+                    }
+                }
+            },
+            "06_upload_cv": {
+                "name": "06_upload_cv",
+                "path": "::06_upload_cv",
+                "id": "2d4749e71b6a050147959135a4ff857e",
+                "groups": {},
+                "checks": {
+                    "batch create HTTP 201": {
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "batch create HTTP 201",
+                        "path": "::06_upload_cv::batch create HTTP 201",
+                        "id": "f7fb4054295651c4afec42deda97bb9d"
+                    },
+                    "cv upload HTTP 200": {
+                        "path": "::06_upload_cv::cv upload HTTP 200",
+                        "id": "e71efa13d679a3b7fb59d556255ebbe0",
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "cv upload HTTP 200"
+                    }
+                }
+            },
+            "08_view_jobs": {
+                "path": "::08_view_jobs",
+                "id": "bd674a787b706a326bd14fc9baf1f5c9",
+                "groups": {},
+                "checks": {
+                    "jobs list HTTP 200": {
+                        "name": "jobs list HTTP 200",
+                        "path": "::08_view_jobs::jobs list HTTP 200",
+                        "id": "73455dbb76445467c054d85d1d0cc63f",
+                        "passes": 67,
+                        "fails": 0
+                    },
+                    "jobs tenant isolated": {
+                        "id": "3cf437ec060ea2a39b3aff3d675b70f4",
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "jobs tenant isolated",
+                        "path": "::08_view_jobs::jobs tenant isolated"
+                    },
+                    "job detail HTTP 200": {
+                        "path": "::08_view_jobs::job detail HTTP 200",
+                        "id": "b0a159013714375c9168b4a6d242b6a1",
+                        "passes": 67,
+                        "fails": 0,
+                        "name": "job detail HTTP 200"
+                    }
+                },
+                "name": "08_view_jobs"
+            },
+            "07_ai_parsing_scoring": {
+                "path": "::07_ai_parsing_scoring",
+                "id": "b9b4dcc45ec80e08bd77e086851c2f8c",
+                "groups": {},
+                "checks": {
+                    "async CV batch settled within timeout": {
+                        "passes": 21,
+                        "fails": 46,
+                        "name": "async CV batch settled within timeout",
+                        "path": "::07_ai_parsing_scoring::async CV batch settled within timeout",
+                        "id": "4869ff1152b9dc5b37cc174a51f85208"
+                    },
+                    "trigger AI scoring HTTP 200": {
+                        "name": "trigger AI scoring HTTP 200",
+                        "path": "::07_ai_parsing_scoring::trigger AI scoring HTTP 200",
+                        "id": "f37b803bbe9b1fa4497d44c7808e71f6",
+                        "passes": 66,
+                        "fails": 0
+                    }
+                },
+                "name": "07_ai_parsing_scoring"
+            },
+            "09_update_status": {
+                "path": "::09_update_status",
+                "id": "e48e70e9cb3769ecfc3a5f671d2874f4",
+                "groups": {},
+                "checks": {
+                    "candidate decision update HTTP 200": {
+                        "name": "candidate decision update HTTP 200",
+                        "path": "::09_update_status::candidate decision update HTTP 200",
+                        "id": "99fa28c820ffcab5d5202c8bdd5754a9",
+                        "passes": 66,
+                        "fails": 0
+                    },
+                    "pipeline candidates HTTP 200": {
+                        "name": "pipeline candidates HTTP 200",
+                        "path": "::09_update_status::pipeline candidates HTTP 200",
+                        "id": "b87c69728758b789e9b8fdc14a616e7e",
+                        "passes": 65,
+                        "fails": 0
+                    }
+                },
+                "name": "09_update_status"
+            },
+            "10_logout": {
+                "checks": {
+                    "post-logout /auth/me rejected (401)": {
+                        "id": "86919c05c482e731a20b50574249d7bf",
+                        "passes": 65,
+                        "fails": 0,
+                        "name": "post-logout /auth/me rejected (401)",
+                        "path": "::10_logout::post-logout /auth/me rejected (401)"
+                    }
+                },
+                "name": "10_logout",
+                "path": "::10_logout",
+                "id": "246a4e6e63b6d04289a9326dbdc646a9",
+                "groups": {}
+            }
+        },
+        "checks": {}
+    },
+    "metrics": {
+        "data_sent": {
+            "count": 1068699,
+            "rate": 26716.11154324739
+        },
+        "ats_tenant_leak_rate": {
+            "passes": 0,
+            "fails": 201,
+            "thresholds": {
+                "rate==0": false
+            },
+            "value": 0
+        },
+        "ats_batch_cv_completed": {
+            "count": 21,
+            "rate": 0.52497320799233
+        },
+        "group_duration": {
+            "med": 1004.7151,
+            "max": 10495.6412,
+            "p(90)": 2522.5293800000004,
+            "p(95)": 8368.583499999999,
+            "avg": 1591.8252406015022,
+            "min": 1.0192
+        },
+        "ats_status_update_duration": {
+            "p(90)": 1303.4184500000001,
+            "p(95)": 1510.9639,
+            "avg": 634.1717909090908,
+            "min": 65.7458,
+            "med": 537.0023,
+            "max": 1972.2997
+        },
+        "http_reqs": {
+            "count": 1976,
+            "rate": 49.39747899965925
+        },
+        "http_req_blocked": {
+            "p(95)": 0,
+            "avg": 0.06246523279352226,
+            "min": 0,
+            "med": 0,
+            "max": 4.8381,
+            "p(90)": 0
+        },
+        "vus_max": {
+            "value": 30,
+            "min": 30,
+            "max": 30
+        },
+        "http_req_tls_handshaking": {
+            "avg": 0,
+            "min": 0,
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "iteration_duration": {
+            "min": 9674.4691,
+            "med": 17391.3996,
+            "max": 18983.8283,
+            "p(90)": 18214.12888,
+            "p(95)": 18480.40893,
+            "avg": 16397.451603174606
+        },
+        "ats_search_duration": {
+            "max": 2165.2968,
+            "p(90)": 1477.17395,
+            "p(95)": 1778.6697749999998,
+            "avg": 809.6854880597015,
+            "min": 41.5402,
+            "med": 874.25825
+        },
+        "iterations": {
+            "rate": 1.5749196239769903,
+            "count": 63
+        },
+        "vus": {
+            "value": 4,
+            "min": 4,
+            "max": 30
+        },
+        "http_req_waiting": {
+            "max": 2378.2319,
+            "p(90)": 1048.17465,
+            "p(95)": 1302.4728249999998,
+            "avg": 370.4148769230763,
+            "min": 0.5371,
+            "med": 195.9427
+        },
+        "ats_profile_duration": {
+            "med": 341.54615,
+            "max": 1302.2006,
+            "p(90)": 661.9616900000001,
+            "p(95)": 836.5161499999997,
+            "avg": 394.1356507462689,
+            "min": 94.1798
+        },
+        "http_req_connecting": {
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0.050008653846153835,
+            "min": 0,
+            "med": 0,
+            "max": 4.8381
+        },
+        "http_req_duration": {
+            "max": 2512.3147,
+            "p(90)": 1057.1169,
+            "p(95)": 1319.921875,
+            "avg": 374.68686558704405,
+            "min": 1.0125,
+            "med": 200.67795,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 1976,
+            "thresholds": {
+                "rate<0.01": false
+            },
+            "value": 0
+        },
+        "ats_candidates_list_duration": {
+            "p(90)": 1276.18757,
+            "p(95)": 1388.5475799999997,
+            "avg": 665.8190940298506,
+            "min": 79.8093,
+            "med": 567.4003,
+            "max": 1658.0925
+        },
+        "data_received": {
+            "count": 51488329,
+            "rate": 1287142.5356806915
+        },
+        "http_req_sending": {
+            "p(95)": 0,
+            "avg": 0.05562651821862347,
+            "min": 0,
+            "med": 0,
+            "max": 8.7096,
+            "p(90)": 0
+        },
+        "ats_ai_eval_duration": {
+            "min": 216.9324,
+            "med": 764.64915,
+            "max": 1813.9413,
+            "p(90)": 1435.4216000000001,
+            "p(95)": 1562.94535,
+            "avg": 853.1971500000002
+        },
+        "ats_dashboard_duration": {
+            "p(95)": 1613.2239499999998,
+            "avg": 1066.4678417910445,
+            "min": 606.9105,
+            "med": 1037.6735,
+            "max": 1867.9346,
+            "p(90)": 1502.36234,
+            "thresholds": {
+                "p(95)<3000": false
+            }
+        },
+        "http_req_receiving": {
+            "med": 0,
+            "max": 343.0397,
+            "p(90)": 1.0147,
+            "p(95)": 2.0198,
+            "avg": 4.216362145748991,
+            "min": 0
+        },
+        "http_req_duration{expected_response:true}": {
+            "p(90)": 1057.1169,
+            "p(95)": 1319.921875,
+            "avg": 374.68686558704405,
+            "min": 1.0125,
+            "med": 200.67795,
+            "max": 2512.3147
+        },
+        "ats_cv_upload_duration": {
+            "p(90)": 761.2624999999999,
+            "p(95)": 993.3065099999994,
+            "avg": 469.34364179104483,
+            "min": 59.4539,
+            "med": 399.3729,
+            "max": 1678.6731
+        },
+        "checks": {
+            "passes": 1422,
+            "fails": 46,
+            "value": 0.9686648501362398
+        }
+    }
+}

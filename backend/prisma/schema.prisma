@@ -78,6 +78,8 @@ model Job {
   @@index([created_by], map: "idx_jobs_created_by")
   @@index([status], map: "idx_jobs_status")
   @@index([organizationId], map: "idx_jobs_organization_id")
+  @@index([organizationId, status], map: "idx_jobs_org_status")
+  @@index([organizationId, created_at], map: "idx_jobs_org_created_at")
   @@index([publicToken], map: "idx_jobs_public_token")
   @@map("jobs")
 }
@@ -158,6 +160,8 @@ model Candidate {
   @@index([organizationId, file_hash], map: "idx_candidates_org_file_hash")
   @@index([organizationId, email], map: "idx_candidates_org_email")
   @@index([organizationId, phone], map: "idx_candidates_org_phone")
+  @@index([organizationId, created_at], map: "idx_candidates_org_created_at")
+  @@index([parsing_status], map: "idx_candidates_parsing_status")
   @@index([source], map: "idx_candidates_source")
   @@map("candidates")
 }
@@ -178,6 +182,8 @@ model CandidateApplication {
   @@unique([job_id, candidate_id], map: "uniq_job_candidate")
   @@index([job_id], map: "idx_app_job_id")
   @@index([candidate_id], map: "idx_app_candidate_id")
+  @@index([stage], map: "idx_app_stage")
+  @@index([job_id, stage], map: "idx_app_job_stage")
   @@map("candidate_applications")
 }
 
@@ -297,7 +303,9 @@ model Evaluation {
   @@index([assignedToUserId], map: "idx_evaluations_assignee")
   @@index([jobId], map: "idx_evaluations_job_id")
   @@index([candidateId], map: "idx_evaluations_candidate_id")
+  @@index([candidateJobId], map: "idx_evaluations_cand_job_str")
   @@index([candidateId, jobId], map: "idx_evaluations_cand_job")
+  @@index([organizationId, createdAt], map: "idx_evaluations_org_created_at")
   @@map("evaluations")
 }
 
@@ -330,10 +338,38 @@ model Organization {
 
   auditLogs           AuditLog[]
 
+  @@index([status], map: "idx_organizations_status")
   @@map("organizations")
 }
 
+model AuditLog {
+  id             String   @id @default(uuid()) @map("_id")
+  organizationId String?  @map("organization_id")
+  userId         String?  @map("user_id")
+  action         String
+  targetType     String?  @map("target_type")
+  targetId       String?  @map("target_id")
+  details        Json?
+  ipAddress      String?  @map("ip_address")
+  createdAt      DateTime @default(now()) @map("created_at")
 
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId], map: "idx_audit_logs_org_id")
+  @@index([userId], map: "idx_audit_logs_user_id")
+  @@index([action], map: "idx_audit_logs_action")
+  @@index([targetType], map: "idx_audit_logs_target_type")
+  @@index([targetType, targetId], map: "idx_audit_logs_target_type_id")
+  @@index([organizationId, targetType, createdAt], map: "idx_audit_logs_org_target_created")
+  @@map("audit_logs")
+}
+
+model BulkUploadBatch {
+  id              String       @id @default(uuid()) @map("_id")
+  jobId           String?      @map("job_id")
+  organizationId  String       @default("org-tasknera") @map("organization_id")
+  uploadedBy      String       @map("uploaded_by")
   status          String       @default("PENDING")
   totalFiles      Int          @default(0) @map("total_files")
   uploadedCount   Int          @default(0) @map("uploaded_count")
@@ -417,6 +453,8 @@ model ClientCandidateShare {
 
   @@index([jobId], map: "idx_client_shares_job_id")
   @@index([organizationId], map: "idx_client_shares_org_id")
+  @@index([createdBy], map: "idx_client_shares_created_by")
+  @@index([status], map: "idx_client_shares_status")
   @@map("client_candidate_shares")
 }
 
@@ -464,5 +502,7 @@ model CandidateHiringActivity {
   @@index([candidateId], map: "idx_cand_activity_cand_id")
   @@index([shareId], map: "idx_cand_activity_share_id")
   @@index([organizationId], map: "idx_cand_activity_org_id")
+  @@index([candidateId, jobId], map: "idx_cand_activity_cand_job")
+  @@index([organizationId, createdAt], map: "idx_cand_activity_org_created_at")
   @@map("candidate_hiring_activities")
 }

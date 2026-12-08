@@ -26,6 +26,34 @@ interface JwtDecoded {
   allowJdUpload?: boolean;
 }
 
+interface CachedAuthIdentity {
+  expiresAt: number;
+  userId: string;
+  email: string;
+  role: UserRole;
+  organizationId: string;
+  allowJdUpload: boolean;
+  createdAt?: Date | string;
+  isActive: boolean;
+  orgSuspended: boolean;
+}
+
+const AUTH_CACHE_TTL_MS = 10_000;
+const AUTH_CACHE_MAX_SIZE = 2000;
+const AUTH_IDENTITY_CACHE = new Map<string, CachedAuthIdentity>();
+
+export const invalidateAuthCache = (userId?: string, orgId?: string): void => {
+  if (!userId && !orgId) {
+    AUTH_IDENTITY_CACHE.clear();
+    return;
+  }
+  for (const [k, v] of AUTH_IDENTITY_CACHE.entries()) {
+    if ((userId && (k === userId || v.userId === userId)) || (orgId && v.organizationId === orgId)) {
+      AUTH_IDENTITY_CACHE.delete(k);
+    }
+  }
+};
+
 export const protect = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   const authHeader = req.headers.authorization;
 
@@ -46,6 +74,36 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
 
   try {
     const cleanEmail = decoded.email ? decoded.email.toLowerCase().trim() : '';
+    const cacheKey = decoded.userId || cleanEmail;
+    const now = Date.now();
+    const cached = cacheKey ? AUTH_IDENTITY_CACHE.get(cacheKey) : undefined;
+
+    if (cached && now < cached.expiresAt) {
+      if (!cached.isActive) {
+        res.status(403).json({
+          error: 'Your user account has been deactivated. Please contact your organization administrator.',
+        });
+        return;
+      }
+      if (cached.orgSuspended) {
+        res.status(403).json({
+          error: 'Your organization account has been suspended. Please contact your platform administrator.',
+        });
+        return;
+      }
+      req.user = {
+        userId: cached.userId,
+        id: cached.userId,
+        email: cached.email,
+        role: cached.role,
+        organizationId: cached.organizationId,
+        allowJdUpload: cached.allowJdUpload,
+        createdAt: cached.createdAt,
+      };
+      next();
+      return;
+    }
+
     const isUuid = Boolean(
       decoded.userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded.userId)
     );
@@ -84,6 +142,7 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
     const userRole = dbUser.role as UserRole;
     const orgId = dbUser.organizationId || 'org-tasknera';
     let allowJdUpload = userRole === 'SUPER_ADMIN' ? true : dbUser.allowJdUpload !== false;
+    let orgSuspended = false;
 
     if (userRole !== 'SUPER_ADMIN' && orgId) {
       const org = await prisma.organization.findFirst({
@@ -98,12 +157,34 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
           allowJdUpload = false;
         }
         if (org.status === 'SUSPENDED') {
-          res.status(403).json({
-            error: 'Your organization account has been suspended. Please contact your platform administrator.',
-          });
-          return;
+          orgSuspended = true;
         }
       }
+    }
+
+    if (AUTH_IDENTITY_CACHE.size >= AUTH_CACHE_MAX_SIZE) {
+      const oldest = AUTH_IDENTITY_CACHE.keys().next().value;
+      if (oldest) AUTH_IDENTITY_CACHE.delete(oldest);
+    }
+    const cachedRecord: CachedAuthIdentity = {
+      expiresAt: now + AUTH_CACHE_TTL_MS,
+      userId: dbUser.id,
+      email: dbUser.email,
+      role: userRole,
+      organizationId: orgId,
+      allowJdUpload,
+      createdAt: dbUser.createdAt,
+      isActive: true,
+      orgSuspended,
+    };
+    AUTH_IDENTITY_CACHE.set(dbUser.id, cachedRecord);
+    if (cacheKey && cacheKey !== dbUser.id) AUTH_IDENTITY_CACHE.set(cacheKey, cachedRecord);
+
+    if (orgSuspended) {
+      res.status(403).json({
+        error: 'Your organization account has been suspended. Please contact your platform administrator.',
+      });
+      return;
     }
 
     req.user = {

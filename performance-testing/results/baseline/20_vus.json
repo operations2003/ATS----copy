@@ -1,0 +1,167 @@
+{
+    "metrics": {
+        "data_sent": {
+            "count": 207000,
+            "rate": 8130.2470287187425
+        },
+        "iteration_duration": {
+            "max": 573.6489,
+            "p(90)": 514.88818,
+            "p(95)": 523.08672,
+            "avg": 506.6589637,
+            "min": 500.2051,
+            "med": 503.18785
+        },
+        "http_req_tls_handshaking": {
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0,
+            "min": 0
+        },
+        "http_req_waiting": {
+            "max": 72.1667,
+            "p(90)": 10.028000000000002,
+            "p(95)": 14.793714999999978,
+            "avg": 4.500181599999999,
+            "min": 0,
+            "med": 2.01035
+        },
+        "ats_dashboard_duration": {
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0,
+            "min": 0,
+            "med": 0,
+            "max": 0,
+            "thresholds": {
+                "p(95)<3000": false
+            }
+        },
+        "ats_tenant_leak_rate": {
+            "passes": 0,
+            "fails": 0,
+            "thresholds": {
+                "rate==0": false
+            },
+            "value": 0
+        },
+        "http_reqs": {
+            "count": 1000,
+            "rate": 39.27655569429344
+        },
+        "http_req_sending": {
+            "p(95)": 0,
+            "avg": 0.0157506,
+            "min": 0,
+            "med": 0,
+            "max": 1.0139,
+            "p(90)": 0
+        },
+        "iterations": {
+            "count": 1000,
+            "rate": 39.27655569429344
+        },
+        "checks": {
+            "fails": 2000,
+            "passes": 0,
+            "value": 0
+        },
+        "group_duration": {
+            "p(95)": 16.469084999999986,
+            "avg": 5.116253299999997,
+            "min": 0,
+            "med": 2.4828,
+            "max": 73.1659,
+            "p(90)": 10.55672
+        },
+        "vus_max": {
+            "value": 20,
+            "min": 20,
+            "max": 20
+        },
+        "vus": {
+            "value": 20,
+            "min": 20,
+            "max": 20
+        },
+        "http_req_duration": {
+            "avg": 4.799481200000002,
+            "min": 0,
+            "med": 2.2316000000000003,
+            "max": 72.1667,
+            "p(90)": 10.1612,
+            "p(95)": 15.275079999999999,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "http_req_connecting": {
+            "p(95)": 0,
+            "avg": 0.05606210000000001,
+            "min": 0,
+            "med": 0,
+            "max": 3.9474,
+            "p(90)": 0
+        },
+        "http_req_failed": {
+            "passes": 1000,
+            "fails": 0,
+            "thresholds": {
+                "rate<0.01": true
+            },
+            "value": 1
+        },
+        "data_received": {
+            "count": 708000,
+            "rate": 27807.801431559754
+        },
+        "http_req_receiving": {
+            "avg": 0.28354899999999994,
+            "min": 0,
+            "med": 0,
+            "max": 6.2943,
+            "p(90)": 0.92738,
+            "p(95)": 1.0106
+        },
+        "http_req_blocked": {
+            "min": 0,
+            "med": 0,
+            "max": 6.2034,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0.06817340000000001
+        }
+    },
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {
+            "01_login": {
+                "name": "01_login",
+                "path": "::01_login",
+                "id": "ba0e7ad4dd8ff6ecaf35603bb7e89ab2",
+                "groups": {},
+                "checks": {
+                    "login HTTP 200": {
+                        "name": "login HTTP 200",
+                        "path": "::01_login::login HTTP 200",
+                        "id": "9ea4e8bb6460cab39a25e6075b1076d3",
+                        "passes": 0,
+                        "fails": 1000
+                    },
+                    "login token issued": {
+                        "name": "login token issued",
+                        "path": "::01_login::login token issued",
+                        "id": "3bb7857f0f8626c39f9f6aff680f7f8b",
+                        "passes": 0,
+                        "fails": 1000
+                    }
+                }
+            }
+        },
+        "checks": {}
+    }
+}

@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import bcrypt from 'bcryptjs';
 import prisma from '../config/prisma';
-import { AuthRequest, UserRole } from '../middleware/authMiddleware';
+import { AuthRequest, UserRole, invalidateAuthCache } from '../middleware/authMiddleware';
 import { checkUserQuota, getOrganizationQuota, changeSubscriptionPlan } from '../services/organizationService';
 import { getRecruiterPerformance, getAllRecruitersPerformance } from '../services/recruiterPerformanceService';
 import { buildOrgFilter, isSuperAdminUser } from '../utils/orgUtils';
@@ -1202,6 +1202,7 @@ export const toggleUserActiveController = async (req: AuthRequest, res: Response
       data: { isActive: Boolean(isActive) } as any,
       select: { id: true, name: true, email: true, isActive: true, role: true, organizationId: true } as any
     });
+    invalidateAuthCache(rawId);
 
     res.status(200).json({
       success: true,

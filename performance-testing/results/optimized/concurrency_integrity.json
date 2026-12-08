@@ -1,0 +1,225 @@
+{
+    "setup_data": {
+        "adminToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI3NzUxOGI3ZS1hYzRiLTRkNmItYWI1Yi00NGNjNWVjZDI3OWYiLCJlbWFpbCI6ImFkbWluLmxvYWR0ZXN0QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiQURNSU4iLCJvcmdhbml6YXRpb25JZCI6Im9yZy1sb2FkdGVzdC1hIiwiaWF0IjoxNzk2NzM3MDc1LCJleHAiOjE3OTY4MjM0NzV9.7utmOzuVt66Rcj7MPc2SJAgpafSN1-w-qYAsfd8bhKU",
+        "tokens": {
+            "recruiter01@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIxMzUyZGQ1Yi02NGExLTQxNTUtYTM2Yi1iNWQwOGY5M2I3ZDciLCJlbWFpbCI6InJlY3J1aXRlcjAxQHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NCwiZXhwIjoxNzk2ODIzNDc0fQ.lc0ar9rl9gghalKAYOH4eSmtlef2sqcVazILu8Rqi3I",
+            "recruiter02@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI0OTIzNDM0Ny02YzMxLTQxMTItOTgwZi1kNzViMWYxMzUwMWIiLCJlbWFpbCI6InJlY3J1aXRlcjAyQHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NCwiZXhwIjoxNzk2ODIzNDc0fQ.atq2mMtoCzqdejOH7mtTbuhLQxLiK23x4mwJlwnfYrA",
+            "recruiter03@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI5ODY1MTlhMS1hODRlLTQ5N2QtYjZhYy0zN2EzMDliZjEzMmQiLCJlbWFpbCI6InJlY3J1aXRlcjAzQHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NCwiZXhwIjoxNzk2ODIzNDc0fQ.6JIetjN8Ca78ANUjhpYceJbPyxG7915qULkpoO1t8oY",
+            "recruiter04@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIzYTk0ZjQ5Zi04ZjBmLTRhNTgtYjk0Yy1iZGJhZGZkOGQ1YzgiLCJlbWFpbCI6InJlY3J1aXRlcjA0QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.UvsFdTLk9HIRc35Jc9a-a7CLh5KHRUGHyu94p2TITU4",
+            "recruiter05@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI5MTI4MTY0OC1kMmExLTQ1ZTItOWNhYS01OGNmNTFmNDI0ODYiLCJlbWFpbCI6InJlY3J1aXRlcjA1QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.OT2p2mwLwAoqWSPRxler1RZ5W5hE4qSe_TkMW8XTj4A",
+            "recruiter07@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJkNjdiZTA5NS1jZmNkLTQ3ZmEtYmJjZC05NjUzN2FhYWQzMjIiLCJlbWFpbCI6InJlY3J1aXRlcjA3QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.g7nNknOmwEOE6_329bIjpagDhiQHFCJsfZLDtckLiJQ",
+            "recruiter09@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJjMGE2NzVmZS04ZGQ3LTRkYzAtYjliNi02YTAyMWQ0OGRlNzEiLCJlbWFpbCI6InJlY3J1aXRlcjA5QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.NuSuJOjoaBVZ6WXIxQXRDXOvcLWmBDYt8JZJ6rayD5o",
+            "recruiter10@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIxY2FiOWFjZC1lZGFhLTRmNmQtYjM2OC1jMTA4YmVlOGI3ZjciLCJlbWFpbCI6InJlY3J1aXRlcjEwQHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.BFNhmq0XZynQxrO_J7NNMHmZNfYdjdEI4SM-BTGa8t4",
+            "recruiter06@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIyMzBiMTVmNi01ZjBjLTQ0OWEtYWE1ZC01MzRlZjAxM2I5ODkiLCJlbWFpbCI6InJlY3J1aXRlcjA2QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.w8biJzP2TXRbp2CZcvlcRkBB1z3UUCkyeC5cIuZGHcc",
+            "recruiter08@staging.local": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI3MTczZGFlNC0yNGJhLTQ2MDktYmMyNy05OTg4OThjODk2NjkiLCJlbWFpbCI6InJlY3J1aXRlcjA4QHN0YWdpbmcubG9jYWwiLCJyb2xlIjoiTUVNQkVSIiwib3JnYW5pemF0aW9uSWQiOiJvcmctbG9hZHRlc3QtYSIsImlhdCI6MTc5NjczNzA3NSwiZXhwIjoxNzk2ODIzNDc1fQ.mdIINSP4KpVZIJhv8kDU3OvADNMo9RhxNedeLtkzbGQ"
+        }
+    },
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {
+            "same_candidate_concurrent_read_write": {
+                "checks": {
+                    "concurrent read 200": {
+                        "fails": 0,
+                        "name": "concurrent read 200",
+                        "path": "::same_candidate_concurrent_read_write::concurrent read 200",
+                        "id": "abec298cc69a977bfbd8d11467064732",
+                        "passes": 20
+                    },
+                    "concurrent decision update 200": {
+                        "name": "concurrent decision update 200",
+                        "path": "::same_candidate_concurrent_read_write::concurrent decision update 200",
+                        "id": "0a906dee31dd68f573b3ab2a88c0d9db",
+                        "passes": 20,
+                        "fails": 0
+                    },
+                    "override update non-500": {
+                        "id": "2e147bbb6adc3d87d0d4193ab66c1159",
+                        "passes": 20,
+                        "fails": 0,
+                        "name": "override update non-500",
+                        "path": "::same_candidate_concurrent_read_write::override update non-500"
+                    }
+                },
+                "name": "same_candidate_concurrent_read_write",
+                "path": "::same_candidate_concurrent_read_write",
+                "id": "72f4c21875b99fc8fddac7848ea03b16",
+                "groups": {}
+            }
+        },
+        "checks": {
+            "simultaneous upload non-500": {
+                "path": "::simultaneous upload non-500",
+                "id": "e99d893d8e8dfaf2b3aef0d94621c8b4",
+                "passes": 5,
+                "fails": 0,
+                "name": "simultaneous upload non-500"
+            },
+            "concurrent job create 201": {
+                "name": "concurrent job create 201",
+                "path": "::concurrent job create 201",
+                "id": "4866100dea3dca872477edf6dd31ff5d",
+                "passes": 5,
+                "fails": 0
+            },
+            "invalid token returns 401": {
+                "name": "invalid token returns 401",
+                "path": "::invalid token returns 401",
+                "id": "f0fa328fead0efa0ce199547c4caf863",
+                "passes": 2,
+                "fails": 0
+            },
+            "MEMBER blocked from super-admin (403)": {
+                "id": "d6906bf21932c6f27f9afd5407295826",
+                "passes": 2,
+                "fails": 0,
+                "name": "MEMBER blocked from super-admin (403)",
+                "path": "::MEMBER blocked from super-admin (403)"
+            },
+            "MEMBER blocked from pipeline stage move (403)": {
+                "name": "MEMBER blocked from pipeline stage move (403)",
+                "path": "::MEMBER blocked from pipeline stage move (403)",
+                "id": "2f2b1a0afd026942318f82932f0d23af",
+                "passes": 2,
+                "fails": 0
+            },
+            "cross-org job denied (403/404)": {
+                "name": "cross-org job denied (403/404)",
+                "path": "::cross-org job denied (403/404)",
+                "id": "844e4f715f785b6f98da07820c29eb2d",
+                "passes": 2,
+                "fails": 0
+            },
+            "cross-org candidate denied (403/404)": {
+                "name": "cross-org candidate denied (403/404)",
+                "path": "::cross-org candidate denied (403/404)",
+                "id": "1bdd4020324901f860f42303b75b02e4",
+                "passes": 2,
+                "fails": 0
+            }
+        }
+    },
+    "metrics": {
+        "http_req_sending": {
+            "p(90)": 0,
+            "p(95)": 0.5105999999999999,
+            "avg": 0.040238461538461535,
+            "min": 0,
+            "med": 0,
+            "max": 0.8089
+        },
+        "http_req_waiting": {
+            "p(90)": 237.4871,
+            "p(95)": 590.1564000000001,
+            "avg": 158.43784505494511,
+            "min": 1.4873,
+            "med": 68.8904,
+            "max": 2130.0709
+        },
+        "data_sent": {
+            "count": 55500,
+            "rate": 7593.652204790921
+        },
+        "group_duration": {
+            "avg": 274.88831500000003,
+            "min": 179.3907,
+            "med": 230.5837,
+            "max": 466.5441,
+            "p(90)": 406.34243000000004,
+            "p(95)": 427.27015000000006
+        },
+        "iteration_duration": {
+            "med": 221.23415,
+            "max": 2141.1073,
+            "p(90)": 1168.1530700000005,
+            "p(95)": 1661.2953549999997,
+            "avg": 417.566759375,
+            "min": 32.7896
+        },
+        "http_req_receiving": {
+            "p(95)": 1.1357,
+            "avg": 0.5595956043956043,
+            "min": 0,
+            "med": 0.3723,
+            "max": 7.6966,
+            "p(90)": 1.0058
+        },
+        "http_req_connecting": {
+            "avg": 0.254910989010989,
+            "min": 0,
+            "med": 0,
+            "max": 2.196,
+            "p(90)": 1.0119,
+            "p(95)": 1.5726
+        },
+        "http_req_blocked": {
+            "max": 2.196,
+            "p(90)": 1.181,
+            "p(95)": 1.9960999999999998,
+            "avg": 0.29566813186813196,
+            "min": 0,
+            "med": 0
+        },
+        "checks": {
+            "passes": 80,
+            "fails": 0,
+            "value": 1
+        },
+        "data_received": {
+            "count": 2794509,
+            "rate": 382351.88160645176
+        },
+        "http_req_duration": {
+            "avg": 159.0376791208791,
+            "min": 2.4005,
+            "med": 68.8904,
+            "max": 2130.5899,
+            "p(90)": 237.4871,
+            "p(95)": 593.40555
+        },
+        "http_req_duration{expected_response:true}": {
+            "max": 2130.5899,
+            "p(90)": 237.4871,
+            "p(95)": 593.40555,
+            "avg": 159.0376791208791,
+            "min": 2.4005,
+            "med": 68.8904
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 91,
+            "thresholds": {
+                "rate<0.01": false
+            },
+            "value": 0
+        },
+        "http_reqs": {
+            "count": 91,
+            "rate": 12.450853164612141
+        },
+        "vus_max": {
+            "min": 22,
+            "max": 22,
+            "value": 22
+        },
+        "vus": {
+            "value": 0,
+            "min": 0,
+            "max": 5
+        },
+        "http_req_tls_handshaking": {
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0,
+            "min": 0
+        },
+        "iterations": {
+            "count": 32,
+            "rate": 4.378321991951522
+        }
+    }
+}

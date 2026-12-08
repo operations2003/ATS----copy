@@ -37,10 +37,10 @@ export interface QueueConfig {
 }
 
 export const QUEUE_CONFIG: QueueConfig = {
-  concurrency: parseInt(process.env.WORKER_CONCURRENCY || '3', 10),
+  concurrency: parseInt(process.env.WORKER_CONCURRENCY || '6', 10),
   maxAttempts: parseInt(process.env.MAX_CV_ATTEMPTS || '3', 10),
   itemTimeoutMs: parseInt(process.env.CV_TIMEOUT_MS || '60000', 10),
-  pollIntervalMs: parseInt(process.env.QUEUE_POLL_INTERVAL_MS || '1500', 10),
+  pollIntervalMs: parseInt(process.env.QUEUE_POLL_INTERVAL_MS || '500', 10),
 };
 
 type ItemProcessor = (itemId: string) => Promise<void>;

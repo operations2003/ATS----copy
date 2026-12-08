@@ -77,7 +77,8 @@ class GeminiRateLimiter {
   }
 }
 
-const rateLimiter = new GeminiRateLimiter();
+export const rateLimiter = new GeminiRateLimiter();
+export const geminiRateLimiter = rateLimiter;
 
 // ── System Prompt for Resume Extraction ─────────────────────────────────────
 const CV_EXTRACTION_SYSTEM_PROMPT = `You are a precision CV/Resume Structured Extraction Engine for an enterprise ATS.
@@ -211,8 +212,14 @@ async function runGeminiCvExtractionRequest(
   originalTextForValidation: string
 ): Promise<ExtractedCvResult & { rawText?: string }> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const isDisabledApi =
+    !apiKey ||
+    apiKey === 'NONE' ||
+    apiKey === 'DISABLED_STAGING' ||
+    apiKey === 'DISABLED' ||
+    process.env.STAGING_DISABLE_EXTERNAL_AI === 'true';
 
-  if (!apiKey) {
+  if (isDisabledApi) {
     return {
       success: false,
       isFallback: true,
@@ -248,11 +255,12 @@ async function runGeminiCvExtractionRequest(
     for (let attempt = 1; attempt <= GEMINI_MAX_RETRIES; attempt++) {
       let acquired = false;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+      let timeoutId: NodeJS.Timeout | undefined;
 
       try {
         await rateLimiter.acquire();
         acquired = true;
+        timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
         const response = await fetch(url, {
           method: 'POST',
@@ -261,7 +269,7 @@ async function runGeminiCvExtractionRequest(
           signal: controller.signal,
         });
 
-        clearTimeout(timeoutId);
+        if (timeoutId) clearTimeout(timeoutId);
 
         if (response.ok) {
           const jsonRes: any = await response.json();
@@ -345,7 +353,7 @@ async function runGeminiCvExtractionRequest(
           continue;
         }
       } finally {
-        clearTimeout(timeoutId);
+        if (timeoutId) clearTimeout(timeoutId);
         if (acquired) {
           rateLimiter.release();
         }

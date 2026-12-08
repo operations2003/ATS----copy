@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import { AuthRequest } from '../middleware/authMiddleware';
+import { AuthRequest, invalidateAuthCache } from '../middleware/authMiddleware';
 import prisma from '../config/prisma';
 import {
   createOrganizationWithAdmin,
@@ -180,6 +180,7 @@ export const toggleStatus = async (req: AuthRequest, res: Response): Promise<voi
     }
 
     const updatedOrg = await toggleOrganizationStatus(organizationId, status, req.user?.userId);
+    invalidateAuthCache(undefined, organizationId);
 
     res.status(200).json({
       success: true,

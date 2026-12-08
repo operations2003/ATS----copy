@@ -67,6 +67,7 @@ export const isPythonDocumentProcessorAvailable = async (): Promise<boolean> => 
         timeout: 6000,
       },
       (res) => {
+        res.resume();
         pythonServiceAvailable = Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300);
         lastPythonHealthCheck = Date.now();
         resolve(pythonServiceAvailable);
@@ -88,7 +89,7 @@ export const isPythonDocumentProcessorAvailable = async (): Promise<boolean> => 
 };
 
 export const getPythonServiceConfig = () => {
-  const rawUrl = process.env.DOCUMENT_PROCESSOR_URL;
+  const rawUrl = process.env.DOCUMENT_PROCESSOR_URL || process.env.PYTHON_SERVICE_URL;
   if (rawUrl) {
     try {
       const parsed = new URL(rawUrl.trim());

@@ -1,11 +1,11 @@
 import { Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import prisma from '../config/prisma';
 import { AuthRequest, UserRole } from '../middleware/authMiddleware';
 import { calculateSubscriptionStatus, SubscriptionStatusInfo } from '../utils/subscriptionUtils';
 import { signJwtToken } from '../utils/jwtUtils';
+import { hashPasswordAsync, verifyPasswordAsync } from '../utils/passwordPool';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
@@ -30,7 +30,7 @@ export const ensureDefaultAdmin = async (): Promise<void> => {
 
     const existing = await prisma.user.findUnique({ where: { email: seedEmail } });
     if (!existing) {
-      const hashedPassword = await bcrypt.hash(seedPassword, 10);
+      const hashedPassword = await hashPasswordAsync(seedPassword, 10);
       await prisma.user.create({
         data: {
           name: 'Super Admin',
@@ -83,8 +83,7 @@ export const signup = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(String(password), salt);
+    const hashedPassword = await hashPasswordAsync(String(password), 10);
 
     const displayName = (name || cleanEmail.split('@')[0]).trim();
     const orgName = (companyName || `${displayName}'s Workspace`).trim();
@@ -189,8 +188,8 @@ export const signin = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Compare submitted password against hashed database password
-    const isMatch = await bcrypt.compare(String(password), user.password);
+    // Compare submitted password against hashed database password (off main event loop)
+    const isMatch = await verifyPasswordAsync(String(password), user.password);
     if (!isMatch) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
@@ -380,7 +379,7 @@ export const googleSignin = async (req: Request, res: Response): Promise<void> =
         }
       });
 
-      const randomPassword = await bcrypt.hash(randomBytes(24).toString('hex'), 10);
+      const randomPassword = await hashPasswordAsync(randomBytes(24).toString('hex'), 10);
       user = await prisma.user.create({
         data: {
           name: displayName,
@@ -477,14 +476,13 @@ export const changePassword = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
 
-    const isMatch = await bcrypt.compare(currentPassword, targetUser.password);
+    const isMatch = await verifyPasswordAsync(currentPassword, targetUser.password);
     if (!isMatch) {
       res.status(400).json({ error: 'Current password is incorrect' });
       return;
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(String(newPassword), salt);
+    const hashedPassword = await hashPasswordAsync(String(newPassword), 10);
 
     await prisma.user.update({
       where: { id: targetUser.id },

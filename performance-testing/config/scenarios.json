@@ -1,0 +1,14 @@
+{
+  "targetSlas": {
+    "apiP95Ms": 1000,
+    "dashboardP95Ms": 3000,
+    "maxErrorRate": 0.01
+  },
+  "tiers": [
+    { "name": "1_vu", "vus": 1, "duration": "25s" },
+    { "name": "5_vus", "vus": 5, "duration": "30s" },
+    { "name": "10_vus", "vus": 10, "duration": "35s" },
+    { "name": "20_vus", "vus": 20, "duration": "35s" },
+    { "name": "30_vus", "vus": 30, "duration": "40s" }
+  ]
+}

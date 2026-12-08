@@ -303,7 +303,7 @@ export default function CandidateSubmitDetailsModal({
               name: savedDetail.name,
               role: savedDetail.jobTitle || savedDetail.process || 'Candidate',
               score: typeof savedDetail.atsScore === 'number' ? Math.round(savedDetail.atsScore) : 80,
-              stage: 'Shortlisted',
+              stage: 'Screened',
               requisitionId: savedDetail.jobId || 'other',
               requisitionTitle: savedDetail.jobTitle || savedDetail.process || 'General Requisition',
               clientName: savedDetail.clientName || '',
@@ -315,12 +315,13 @@ export default function CandidateSubmitDetailsModal({
               currentCtc: savedDetail.currentCtc,
             };
             if (existingIdx >= 0) {
+              const curStage = pipeList[existingIdx].stage;
               pipeList[existingIdx] = {
                 ...pipeList[existingIdx],
                 ...entry,
-                stage: pipeList[existingIdx].stage && pipeList[existingIdx].stage !== 'Screening'
-                  ? pipeList[existingIdx].stage
-                  : 'Shortlisted',
+                stage: curStage && curStage !== 'Screening' && curStage !== 'Screened'
+                  ? curStage
+                  : 'Screened',
               };
             } else {
               pipeList.unshift(entry);

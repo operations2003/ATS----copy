@@ -159,14 +159,25 @@ export class BulkUploadService {
     }
 
     const fileHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
-    const batchDir = path.join(STORAGE_ROOT, batchId);
-    if (!fs.existsSync(batchDir)) {
-      fs.mkdirSync(batchDir, { recursive: true });
+
+    // Deduplicate identical retries within the same batch before queueing duplicate AI work
+    const existingBatchItem = await prisma.bulkCvItem.findFirst({
+      where: {
+        batchId,
+        fileHash,
+        status: { in: ['QUEUED', 'EXTRACTING', 'VALIDATING', 'SCORING', 'COMPLETED', 'NEEDS_REVIEW'] },
+      },
+    });
+    if (existingBatchItem) {
+      return existingBatchItem;
     }
+
+    const batchDir = path.join(STORAGE_ROOT, batchId);
+    await fs.promises.mkdir(batchDir, { recursive: true });
 
     const safeFileName = `${Date.now()}_${path.basename(file.originalname).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const storagePath = path.join(batchDir, safeFileName);
-    fs.writeFileSync(storagePath, file.buffer);
+    await fs.promises.writeFile(storagePath, file.buffer);
 
     // Create item in DB with UPLOADED status, then transition to QUEUED
     const item = await prisma.bulkCvItem.create({
@@ -226,7 +237,7 @@ export class BulkUploadService {
       const cached = item.intermediateResult as any;
       let fileBuffer: Buffer | null = null;
       if (item.storagePath && fs.existsSync(item.storagePath)) {
-        fileBuffer = fs.readFileSync(item.storagePath);
+        fileBuffer = await fs.promises.readFile(item.storagePath);
       } else {
         const persisted = await loadResumeBinary(item.candidateId || undefined, item.fileHash || undefined).catch(() => null);
         if (persisted?.buffer) {

@@ -2,6 +2,7 @@ import { Response } from 'express';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as isSameLogicalOrg, buildOrgFilter, resolveAuditOrgId } from '../utils/orgUtils';
+import { withIdentityLock } from '../services/candidateLifecycleService';
 
 const isSuperAdminUser = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
@@ -33,59 +34,76 @@ async function upsertScopedJsonState(params: {
   payload: Record<string, any>;
   logicalOrgId?: string;
 }): Promise<any> {
-  const logicalOrgId = params.logicalOrgId || getCallerOrgId(params.user);
-  const fkOrgId = await resolveAuditFkOrgId(logicalOrgId);
-  const userId = isUuid(params.user?.userId) ? params.user!.userId : null;
+  return withIdentityLock([`state:${params.targetType}:${params.targetId}`], async () => {
+    const logicalOrgId = params.logicalOrgId || getCallerOrgId(params.user);
+    const fkOrgId = await resolveAuditFkOrgId(logicalOrgId);
+    const userId = isUuid(params.user?.userId) ? params.user!.userId : null;
 
-  const existingLogs = await prisma.auditLog.findMany({
-    where: {
-      targetType: params.targetType,
-      targetId: params.targetId,
-    },
-    orderBy: { createdAt: 'desc' },
-  });
+    const existingLogs = await prisma.auditLog.findMany({
+      where: {
+        targetType: params.targetType,
+        targetId: params.targetId,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
 
-  const existingForOrg = existingLogs.find((log) => {
-    const detailsOrg = (log.details as any)?.logicalOrgId || log.organizationId;
-    return isSameLogicalOrg(detailsOrg, logicalOrgId);
-  });
+    const existingForOrg = existingLogs.find((log) => {
+      const detailsOrg = (log.details as any)?.logicalOrgId || log.organizationId;
+      return isSameLogicalOrg(detailsOrg, logicalOrgId);
+    });
 
-  const detailsPayload = {
-    ...params.payload,
-    logicalOrgId,
-    updatedAt: new Date().toISOString(),
-  };
+    const detailsPayload = {
+      ...params.payload,
+      logicalOrgId,
+      updatedAt: new Date().toISOString(),
+    };
 
-  if (existingForOrg) {
-    return prisma.auditLog.update({
-      where: { id: existingForOrg.id },
+    if (existingForOrg) {
+      return prisma.auditLog.update({
+        where: { id: existingForOrg.id },
+        data: {
+          action: params.action,
+          userId,
+          organizationId: fkOrgId,
+          details: detailsPayload as any,
+        },
+      });
+    }
+
+    return prisma.auditLog.create({
       data: {
-        action: params.action,
-        userId,
         organizationId: fkOrgId,
+        userId,
+        action: params.action,
+        targetType: params.targetType,
+        targetId: params.targetId,
         details: detailsPayload as any,
       },
     });
-  }
-
-  return prisma.auditLog.create({
-    data: {
-      organizationId: fkOrgId,
-      userId,
-      action: params.action,
-      targetType: params.targetType,
-      targetId: params.targetId,
-      details: detailsPayload as any,
-    },
   });
 }
 
-async function listScopedJsonStates(targetType: string, user?: AuthRequest['user']): Promise<any[]> {
+async function listScopedJsonStates(
+  targetType: string,
+  user?: AuthRequest['user'],
+  options?: { take?: number }
+): Promise<any[]> {
   const isSuper = isSuperAdminUser(user);
   const callerOrg = getCallerOrgId(user);
 
   const logs = await prisma.auditLog.findMany({
-    where: { targetType },
+    where: {
+      targetType,
+      ...(!isSuper
+        ? {
+            OR: [
+              { organizationId: buildOrgFilter(callerOrg) },
+              { organizationId: null },
+            ],
+          }
+        : {}),
+    },
+    ...(options?.take ? { take: options.take } : {}),
     orderBy: { createdAt: 'desc' },
   });
 
@@ -327,13 +345,37 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           : {
               organizationId: buildOrgFilter(callerOrg),
             },
+        take: 500,
         orderBy: { created_at: 'desc' },
-        include: {
+        select: {
+          id: true,
+          job_id: true,
+          organizationId: true,
+          name: true,
+          email: true,
+          phone: true,
+          location: true,
+          total_experience: true,
+          current_title: true,
+          resume_file_url: true,
+          created_by: true,
           user: { select: { id: true, name: true, email: true, role: true } },
           skills: { select: { skill: true } },
-          applications: { orderBy: { updated_at: 'desc' } },
-          evaluations: { orderBy: { createdAt: 'desc' } },
-          hiringActivities: { orderBy: { createdAt: 'desc' } },
+          applications: {
+            orderBy: { updated_at: 'desc' },
+            take: 1,
+            select: { job_id: true, stage: true, match_score: true },
+          },
+          evaluations: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { atsScore: true, score: true, decision: true },
+          },
+          hiringActivities: {
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+            select: { id: true, status: true, interviewRound: true, feedback: true, createdAt: true },
+          },
         },
       }),
       listScopedJsonStates('PIPELINE_CANDIDATE_STATE', req.user),
@@ -441,12 +483,14 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         ...savedState,
         id: c.id,
         name: subDetails?.name || c.name || savedState.name || 'Candidate',
-        role: c.current_title || jobRec?.position || subDetails?.jobTitle || savedState.role || '',
+        role: isAdminMoved && savedState.role
+          ? savedState.role
+          : (c.current_title || jobRec?.position || subDetails?.jobTitle || savedState.role || ''),
         score,
         stage: uiStage,
         requisitionId: resolvedJobId,
-        requisitionTitle: jobRec?.position || subDetails?.jobTitle || savedState.requisitionTitle || '',
-        clientName: savedState.clientName || subDetails?.clientName || jobRec?.client || '',
+        requisitionTitle: (isAdminMoved && savedState.requisitionTitle) || jobRec?.position || subDetails?.jobTitle || savedState.requisitionTitle || '',
+        clientName: (isAdminMoved && savedState.clientName) || savedState.clientName || subDetails?.clientName || jobRec?.client || '',
         decision,
         recruiterName: savedState.recruiterName || subDetails?.submittedByName || c.user?.name || c.user?.email || '',
         emailId: savedState.emailId || subDetails?.email || c.email || '',
@@ -494,7 +538,7 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
       return;
     }
 
-    const { candidateId, requisitionId, stage, dossier, interviewInfo, notes } = req.body || {};
+    const { candidateId, requisitionId, stage, dossier, interviewInfo, notes, requisitionTitle, role, clientName } = req.body || {};
     if (!candidateId) {
       res.status(400).json({ error: 'candidateId is required' });
       return;
@@ -552,6 +596,20 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
         .catch(() => null);
     }
 
+    const existingPipelineLogs = await prisma.auditLog
+      .findMany({
+        where: { targetType: 'PIPELINE_CANDIDATE_STATE', targetId: String(candidateId) },
+        orderBy: { createdAt: 'desc' },
+      })
+      .catch(() => []);
+    const existingPipelineLog = existingPipelineLogs.find((l) => {
+      const detailsOrg = (l.details as any)?.logicalOrgId || l.organizationId;
+      return isSameLogicalOrg(detailsOrg, candOrg);
+    });
+    const existingPipelineDetails = (existingPipelineLog?.details && typeof existingPipelineLog.details === 'object'
+      ? existingPipelineLog.details
+      : {}) as Record<string, any>;
+
     const savedLog = await upsertScopedJsonState({
       targetType: 'PIPELINE_CANDIDATE_STATE',
       targetId: String(candidateId),
@@ -559,8 +617,12 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
       user: req.user,
       logicalOrgId: candOrg,
       payload: {
+        ...existingPipelineDetails,
         candidateId: String(candidateId),
-        requisitionId: targetJobId || requisitionId || 'other',
+        requisitionId: targetJobId || requisitionId || existingPipelineDetails.requisitionId || 'other',
+        ...(requisitionTitle ? { requisitionTitle: String(requisitionTitle).trim() } : {}),
+        ...(role ? { role: String(role).trim() } : {}),
+        ...(clientName ? { clientName: String(clientName).trim() } : {}),
         stage: stage === 'Screening' ? 'Screened' : (stage || 'Screened'),
         movedByAdmin: true,
         ...(dossier && typeof dossier === 'object' ? dossier : {}),
@@ -598,13 +660,19 @@ export const getInterviewsController = async (req: AuthRequest, res: Response): 
     const [interviewLogs, outcomeLogs, activityLogs, candidates, pipelineLogs] = await Promise.all([
       listScopedJsonStates('INTERVIEW_ENTRY', req.user),
       listScopedJsonStates('INTERVIEW_OUTCOME', req.user),
-      listScopedJsonStates('INTERVIEW_ACTIVITY', req.user),
+      listScopedJsonStates('INTERVIEW_ACTIVITY', req.user, { take: 25 }),
       prisma.candidate.findMany({
         where: candWhere,
-        include: {
+        take: 500,
+        orderBy: { created_at: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          current_title: true,
+          job_id: true,
           job: { select: { id: true, position: true } },
-          applications: { orderBy: { updated_at: 'desc' }, take: 1 },
-          evaluations: { orderBy: { createdAt: 'desc' }, take: 1 },
+          applications: { orderBy: { updated_at: 'desc' }, take: 1, select: { job_id: true, stage: true, match_score: true } },
+          evaluations: { orderBy: { createdAt: 'desc' }, take: 1, select: { atsScore: true, score: true } },
         },
       }),
       listScopedJsonStates('PIPELINE_CANDIDATE_STATE', req.user),
@@ -909,12 +977,34 @@ export const getReportsSummaryController = async (req: AuthRequest, res: Respons
       }),
       prisma.candidate.findMany({
         where: candWhere,
+        take: 500,
         orderBy: { created_at: 'desc' },
-        include: {
+        select: {
+          id: true,
+          name: true,
+          job_id: true,
+          current_title: true,
+          created_at: true,
           user: { select: { name: true, email: true } },
           skills: { select: { skill: true } },
-          evaluations: { orderBy: { createdAt: 'desc' }, take: 1 },
-          applications: { orderBy: { updated_at: 'desc' }, take: 1 },
+          evaluations: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              atsScore: true,
+              score: true,
+              decision: true,
+              mandatoryFailed: true,
+              mandatoryCompliance: true,
+              createdAt: true,
+              auditData: true,
+            },
+          },
+          applications: {
+            orderBy: { updated_at: 'desc' },
+            take: 1,
+            select: { job_id: true, stage: true, match_score: true },
+          },
         },
       }),
       listScopedJsonStates('INTERVIEW_ENTRY', req.user),
@@ -954,7 +1044,6 @@ export const getReportsSummaryController = async (req: AuthRequest, res: Respons
         stage: pipelineStages[c.id] || mapDbStageToUiStage(app?.stage, score),
         createdAt: (ev?.createdAt || c.created_at || new Date()).toISOString(),
         scoreBreakdown: auditData?.scoreBreakdown || null,
-        raw: c,
       };
     });
 

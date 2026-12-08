@@ -1,4 +1,5 @@
 import { isGeminiModelSupported, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL } from './geminiService';
+import { geminiRateLimiter } from './geminiCvService';
 import { CandidateRecord } from '../controllers/candidateController';
 
 export interface ScoringWeightsConfig {
@@ -223,7 +224,14 @@ export async function evaluateCandidateWithGemini(params: {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   const { candidate, job, requirements } = params;
 
-  if (!apiKey) {
+  const isDisabledApi =
+    !apiKey ||
+    apiKey === 'NONE' ||
+    apiKey === 'DISABLED_STAGING' ||
+    apiKey === 'DISABLED' ||
+    process.env.STAGING_DISABLE_EXTERNAL_AI === 'true';
+
+  if (isDisabledApi) {
     return {
       success: false,
       status: 'failed',
@@ -297,10 +305,14 @@ ${candidate.rawText.slice(0, 12000)}`;
 
   for (const modelName of candidateModels) {
     for (let attempt = 1; attempt <= EVAL_MAX_RETRIES; attempt++) {
+      let acquired = false;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), EVAL_TIMEOUT_MS);
+      let timeoutId: NodeJS.Timeout | undefined;
 
       try {
+        await geminiRateLimiter.acquire();
+        acquired = true;
+        timeoutId = setTimeout(() => controller.abort(), EVAL_TIMEOUT_MS);
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
         const response = await fetch(url, {
           method: 'POST',
@@ -308,7 +320,7 @@ ${candidate.rawText.slice(0, 12000)}`;
           body: JSON.stringify(requestBody),
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
+        if (timeoutId) clearTimeout(timeoutId);
 
         if (!response.ok) {
           const errBody = await response.text().catch(() => '');
@@ -481,13 +493,19 @@ ${candidate.rawText.slice(0, 12000)}`;
           requirementAssessments: assessments,
         };
       } catch (err: any) {
-        clearTimeout(timeoutId);
+        if (timeoutId) clearTimeout(timeoutId);
         lastError = err?.name === 'AbortError'
           ? `AI scoring timed out after ${EVAL_TIMEOUT_MS}ms on ${modelName}.`
           : `AI scoring network/execution error on ${modelName}: ${err?.message || 'Unknown error'}`;
         if (attempt < EVAL_MAX_RETRIES) {
-          await new Promise((r) => setTimeout(r, 1000 * attempt));
+          const jitter = Math.floor(Math.random() * 400);
+          await new Promise((r) => setTimeout(r, 1000 * attempt + jitter));
           continue;
+        }
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+        if (acquired) {
+          geminiRateLimiter.release();
         }
       }
     }

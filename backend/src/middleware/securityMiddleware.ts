@@ -28,6 +28,7 @@ export function createRateLimiter(options: {
   windowMs: number;
   maxRequests: number;
   keyPrefix: string;
+  keyGenerator?: (req: Request) => string;
 }) {
   const hits = new Map<string, { count: number; resetAt: number }>();
 
@@ -35,7 +36,8 @@ export function createRateLimiter(options: {
     const now = Date.now();
     const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
     const ip = forwarded || req.ip || 'unknown';
-    const key = `${options.keyPrefix}:${ip}`;
+    const keyPart = options.keyGenerator ? options.keyGenerator(req) : ip;
+    const key = `${options.keyPrefix}:${keyPart || ip}`;
 
     const entry = hits.get(key);
     if (!entry || now > entry.resetAt) {
@@ -44,6 +46,10 @@ export function createRateLimiter(options: {
       if (hits.size > 5000) {
         for (const [k, v] of hits.entries()) {
           if (now > v.resetAt) hits.delete(k);
+        }
+        if (hits.size > 5000) {
+          const firstKey = hits.keys().next().value;
+          if (firstKey) hits.delete(firstKey);
         }
       }
       next();

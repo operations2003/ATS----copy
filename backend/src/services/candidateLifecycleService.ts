@@ -175,18 +175,20 @@ export async function persistResumeBinary(params: {
   if (!buffer || buffer.length === 0) return;
 
   try {
-    if (!fs.existsSync(RESUME_STORAGE_DIR)) {
-      fs.mkdirSync(RESUME_STORAGE_DIR, { recursive: true });
-    }
+    await fs.promises.mkdir(RESUME_STORAGE_DIR, { recursive: true });
     const ext = (path.extname(fileName) || '.pdf').toLowerCase();
     const baseName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
 
+    const writeOps: Array<Promise<void>> = [];
     if (fileHash) {
-      fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`), buffer);
+      writeOps.push(fs.promises.writeFile(path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`), buffer));
     }
     if (candidateId) {
-      fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${candidateId}${ext}`), buffer);
-      fs.writeFileSync(path.join(RESUME_STORAGE_DIR, `${candidateId}_${baseName}`), buffer);
+      writeOps.push(fs.promises.writeFile(path.join(RESUME_STORAGE_DIR, `${candidateId}${ext}`), buffer));
+      writeOps.push(fs.promises.writeFile(path.join(RESUME_STORAGE_DIR, `${candidateId}_${baseName}`), buffer));
+    }
+    if (writeOps.length > 0) {
+      await Promise.all(writeOps);
     }
   } catch (fsErr) {
     console.warn('[Resume Storage] Disk persistence notice:', fsErr);

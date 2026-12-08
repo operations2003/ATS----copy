@@ -987,7 +987,7 @@ export default function JobCandidatesPage() {
               currentCompany: targetCand.currentCompany || 'Verified Candidate',
               totalExperience: targetCand.totalExperience || '5+ Years',
               location: targetCand.location || 'Remote / Hybrid',
-              summary: targetCand.summary || `Candidate screened and shortlisted for ${job?.position || 'role'}. Deterministic score: ${score}%.`,
+              summary: targetCand.summary || `Candidate screened and submitted for ${job?.position || 'role'}. Deterministic score: ${score}%.`,
               skills: targetCand.skills || ['Technical Proficiency'],
               atsScore: score,
               matchLevel: score >= 85 ? 'EXCELLENT MATCH' : 'STRONG MATCH',
@@ -996,7 +996,7 @@ export default function JobCandidatesPage() {
               lastUpdatedDate: 'Just now',
               hasResume: true,
               resumeFileName: targetCand.fileName || `${(targetCand.name || 'candidate').replace(/\s+/g, '_')}_CV.pdf`,
-              screeningNote: `Agency Screening Verdict: Mandatory requirements satisfied. Shortlisted by recruiter.`,
+              screeningNote: `Agency Screening Verdict: Mandatory requirements satisfied. Submitted to Screened stage by recruiter.`,
               jobId: jobId,
               jobTitle: job?.position || 'Requisition Role',
               decision: 'SUBMIT',
@@ -1024,12 +1024,12 @@ export default function JobCandidatesPage() {
             if (!Array.isArray(portalActs)) portalActs = [];
             portalActs.unshift({
               id: `act-${Date.now()}`,
-              title: `Candidate Shortlisted: ${targetCand.name}`,
-              detail: `${user?.name || 'Agency Recruiter'} shortlisted ${targetCand.name} for ${job?.position || 'open position'} with ATS Score ${score}%. Profile submitted for client review.`,
+              title: `Candidate Submitted: ${targetCand.name}`,
+              detail: `${user?.name || 'Agency Recruiter'} submitted ${targetCand.name} to Screened for ${job?.position || 'open position'} with ATS Score ${score}%.`,
               actor: user?.name || 'Agency Recruiter',
               actorRole: 'AGENCY',
               timestamp: 'Just now',
-              badge: 'Shortlisted',
+              badge: 'Screened',
             });
             localStorage.setItem(actStorageKey, JSON.stringify(portalActs.slice(0, 40)));
           } else {

@@ -230,11 +230,16 @@ export default function PipelinePage() {
     );
   }, [user]);
   const [candidates, setCandidates] = useState<PipelineCandidate[]>([]);
-  const [requisitions, setRequisitions] = useState<Array<{ id: string; label: string }>>([
+  const [requisitions, setRequisitions] = useState<Array<{ id: string; label: string; client?: string }>>([
     { id: 'all', label: 'All requisitions' },
   ]);
   const [requisitionFilter, setRequisitionFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
+
+  // Shortlist Role Selection Modal State (Screened -> Shortlisted)
+  const [shortlistCandidateTarget, setShortlistCandidateTarget] = useState<PipelineCandidate | null>(null);
+  const [shortlistSelectedJobId, setShortlistSelectedJobId] = useState<string>('');
+  const [shortlistError, setShortlistError] = useState<string>('');
 
   // Schedule Interview Modal State
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
@@ -305,7 +310,7 @@ export default function PipelinePage() {
         try {
           const pipeRes = await fetchApi<{
             success?: boolean;
-            requisitions?: Array<{ id: string; label: string }>;
+            requisitions?: Array<{ id: string; label: string; client?: string }>;
             candidates?: PipelineCandidate[];
             interviews?: any[];
             outcomes?: any[];
@@ -326,23 +331,15 @@ export default function PipelinePage() {
                 ...c,
                 stage: normalizeStageName(c.stage),
               }));
-            const cleanedPipeIds = new Set(cleanedPipeCandidates.map((c) => String(c.id).toLowerCase()));
 
-            // Purge any stale/dummy records from browser localStorage
+            // Overwrite localStorage pipeline snapshot with authoritative DB candidates so stale stages never persist
             if (typeof window !== 'undefined') {
               try {
-                const rawPipe = localStorage.getItem(STORAGE_KEY);
-                if (rawPipe) {
-                  const parsed = JSON.parse(rawPipe);
-                  if (Array.isArray(parsed)) {
-                    const filteredLocal = parsed.filter((item) => !isDummyCandidate(item) && (!item?.id || cleanedPipeIds.has(String(item.id).toLowerCase())));
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(filteredLocal));
-                  }
-                }
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanedPipeCandidates));
               } catch { }
             }
 
-            const dbReqOptions: Array<{ id: string; label: string }> = [
+            const dbReqOptions: Array<{ id: string; label: string; client?: string }> = [
               { id: 'all', label: 'All requisitions' },
               ...(Array.isArray(pipeRes.requisitions) ? pipeRes.requisitions : []),
             ];
@@ -1294,7 +1291,8 @@ export default function PipelinePage() {
   const applyStageMove = async (
     candidateId: string,
     newStage: PipelineStage,
-    extraInterviewInfo?: { round?: string; startAt?: string; interviewer?: string; meetingPlace?: string }
+    extraInterviewInfo?: { round?: string; startAt?: string; interviewer?: string; meetingPlace?: string },
+    roleOverride?: { requisitionId?: string; requisitionTitle?: string; role?: string; clientName?: string }
   ) => {
     const existingCandidate = candidates.find(c => c.id === candidateId);
     let movedCandidate: PipelineCandidate | undefined;
@@ -1303,7 +1301,15 @@ export default function PipelinePage() {
         ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Joined'].includes(newStage)
           ? 'SUBMIT'
           : (existingCandidate.decision || 'REVIEW');
-      movedCandidate = { ...existingCandidate, stage: newStage, decision: newDecision };
+      movedCandidate = {
+        ...existingCandidate,
+        ...(roleOverride?.requisitionId ? { requisitionId: roleOverride.requisitionId } : {}),
+        ...(roleOverride?.requisitionTitle ? { requisitionTitle: roleOverride.requisitionTitle } : {}),
+        ...(roleOverride?.role ? { role: roleOverride.role } : {}),
+        ...(roleOverride?.clientName ? { clientName: roleOverride.clientName } : {}),
+        stage: newStage,
+        decision: newDecision,
+      };
     }
 
     setCandidates(current => {
@@ -1313,7 +1319,15 @@ export default function PipelinePage() {
           ['Shortlisted', 'Round 1', 'Round 2', 'Round 3', 'Selected', 'Joined'].includes(newStage)
             ? 'SUBMIT'
             : (candidate.decision || 'REVIEW');
-        const nextCand = { ...candidate, stage: newStage, decision: newDecision };
+        const nextCand = {
+          ...candidate,
+          ...(roleOverride?.requisitionId ? { requisitionId: roleOverride.requisitionId } : {}),
+          ...(roleOverride?.requisitionTitle ? { requisitionTitle: roleOverride.requisitionTitle } : {}),
+          ...(roleOverride?.role ? { role: roleOverride.role } : {}),
+          ...(roleOverride?.clientName ? { clientName: roleOverride.clientName } : {}),
+          stage: newStage,
+          decision: newDecision,
+        };
         movedCandidate = nextCand;
         return nextCand;
       });
@@ -1337,6 +1351,9 @@ export default function PipelinePage() {
           body: JSON.stringify({
             candidateId,
             requisitionId: movedCandidate?.requisitionId,
+            requisitionTitle: roleOverride?.requisitionTitle || movedCandidate?.requisitionTitle,
+            role: roleOverride?.role || movedCandidate?.role,
+            clientName: roleOverride?.clientName || movedCandidate?.clientName,
             stage: newStage,
             interviewInfo: extraInterviewInfo,
           }),
@@ -1439,7 +1456,40 @@ export default function PipelinePage() {
     const nextStage = stages[currentIndex + direction];
     if (!nextStage) return;
 
+    // When moving from Screened to Shortlisted, prompt admin to select the target job opening
+    if (candidate.stage === 'Screened' && nextStage === 'Shortlisted') {
+      const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
+      const matchedJob = jobOpenings.find(r => r.id === candidate.requisitionId);
+      setShortlistCandidateTarget(candidate);
+      setShortlistSelectedJobId(matchedJob ? matchedJob.id : (jobOpenings[0]?.id || ''));
+      setShortlistError('');
+      return;
+    }
+
     applyStageMove(candidateId, nextStage);
+  };
+
+  const handleConfirmShortlistRole = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!shortlistCandidateTarget) return;
+
+    const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
+    const selectedJob = jobOpenings.find(r => r.id === shortlistSelectedJobId);
+    if (!selectedJob) {
+      setShortlistError('Please select a job opening from the list.');
+      return;
+    }
+
+    const candId = shortlistCandidateTarget.id;
+    setShortlistCandidateTarget(null);
+    setShortlistError('');
+
+    void applyStageMove(candId, 'Shortlisted', undefined, {
+      requisitionId: selectedJob.id,
+      requisitionTitle: selectedJob.label,
+      role: selectedJob.label,
+      clientName: selectedJob.client || shortlistCandidateTarget.clientName,
+    });
   };
 
   // Handle interview scheduling form submit
@@ -1898,6 +1948,106 @@ export default function PipelinePage() {
           </div>
         )}
       </main>
+
+      {/* ── SHORTLIST ROLE / JOB OPENING SELECTION MODAL ── */}
+      {shortlistCandidateTarget && (() => {
+        const jobOpenings = requisitions.filter(r => r.id && r.id !== 'all');
+        return (
+          <div
+            className="fixed inset-0 z-[310] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4"
+            onMouseDown={event => {
+              if (event.target === event.currentTarget) {
+                setShortlistCandidateTarget(null);
+                setShortlistError('');
+              }
+            }}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="shortlist-role-title"
+              className="my-auto w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl sm:p-7"
+            >
+              <div className="mb-5 flex items-start justify-between gap-4">
+                <div>
+                  <span className="inline-flex items-center rounded-full bg-[#EFF4FF] px-2.5 py-0.5 text-[11px] font-bold text-[#3563E9]">
+                    Move to Shortlisted
+                  </span>
+                  <h2 id="shortlist-role-title" className="mt-1.5 text-xl font-bold text-[#172033]">
+                    Select job opening
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Choose which job opening <span className="font-semibold text-slate-700">{shortlistCandidateTarget.name}</span> is being shortlisted for.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShortlistCandidateTarget(null);
+                    setShortlistError('');
+                  }}
+                  aria-label="Close"
+                  className="rounded-lg p-1 text-xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  ×
+                </button>
+              </div>
+
+              <form className="space-y-4" onSubmit={handleConfirmShortlistRole}>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Job opening / Role <span className="text-rose-600">*</span>
+                  <select
+                    required
+                    value={shortlistSelectedJobId}
+                    onChange={event => {
+                      setShortlistSelectedJobId(event.target.value);
+                      if (shortlistError && event.target.value) setShortlistError('');
+                    }}
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15"
+                  >
+                    <option value="">Select a job opening...</option>
+                    {jobOpenings.map(job => (
+                      <option key={job.id} value={job.id}>
+                        {job.label}{job.client ? ` — ${job.client}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {jobOpenings.length === 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+                    No active job openings found in the system. Please create a job first.
+                  </div>
+                )}
+
+                {shortlistError && (
+                  <p className="text-xs font-semibold text-rose-600">{shortlistError}</p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShortlistCandidateTarget(null);
+                      setShortlistError('');
+                    }}
+                    className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={jobOpenings.length === 0}
+                    className="rounded-xl bg-[#3563E9] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#2851D6] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Shortlist Candidate
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        );
+      })()}
 
       {/* ── SCHEDULE INTERVIEW MODAL (ON MOVE TO ROUND 1 PHASE) ── */}
       {isScheduleOpen && schedulingCandidate && (

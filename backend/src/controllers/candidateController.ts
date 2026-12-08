@@ -294,37 +294,14 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
 
       if (skills.length === 0 && parsed.skills && parsed.skills.length > 0) {
         skills = parsed.skills;
-        // Asynchronously persist skills into database for permanent caching
-        prisma.candidateSkill.createMany({
-          data: skills.map((s: string) => ({ candidate_id: c.id, skill: s })),
-        }).catch(() => null);
       }
 
       if (experience.length === 0 && parsed.experience && parsed.experience.length > 0) {
         experience = parsed.experience;
-        prisma.candidateExperience.createMany({
-          data: experience.map((ex: any) => ({
-            candidate_id: c.id,
-            company: ex.company || 'Company',
-            title: ex.title || 'Role',
-            duration: ex.duration || '',
-            description: ex.description || '',
-            start_date: ex.startDate || '',
-            end_date: ex.endDate || '',
-          })),
-        }).catch(() => null);
       }
 
       if (education.length === 0 && parsed.education && parsed.education.length > 0) {
         education = parsed.education;
-        prisma.candidateEducation.createMany({
-          data: education.map((edu: any) => ({
-            candidate_id: c.id,
-            degree: edu.degree || 'Degree',
-            institution: edu.institution || 'University',
-            field: edu.field || '',
-          })),
-        }).catch(() => null);
       }
 
       if ((!totalExp || totalExp === '0 yrs' || totalExp === '0 Years') && parsed.totalExperience && parsed.totalExperience !== '0 yrs') {
@@ -378,14 +355,6 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
     // 2. Fallback to smart filename extraction
     if (!cleanName) {
       cleanName = cleanFileNameForDisplay(c.resume_file_url || (c as any).fileName || '');
-    }
-
-    // 3. Asynchronously fix candidate name in the database so it stays permanently clean
-    if (cleanName && cleanName !== 'Candidate Profile' && c.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(c.id)) {
-      prisma.candidate.update({
-        where: { id: c.id },
-        data: { name: cleanName }
-      }).catch(() => null);
     }
   }
 
@@ -546,6 +515,12 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     const buildOrgFilter = (orgId: string) =>
       internalOrgIds.includes(orgId) ? { in: internalOrgIds } : orgId;
 
+    const searchQuery = String(req.query.search || '').trim();
+    const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '250'), 10) || 250, 1), 500);
+    const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
+    let dbQueryFailed = false;
+    let totalCount = 0;
+
     try {
       const poolWhere: any = {};
       if (!isSuperAdmin) {
@@ -556,6 +531,14 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       } else if (req.query.organizationId) {
         poolWhere.organizationId = String(req.query.organizationId);
       }
+      if (searchQuery) {
+        poolWhere.OR = [
+          { name: { contains: searchQuery, mode: 'insensitive' } },
+          { email: { contains: searchQuery, mode: 'insensitive' } },
+          { current_title: { contains: searchQuery, mode: 'insensitive' } },
+          { location: { contains: searchQuery, mode: 'insensitive' } },
+        ];
+      }
       poolWhere.NOT = [
         ...(poolWhere.NOT || []),
         { email: { contains: 'harsh', mode: 'insensitive' } },
@@ -563,97 +546,104 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
         { email: { contains: 'aditya', mode: 'insensitive' } },
         { name: { contains: 'aditya', mode: 'insensitive' } }
       ];
-      const candidatesFromDb = await prisma.candidate.findMany({
-        where: poolWhere,
-        select: {
-          id: true,
-          job_id: true,
-          name: true,
-          email: true,
-          phone: true,
-          location: true,
-          total_experience: true,
-          current_title: true,
-          current_company: true,
-          summary: true,
-          resume_file_url: true,
-          raw_text: true,
-          file_hash: true,
-          parsing_status: true,
-          processing_stage: true,
-          error_message: true,
-          source: true,
-          created_at: true,
-          organizationId: true,
-          created_by: true,
-          user: {
-            select: { id: true, name: true, email: true }
-          },
-          skills: {
-            select: { skill: true }
-          },
-          experiences: {
-            select: {
-              title: true,
-              company: true,
-              start_date: true,
-              end_date: true,
-              duration: true
+      const [candidatesFromDb, dbTotal] = await Promise.all([
+        prisma.candidate.findMany({
+          where: poolWhere,
+          take: limitParam,
+          skip: (pageParam - 1) * limitParam,
+          select: {
+            id: true,
+            job_id: true,
+            name: true,
+            email: true,
+            phone: true,
+            location: true,
+            total_experience: true,
+            current_title: true,
+            current_company: true,
+            summary: true,
+            resume_file_url: true,
+            file_hash: true,
+            parsing_status: true,
+            processing_stage: true,
+            error_message: true,
+            source: true,
+            created_at: true,
+            organizationId: true,
+            created_by: true,
+            user: {
+              select: { id: true, name: true, email: true }
+            },
+            skills: {
+              select: { skill: true }
+            },
+            experiences: {
+              select: {
+                title: true,
+                company: true,
+                start_date: true,
+                end_date: true,
+                duration: true
+              }
+            },
+            education: {
+              select: {
+                degree: true,
+                institution: true,
+                field: true,
+                start_year: true
+              }
+            },
+            evaluations: {
+              orderBy: { createdAt: 'desc' as const },
+              take: 1,
+              select: {
+                id: true,
+                score: true,
+                atsScore: true,
+                decision: true,
+                matchLevel: true,
+                mandatoryCompliance: true
+              }
+            },
+            applications: {
+              orderBy: { updated_at: 'desc' as const },
+              take: 1,
+              select: {
+                match_score: true,
+                stage: true,
+                status: true
+              }
             }
-          },
-          education: {
-            select: {
-              degree: true,
-              institution: true,
-              field: true,
-              start_year: true
-            }
-          },
-          evaluations: {
-            orderBy: { createdAt: 'desc' as const },
-            take: 1,
-            select: {
-              id: true,
-              score: true,
-              atsScore: true,
-              decision: true,
-              matchLevel: true,
-              mandatoryCompliance: true
-            }
-          },
-          applications: {
-            orderBy: { updated_at: 'desc' as const },
-            take: 1,
-            select: {
-              match_score: true,
-              stage: true,
-              status: true
-            }
-          }
-        } as any,
-        orderBy: { created_at: 'desc' }
-      });
+          } as any,
+          orderBy: { created_at: 'desc' }
+        }),
+        prisma.candidate.count({ where: poolWhere }),
+      ]);
+      totalCount = dbTotal;
 
       if (candidatesFromDb && candidatesFromDb.length > 0) {
         dbCandidates = candidatesFromDb.map((c: any) => mapDbCandidateToRecord(c, c.job_id || 'pool'));
       }
     } catch (dbErr) {
+      dbQueryFailed = true;
       console.warn('[Talent Pool Candidates] Database query fallback to memory/persistent store:', dbErr);
     }
 
-    // Combine candidates across DB, persistent storage, and memory stores
+    // Combine candidates across DB and memory stores (only read legacy JSON file if DB query failed)
     const combinedMap = new Map<string, CandidateRecord>();
     for (const c of dbCandidates) {
       combinedMap.set(c.id, c);
     }
 
-    // Include persistent file backup candidates
-    const filePool = loadPersistentPool(isSuperAdmin ? undefined : userOrgId);
-    for (const c of filePool) {
-      if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-      if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
-      if (!combinedMap.has(c.id)) {
-        combinedMap.set(c.id, c);
+    if (dbQueryFailed) {
+      const filePool = loadPersistentPool(isSuperAdmin ? undefined : userOrgId);
+      for (const c of filePool) {
+        if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
+        if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
+        if (!combinedMap.has(c.id)) {
+          combinedMap.set(c.id, c);
+        }
       }
     }
 
@@ -668,14 +658,16 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       }
     }
 
-    // Include GLOBAL_CANDIDATES
-    for (const c of GLOBAL_CANDIDATES.values()) {
-      if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-      if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
-      if (!combinedMap.has(c.id)) {
-        combinedMap.set(c.id, c);
+      // Skip in-memory extras if paginated search is already returned from DB cleanly
+      if (!searchQuery && pageParam === 1) {
+        for (const c of GLOBAL_CANDIDATES.values()) {
+          if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
+          if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
+          if (!combinedMap.has(c.id)) {
+            combinedMap.set(c.id, c);
+          }
+        }
       }
-    }
 
     const rawList = Array.from(combinedMap.values());
     const seenKeys = new Set<string>();
@@ -696,7 +688,9 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
     res.json({
       success: true,
-      total: resultList.length,
+      total: totalCount || resultList.length,
+      page: pageParam,
+      limit: limitParam,
       candidates: resultList
     });
   } catch (error: any) {
@@ -773,7 +767,6 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         current_company: true,
         summary: true,
         resume_file_url: true,
-        raw_text: true,
         file_hash: true,
         parsing_status: true,
         processing_stage: true,
@@ -909,13 +902,8 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       console.warn('[Candidates] Database query fallback to memory store:', dbErr);
     }
 
-    // 2. Check memory store (scoped to tenant and current user)
-    let memCandidates = CANDIDATE_STORE.get(jobId);
-    if (!memCandidates) {
-      memCandidates = [];
-      CANDIDATE_STORE.set(jobId, memCandidates);
-    }
-    memCandidates = memCandidates.filter(c => {
+    // 2. Check memory store without allocating empty arrays for non-cached job IDs
+    let memCandidates = (CANDIDATE_STORE.get(jobId) || []).filter(c => {
       if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) return false;
       if (!isSuperAdmin && !isClientAdmin && currentUserId) {
         if (c.source === 'public_application') return true;
@@ -1948,7 +1936,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         console.log(`\n--- [Processing File] ${fileName} (${fileSize} bytes, Hash: ${fileHash.substring(0, 10)}) ---`);
 
         if (file.buffer) {
-          persistOriginalResumeFile(file.buffer, fileName, undefined, fileHash);
           await persistResumeBinary({
             buffer: file.buffer,
             fileName,
@@ -2434,7 +2421,6 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         };
 
         if (file.buffer) {
-          persistOriginalResumeFile(file.buffer, fileName, newRecord.id, fileHash);
           await persistResumeBinary({
             buffer: file.buffer,
             fileName,
@@ -2988,44 +2974,46 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     const targetIdsArr = Array.from(dbTargetIds);
     const uuidTargets = targetIdsArr.filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
     if (uuidTargets.length > 0) {
-      // Explicitly delete ALL child and cross-reference records before deleting Candidate rows
-      await prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateProject.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null);
-      await prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null);
-      await prisma.candidateHiringActivity.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null);
-      await prisma.bulkCvItem.updateMany({ where: { candidateId: { in: uuidTargets } }, data: { candidateId: null } }).catch(() => null);
-      await prisma.evaluation.deleteMany({
-        where: {
-          OR: [
-            { candidateId: { in: uuidTargets } },
-            { candidateJobId: { in: uuidTargets } },
-            { candidateJobId: candidateId }
-          ]
-        }
-      }).catch(() => null);
-      await prisma.auditLog.deleteMany({
-        where: {
-          targetType: {
-            in: [
-              'CANDIDATE_SUBMISSION_DETAILS',
-              'CANDIDATE_RESUME',
-              'PIPELINE_CANDIDATE_STATE',
-              'CANDIDATE_DETAIL_FILE',
-              'INTERVIEW_ENTRY',
-              'INTERVIEW_OUTCOME',
-            ],
-          },
-          OR: uuidTargets.flatMap(tid => [
-            { targetId: tid },
-            { targetId: { startsWith: `${tid}::` } },
-          ])
-        }
-      }).catch(() => null);
+      // Explicitly delete ALL child and cross-reference records in parallel before deleting Candidate rows
+      await Promise.all([
+        prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateProject.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+        prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+        prisma.candidateHiringActivity.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+        prisma.bulkCvItem.updateMany({ where: { candidateId: { in: uuidTargets } }, data: { candidateId: null } }).catch(() => null),
+        prisma.evaluation.deleteMany({
+          where: {
+            OR: [
+              { candidateId: { in: uuidTargets } },
+              { candidateJobId: { in: uuidTargets } },
+              { candidateJobId: candidateId }
+            ]
+          }
+        }).catch(() => null),
+        prisma.auditLog.deleteMany({
+          where: {
+            targetType: {
+              in: [
+                'CANDIDATE_SUBMISSION_DETAILS',
+                'CANDIDATE_RESUME',
+                'PIPELINE_CANDIDATE_STATE',
+                'CANDIDATE_DETAIL_FILE',
+                'INTERVIEW_ENTRY',
+                'INTERVIEW_OUTCOME',
+              ],
+            },
+            OR: uuidTargets.flatMap(tid => [
+              { targetId: tid },
+              { targetId: { startsWith: `${tid}::` } },
+            ])
+          }
+        }).catch(() => null),
+      ]);
       await prisma.candidate.deleteMany({ where: { id: { in: uuidTargets } } });
     }
 

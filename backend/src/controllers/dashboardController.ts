@@ -97,10 +97,11 @@ export const getDashboardSummaryController = async (
 
     // 2. Execute parallel lightweight queries
     const [jobsData, evalsData, candidateCount, candidatesList, applicationsData, activitiesData] = await Promise.all([
-      // Jobs query (selected fields only)
+      // Jobs query (selected fields only; top scores derived from applicationsData below)
       prisma.job.findMany({
         where: jobWhere,
         orderBy: { created_at: 'desc' },
+        take: 100,
         select: {
           id: true,
           position: true,
@@ -113,11 +114,6 @@ export const getDashboardSummaryController = async (
             select: {
               candidates: true,
               applications: true
-            }
-          },
-          applications: {
-            select: {
-              match_score: true
             }
           },
           evaluations: {
@@ -166,19 +162,19 @@ export const getDashboardSummaryController = async (
         where: candidateWhere
       }),
 
-      // Candidate list for pipeline funnel
-      prisma.candidate.findMany({
-        where: candidateWhere,
-        select: { id: true, parsing_status: true }
-      }),
+      // Pipeline funnel seeds remaining DB candidates directly via candidateCount
+      Promise.resolve([] as Array<{ id: string }>),
 
-      // Applications with stages
+      // Applications with stages (bounded)
       prisma.candidateApplication.findMany({
         where: {
           ...(Object.keys(jobWhere).length > 0 ? { job: jobWhere } : {})
         },
+        take: 1500,
+        orderBy: { updated_at: 'desc' },
         select: {
           id: true,
+          job_id: true,
           candidate_id: true,
           stage: true,
           status: true,
@@ -186,9 +182,10 @@ export const getDashboardSummaryController = async (
         }
       }),
 
-      // Hiring activities for client portal events
+      // Hiring activities for client portal events (bounded)
       prisma.candidateHiringActivity.findMany({
         where: activityWhere,
+        take: 1500,
         select: {
           id: true,
           candidateId: true,
@@ -200,6 +197,15 @@ export const getDashboardSummaryController = async (
       })
     ]);
 
+    const appScoresByJob = new Map<string, number[]>();
+    for (const a of (applicationsData || [])) {
+      if (a.job_id && typeof a.match_score === 'number' && !isNaN(a.match_score)) {
+        const list = appScoresByJob.get(a.job_id);
+        if (list) list.push(a.match_score);
+        else appScoresByJob.set(a.job_id, [a.match_score]);
+      }
+    }
+
     // 3. Process jobs
     const formattedJobs = jobsData.map((j: any) => {
       const rawStatus = (j.status || 'Active').toLowerCase();
@@ -208,7 +214,7 @@ export const getDashboardSummaryController = async (
       const normalizedMode = rawMode.charAt(0).toUpperCase() + rawMode.slice(1).toLowerCase();
 
       // Top Score calculation from stored applications and evaluations
-      const appScores = (j.applications || []).map((a: any) => a.match_score).filter((s: any) => typeof s === 'number' && !isNaN(s));
+      const appScores = appScoresByJob.get(j.id) || [];
       const evalScores = (j.evaluations || []).map((e: any) => e.atsScore ?? e.score).filter((s: any) => typeof s === 'number' && !isNaN(s));
       const allScores = [...appScores, ...evalScores];
       const topScore = allScores.length > 0 ? Math.round(Math.max(...allScores)) : null;
@@ -382,6 +388,8 @@ export const getDashboardSummaryController = async (
         counts[stage]++;
       }
     }
+    const unmappedDbCandidates = Math.max(0, candidateCount - candStageMap.size);
+    counts['Screening'] = (counts['Screening'] || 0) + unmappedDbCandidates;
 
     const funnel = FUNNEL_STAGES.map(stage => ({ stage, value: counts[stage] || 0 }));
 

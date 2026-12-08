@@ -1150,6 +1150,9 @@ export const getAllJobs = async (
       ];
     }
 
+    const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '200'), 10) || 200, 1), 500);
+    const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
+
     let jobs: any[] = [];
     try {
       jobs = await prisma.job.findMany({
@@ -1157,7 +1160,24 @@ export const getAllJobs = async (
         orderBy: {
           created_at: "desc",
         },
-        include: {
+        take: limitParam,
+        skip: (pageParam - 1) * limitParam,
+        select: {
+          id: true,
+          client: true,
+          position: true,
+          jd_file_url: true,
+          location: true,
+          work_mode: true,
+          salary: true,
+          status: true,
+          ai_processing_status: true,
+          created_by: true,
+          organizationId: true,
+          publicToken: true,
+          isPublicLinkActive: true,
+          created_at: true,
+          updated_at: true,
           requirements: true,
           user: {
             select: {
@@ -1168,6 +1188,7 @@ export const getAllJobs = async (
             },
           },
           candidates: {
+            take: 25,
             select: {
               id: true,
               created_by: true,
@@ -1188,6 +1209,7 @@ export const getAllJobs = async (
             },
           },
           applications: {
+            take: 50,
             select: {
               match_score: true,
             },
@@ -1576,7 +1598,15 @@ export const getJobById = async (
         }
         if (!isClientAdmin) {
           const jobOwner = gJob.created_by || gJob.createdBy;
+          const creatorRole = gJob.user?.role;
+          const isCreatedByAdmin =
+            creatorRole === "SUPER_ADMIN" ||
+            creatorRole === "CLIENT_ADMIN" ||
+            creatorRole === "ADMIN" ||
+            gJob.user?.email === "operations@tasknera.com" ||
+            gJob.user?.email === "admin@gmail.com";
           if (
+            !isCreatedByAdmin &&
             jobOwner &&
             jobOwner !== req.user?.userId &&
             jobOwner !== req.user?.id
@@ -1658,6 +1688,10 @@ export const getJobById = async (
           }
         }
 
+        if (GLOBAL_JOB_STORE.size >= 200) {
+          const oldestKey = GLOBAL_JOB_STORE.keys().next().value;
+          if (oldestKey) GLOBAL_JOB_STORE.delete(oldestKey);
+        }
         GLOBAL_JOB_STORE.set(job.id, job);
 
         const isExcludedWorker = (
