@@ -291,31 +291,11 @@ const Header: React.FC = () => {
       ),
     },
     {
-      label: 'Jobs & Requisitions',
-      href: '/jobs',
-      icon: (
-        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <rect x="2" y="7" width="20" height="14" rx="2" strokeWidth={2} />
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v2" />
-        </svg>
-      ),
-    },
-    {
       label: 'Candidate Details',
       href: '/candidate-details',
       icon: (
         <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Recruitment Pipeline',
-      href: '/pipeline',
-      icon: (
-        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <rect x="3.5" y="4" width="17" height="16" rx="1.5" strokeWidth={2} />
-          <path d="M9 4.5v15M15 4.5v15" strokeWidth={2} strokeLinecap="round" />
         </svg>
       ),
     },
@@ -703,8 +683,8 @@ const Header: React.FC = () => {
                   })}
                 </div>
 
-              <Link href="/pipeline" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
-                View recruitment pipeline <span aria-hidden="true">›</span>
+              <Link href="/clients" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
+                View clients &amp; pipelines <span aria-hidden="true">›</span>
               </Link>
               </div>
             )}

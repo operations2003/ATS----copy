@@ -221,21 +221,23 @@ export default function ClientJobsGridPage() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-12">
         {/* Breadcrumb & Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-            <Link href="/clients" className="hover:text-[#3563E9] transition-colors">
-              Clients
-            </Link>
-            <span>/</span>
-            <span className="text-slate-900 font-bold">{client?.clientName || 'Client Jobs'}</span>
-          </div>
-
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/clients"
               className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs"
             >
               ← Back to Clients
             </Link>
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+              <Link href="/clients" className="hover:text-[#3563E9] transition-colors">
+                Clients
+              </Link>
+              <span>/</span>
+              <span className="text-slate-900 font-bold">{client?.clientName || 'Client Jobs'}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={loadClientJobs}
