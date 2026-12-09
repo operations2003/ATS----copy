@@ -56,6 +56,8 @@ export interface CandidateSubmissionDetailsPayload {
   submittedByEmail?: string;
   submittedAt: string;
   updatedAt: string;
+  originalCvFileName?: string;
+  hasOriginalCv?: boolean;
   files?: CandidateDetailFileMeta[];
 }
 
@@ -98,6 +100,8 @@ const sanitizeRecord = (raw: any, fallbackOrg: string): CandidateSubmissionDetai
     submittedByEmail: raw.submittedByEmail ? String(raw.submittedByEmail) : undefined,
     submittedAt: String(raw.submittedAt || new Date().toISOString()),
     updatedAt: String(raw.updatedAt || new Date().toISOString()),
+    originalCvFileName: raw.originalCvFileName ? String(raw.originalCvFileName).trim() : undefined,
+    hasOriginalCv: typeof raw.hasOriginalCv === 'boolean' ? raw.hasOriginalCv : Boolean(raw.originalCvFileName),
     files: Array.isArray(raw.files)
       ? raw.files
           .filter((f: any) => f && f.id && f.fileName)
@@ -135,11 +139,11 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
 
     const userOrgId = req.user.organizationId || 'org-tasknera';
     const isSuperAdminCaller = String(req.user.role || '').toUpperCase() === 'SUPER_ADMIN';
-    let targetCandidate: { id: string; organizationId: string | null } | null = null;
+    let targetCandidate: { id: string; organizationId: string | null; resume_file_url: string | null; file_hash: string | null } | null = null;
     if (isUuid(candidateId)) {
       targetCandidate = await prisma.candidate.findUnique({
         where: { id: candidateId },
-        select: { id: true, organizationId: true },
+        select: { id: true, organizationId: true, resume_file_url: true, file_hash: true },
       }).catch(() => null);
       if (targetCandidate && !isSuperAdminCaller && !orgsMatch(targetCandidate.organizationId, userOrgId)) {
         res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
@@ -169,6 +173,14 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
     const existingDetails: any = existingLog?.details && typeof existingLog.details === 'object' ? existingLog.details : {};
     const nowIso = new Date().toISOString();
 
+    const resolvedOriginalCvName =
+      String(
+        existingDetails.originalCvFileName ||
+        targetCandidate?.resume_file_url ||
+        body.originalCvFileName ||
+        ''
+      ).trim() || undefined;
+
     const record: CandidateSubmissionDetailsPayload = {
       id: targetId,
       candidateId,
@@ -197,6 +209,8 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       submittedByEmail: submitterUser?.email || existingDetails.submittedByEmail || req.user.email || '',
       submittedAt: existingDetails.submittedAt || nowIso,
       updatedAt: nowIso,
+      originalCvFileName: resolvedOriginalCvName,
+      hasOriginalCv: Boolean(resolvedOriginalCvName || targetCandidate?.file_hash || targetCandidate),
       files: Array.isArray(existingDetails.files) ? existingDetails.files : [],
     };
 
@@ -349,6 +363,34 @@ export const getAllCandidateSubmissionDetails = async (req: AuthRequest, res: Re
       results.push(parsed);
     }
 
+    // Batch-enrich with original evaluation CV filename/availability (no blob fields fetched)
+    const candidateUuids = Array.from(
+      new Set(results.map((r) => r.candidateId).filter((cid) => isUuid(cid)))
+    );
+    if (candidateUuids.length > 0) {
+      const [dbCands, resumeLogs] = await Promise.all([
+        prisma.candidate.findMany({
+          where: { id: { in: candidateUuids } },
+          select: { id: true, resume_file_url: true, file_hash: true },
+        }).catch(() => []),
+        prisma.auditLog.findMany({
+          where: { targetType: 'CANDIDATE_RESUME', targetId: { in: candidateUuids } },
+          select: { targetId: true },
+        }).catch(() => []),
+      ]);
+      const candMap = new Map(dbCands.map((c) => [c.id, c]));
+      const resumeSet = new Set(resumeLogs.map((l) => l.targetId).filter(Boolean));
+      for (const item of results) {
+        const c = candMap.get(item.candidateId);
+        if (!item.originalCvFileName && c?.resume_file_url) {
+          item.originalCvFileName = c.resume_file_url;
+        }
+        item.hasOriginalCv = Boolean(
+          item.originalCvFileName || c?.resume_file_url || c?.file_hash || resumeSet.has(item.candidateId) || isUuid(item.candidateId)
+        );
+      }
+    }
+
     res.status(200).json({ success: true, count: results.length, details: results });
   } catch (err: any) {
     console.error('[Get Candidate Submission Details Error]', err);
@@ -387,6 +429,18 @@ export const getCandidateSubmissionDetailById = async (req: AuthRequest, res: Re
       if (!isSuperAdmin && !orgsMatch(parsed.organizationId, callerOrg)) continue;
       if (!isAdminRole(req.user) && parsed.submittedByUserId && parsed.submittedByUserId !== req.user.userId) {
         continue;
+      }
+      if (isUuid(parsed.candidateId)) {
+        const candMeta = await prisma.candidate.findUnique({
+          where: { id: parsed.candidateId },
+          select: { id: true, resume_file_url: true, file_hash: true },
+        }).catch(() => null);
+        if (!parsed.originalCvFileName && candMeta?.resume_file_url) {
+          parsed.originalCvFileName = candMeta.resume_file_url;
+        }
+        parsed.hasOriginalCv = Boolean(
+          parsed.originalCvFileName || candMeta?.resume_file_url || candMeta?.file_hash || candMeta
+        );
       }
       res.status(200).json({ success: true, detail: parsed });
       return;

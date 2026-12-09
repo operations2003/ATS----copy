@@ -14,8 +14,9 @@ export async function GET(
     const authHeader = req.headers.get('authorization');
     const authHeaders: HeadersInit = authHeader ? { Authorization: authHeader } : {};
 
+    const search = req.nextUrl.search || '';
     const res = await fetch(
-      `${backendUrl}/candidates/${encodeURIComponent(candidateId)}/cv`,
+      `${backendUrl}/candidates/${encodeURIComponent(candidateId)}/cv${search}`,
       { headers: authHeaders, cache: 'no-store' }
     );
 

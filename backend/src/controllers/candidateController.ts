@@ -3518,12 +3518,18 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
         : (decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`)
     );
     const asciiSafeName = finalFileName.replace(/[^\w.\- ()]/g, '_');
+    const wantsInline = String(req.query.inline || '') === '1' || String(req.query.download || '') === '0';
+    const isSafeInlineMime =
+      loaded.mimeType === 'application/pdf' ||
+      String(loaded.mimeType || '').startsWith('text/') ||
+      String(loaded.mimeType || '').startsWith('image/');
+    const disposition = wantsInline && isSafeInlineMime ? 'inline' : 'attachment';
 
     res.setHeader('Content-Type', loaded.mimeType || 'application/octet-stream');
     res.setHeader('Content-Length', String(loaded.buffer.length));
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${asciiSafeName}"; filename*=UTF-8''${encodeURIComponent(finalFileName)}`
+      `${disposition}; filename="${asciiSafeName}"; filename*=UTF-8''${encodeURIComponent(finalFileName)}`
     );
     res.setHeader('X-Candidate-File-Name', asciiSafeName);
     if (isGeneratedFallback) {

@@ -41,6 +41,8 @@ export interface CandidateSubmissionDetails {
   submittedByEmail?: string;
   submittedAt?: string;
   updatedAt?: string;
+  originalCvFileName?: string;
+  hasOriginalCv?: boolean;
   files?: CandidateDetailAttachment[];
 }
 
@@ -57,6 +59,7 @@ interface CandidateSubmitDetailsModalProps {
     experience?: string;
     languages?: string;
     qualification?: string;
+    fileName?: string;
     atsScore?: number | null;
   } | null;
   job?: {
@@ -238,6 +241,7 @@ export default function CandidateSubmitDetailsModal({
         jobId: job?.id || '',
         jobTitle: job?.title || form.process || '',
         clientName: job?.client || '',
+        originalCvFileName: candidate.fileName || undefined,
         atsScore: typeof candidate.atsScore === 'number' ? candidate.atsScore : null,
         ...form,
         name: form.name.trim(),
@@ -571,6 +575,20 @@ export default function CandidateSubmitDetailsModal({
             </div>
 
             <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+              <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">
+                    Original Evaluation CV Preserved
+                  </div>
+                  <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                    {candidate.fileName || `${candidate.name || 'Candidate'}_CV.pdf`}
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-800">
+                  Auto-Linked
+                </span>
+              </div>
+
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Upload Candidate Documents / Files (Optional)
               </label>

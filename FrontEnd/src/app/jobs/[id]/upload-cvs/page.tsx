@@ -1340,6 +1340,7 @@ export default function BatchCVUploadPage() {
                 id: submitModalItem.candidateId,
                 name: submitModalItem.candidateName || submitModalItem.name.replace(/\.(pdf|docx?|txt)$/i, ''),
                 email: submitModalItem.candidateEmail || '',
+                fileName: submitModalItem.name || '',
                 atsScore: submitModalItem.atsScore ?? null,
               }
             : null

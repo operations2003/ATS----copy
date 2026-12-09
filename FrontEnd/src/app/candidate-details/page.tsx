@@ -30,6 +30,7 @@ export default function CandidateDetailsPage() {
   const [editingDetail, setEditingDetail] = useState<CandidateSubmissionDetails | null>(null);
   const [uploadingDetailId, setUploadingDetailId] = useState<string | null>(null);
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
+  const [cvBusyId, setCvBusyId] = useState<string | null>(null);
   const uploadTargetDetailRef = useRef<CandidateSubmissionDetails | null>(null);
   const rowFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -146,6 +147,58 @@ export default function CandidateDetailsPage() {
       setError(err?.message || 'Unable to open saved file.');
     } finally {
       setFileBusyId(null);
+    }
+  };
+
+  const handleOpenOrDownloadOriginalCv = async (detail: CandidateSubmissionDetails, download = true) => {
+    if (!detail.candidateId) {
+      setError('No linked candidate ID found for downloading original CV.');
+      return;
+    }
+
+    setCvBusyId(detail.id);
+    setError(null);
+    try {
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const primaryBase = getResolvedBackendUrl();
+      const encodedCandId = encodeURIComponent(detail.candidateId);
+      const qs = download ? '?download=1' : '?inline=1';
+      const backendPath = `${primaryBase}/candidates/${encodedCandId}/cv${qs}`;
+      const proxyPath = `/api/candidates/${encodedCandId}/cv${qs}`;
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+
+      let res: Response | null = await fetch(backendPath, { headers, cache: 'no-store' }).catch(() => null);
+      if (!res || (primaryBase !== '/api' && (res.status === 404 || res.status >= 502))) {
+        res = await fetch(proxyPath, { headers, cache: 'no-store' });
+      }
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || 'Original CV is not stored on the server for this candidate.');
+      }
+
+      const blob = await res.blob();
+      const headerName =
+        res.headers.get('x-candidate-file-name') ||
+        detail.originalCvFileName ||
+        `${(detail.name || 'Candidate').replace(/\s+/g, '_')}_CV.pdf`;
+      const url = URL.createObjectURL(blob);
+
+      if (download) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = headerName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to download original uploaded CV.');
+    } finally {
+      setCvBusyId(null);
     }
   };
 
@@ -434,6 +487,7 @@ export default function CandidateDetailsPage() {
                     <th className="py-3.5 px-4">Email & Location</th>
                     <th className="py-3.5 px-4">Process / Client</th>
                     <th className="py-3.5 px-4">Exp & Current CTC</th>
+                    <th className="py-3.5 px-4">Original CV</th>
                     <th className="py-3.5 px-4">Saved Files</th>
                     <th className="py-3.5 px-4 text-right">Action</th>
                   </tr>
@@ -468,6 +522,24 @@ export default function CandidateDetailsPage() {
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-slate-800">{d.experience || '—'}</div>
                         <div className="text-slate-500 mt-0.5">CTC: {d.currentCtc || '—'}</div>
+                      </td>
+                      <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex flex-col items-start gap-1 max-w-[180px]">
+                          <span
+                            className="text-[11px] font-semibold text-slate-700 truncate max-w-[175px]"
+                            title={d.originalCvFileName || `${d.name}_CV.pdf`}
+                          >
+                            {d.originalCvFileName || `${d.name}_CV.pdf`}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={cvBusyId === d.id}
+                            onClick={() => handleOpenOrDownloadOriginalCv(d, true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EFF4FF] hover:bg-blue-100 text-[#2851D6] border border-blue-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {cvBusyId === d.id ? 'Downloading...' : '⬇ Download CV'}
+                          </button>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                         <div className="flex flex-col items-start gap-1.5 max-w-[200px]">
@@ -655,6 +727,46 @@ export default function CandidateDetailsPage() {
                 </div>
               </section>
 
+              {/* Original CV (Uploaded During Evaluation) */}
+              <section>
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Original Uploaded CV (From Evaluation)
+                  </h3>
+                  <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
+                    Preserved from evaluation
+                  </span>
+                </div>
+                <div className="bg-blue-50/40 p-4 rounded-2xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 truncate">
+                      {selectedDetail.originalCvFileName || `${selectedDetail.name || 'Candidate'}_CV.pdf`}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Exact resume file originally uploaded and parsed during AI evaluation.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={cvBusyId === selectedDetail.id}
+                      onClick={() => handleOpenOrDownloadOriginalCv(selectedDetail, false)}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      View CV
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cvBusyId === selectedDetail.id}
+                      onClick={() => handleOpenOrDownloadOriginalCv(selectedDetail, true)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#3563E9] hover:bg-[#2851D6] text-white font-bold text-xs shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {cvBusyId === selectedDetail.id ? 'Downloading...' : '⬇ Download CV'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
               {/* Saved Candidate Files & Documents */}
               <section>
                 <div className="flex items-center justify-between gap-3 mb-3">
@@ -756,6 +868,7 @@ export default function CandidateDetailsPage() {
                 experience: editingDetail.experience,
                 languages: editingDetail.languagesKnown,
                 qualification: editingDetail.qualification,
+                fileName: editingDetail.originalCvFileName,
                 atsScore: editingDetail.atsScore ?? null,
               }
             : null

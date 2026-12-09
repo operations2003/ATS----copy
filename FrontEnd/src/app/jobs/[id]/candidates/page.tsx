@@ -3436,6 +3436,7 @@ export default function JobCandidatesPage() {
                     Array.isArray(submitFormCandidate.education) && submitFormCandidate.education.length > 0
                       ? submitFormCandidate.education.map((e: any) => e.degree || e.field).filter(Boolean).join(', ')
                       : '',
+                  fileName: submitFormCandidate.fileName || '',
                   atsScore: Math.round(submitFormCandidate.matchScore ?? submitFormCandidate.atsScore ?? 0),
                 }
               : null
