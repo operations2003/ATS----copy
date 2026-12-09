@@ -1835,7 +1835,7 @@ export default function ClientsPage() {
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-7">
           {[
             { label: 'Clients', value: overallTotals.clients, tone: 'text-slate-900', pill: 'bg-slate-100 text-slate-700' },
-            { label: 'Client JDs', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
+            { label: 'Vacancies', value: overallTotals.jds, tone: 'text-[#3563E9]', pill: 'bg-[#EFF4FF] text-[#3563E9]' },
             { label: 'Applicants', value: overallTotals.total, tone: 'text-indigo-700', pill: 'bg-indigo-50 text-indigo-700' },
             { label: 'Not Reviewed', value: overallTotals.pendingReview, tone: 'text-amber-700', pill: 'bg-amber-50 text-amber-700' },
             { label: 'Candidates Sent', value: overallTotals.submittedCount, tone: 'text-emerald-700', pill: 'bg-emerald-50 text-emerald-700' },
@@ -1976,7 +1976,7 @@ export default function ClientsPage() {
                         <div className="grid grid-cols-4 gap-1.5 mb-4 text-center">
                           <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <div className="text-sm font-black text-slate-900">{jdsCount}</div>
-                            <div className="text-[10px] font-bold text-slate-500">JDs</div>
+                            <div className="text-[10px] font-bold text-slate-500">Vacancies</div>
                           </div>
                           <div className="bg-indigo-50/70 rounded-xl p-2 border border-indigo-100">
                             <div className="text-sm font-black text-indigo-700">{st.total}</div>
@@ -2006,7 +2006,7 @@ export default function ClientsPage() {
                           }}
                           className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          View Jobs &amp; Pipeline →
+                          View Vacancies →
                         </button>
 
                         {isAdmin && (
