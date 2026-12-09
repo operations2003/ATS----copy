@@ -238,7 +238,35 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       });
     }
 
-    // Keep core Candidate & Evaluation rows synchronized when candidateId is a database UUID
+    // Keep core Candidate, CandidateApplication & Evaluation rows synchronized (never lose data across views)
+    const ownerUserId =
+      (isUuid(existingDetails.submittedByUserId) ? existingDetails.submittedByUserId : null) ||
+      submitterUser?.id ||
+      (isUuid(req.user.userId) ? req.user.userId : null);
+
+    if (isUuid(candidateId) && !targetCandidate && ownerUserId) {
+      targetCandidate = await prisma.candidate
+        .create({
+          data: {
+            id: candidateId,
+            job_id: jobId && isUuid(jobId) ? jobId : null,
+            organizationId: validOrgId || userOrgId || 'org-tasknera',
+            name: record.name,
+            email: record.email || null,
+            phone: record.contactNumber || null,
+            location: record.currentLocation || null,
+            total_experience: record.experience || null,
+            resume_file_url: record.originalCvFileName || null,
+            parsing_status: 'PARSED',
+            processing_stage: 'completed',
+            source: 'candidate_details',
+            created_by: ownerUserId,
+          },
+          select: { id: true, organizationId: true, resume_file_url: true, file_hash: true },
+        })
+        .catch(() => null);
+    }
+
     if (isUuid(candidateId) && targetCandidate) {
       await prisma.candidate.update({
         where: { id: candidateId },
@@ -249,16 +277,56 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
           ...(record.currentLocation ? { location: record.currentLocation } : {}),
           ...(record.experience ? { total_experience: record.experience } : {}),
         },
-      });
+      }).catch(() => null);
+
+      if (jobId && isUuid(jobId)) {
+        await prisma.candidateApplication
+          .upsert({
+            where: { job_id_candidate_id: { job_id: jobId, candidate_id: candidateId } },
+            update: {
+              ...(typeof record.atsScore === 'number' ? { match_score: record.atsScore } : {}),
+            },
+            create: {
+              job_id: jobId,
+              candidate_id: candidateId,
+              stage: 'SCREENING',
+              match_score: typeof record.atsScore === 'number' ? record.atsScore : null,
+              status: 'active',
+            },
+          })
+          .catch(() => null);
+      }
 
       const evalWhere: any = { candidateId };
       if (jobId) {
         evalWhere.OR = isUuid(jobId) ? [{ jobId }, { candidateJobId: jobId }] : [{ candidateJobId: jobId }];
       }
-      await prisma.evaluation.updateMany({
+      const evalUpdateRes = await prisma.evaluation.updateMany({
         where: evalWhere,
         data: { decision: 'SUBMIT', updatedAt: new Date() },
       });
+
+      if ((evalUpdateRes?.count || 0) === 0 && jobId && isUuid(jobId) && ownerUserId) {
+        const evalScore = typeof record.atsScore === 'number' ? Math.round(record.atsScore) : 0;
+        await prisma.evaluation
+          .create({
+            data: {
+              organizationId: validOrgId || userOrgId || 'org-tasknera',
+              candidateId,
+              jobId,
+              candidateJobId: jobId,
+              createdByUserId: ownerUserId,
+              evaluatedBy: submitterUser?.id || ownerUserId,
+              score: evalScore,
+              atsScore: evalScore,
+              matchLevel: evalScore >= 75 ? 'STRONG MATCH' : evalScore >= 50 ? 'MODERATE MATCH' : 'LOW FIT',
+              mandatoryCompliance: 'N/A',
+              decision: 'SUBMIT',
+              status: 'COMPLETED',
+            },
+          })
+          .catch(() => null);
+      }
     }
 
     // Always synchronize submitted candidate into Recruiter Pipeline starting in Screened

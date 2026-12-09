@@ -913,10 +913,109 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       return true;
     });
 
-    // Combine unique candidates (DB + Memory), deduplicating across ANY shared identifier
+    // Combine unique candidates (DB + Memory + Candidate Details), deduplicating across ANY shared identifier
     // Preferring DB records over in-memory copies and PARSED records over FAILED copies.
-    const rawList = [...memCandidates, ...dbCandidates];
-    const resultList = deduplicateCandidateRecords(rawList);
+    const submissionDetailLogs = await prisma.auditLog
+      .findMany({
+        where: { targetType: 'CANDIDATE_SUBMISSION_DETAILS' },
+        orderBy: { createdAt: 'desc' },
+      })
+      .catch(() => []);
+
+    const subDetailsByCand = new Map<string, any>();
+    for (const log of submissionDetailLogs) {
+      const det: any = log.details;
+      if (!det || typeof det !== 'object') continue;
+      const detOrg = det.organizationId || 'org-tasknera';
+      if (!isSuperAdmin && !isSameOrgOrInternalTasknera(detOrg, userOrgId)) continue;
+      const detJobId = String(det.jobId || '').trim();
+      if (detJobId !== jobId) continue;
+      const detCandId = String(det.candidateId || '').trim();
+      if (!detCandId) continue;
+      if (!subDetailsByCand.has(detCandId)) {
+        subDetailsByCand.set(detCandId, det);
+      }
+    }
+
+    const extraSubmissionRecords: CandidateRecord[] = [];
+    const presentCandIds = new Set([
+      ...dbCandidates.map((c) => c.id),
+      ...memCandidates.map((c) => c.id),
+    ]);
+
+    for (const [detCandId, det] of subDetailsByCand.entries()) {
+      if (presentCandIds.has(detCandId)) continue;
+      extraSubmissionRecords.push({
+        id: detCandId,
+        jobId,
+        organizationId: det.organizationId || userOrgId,
+        name: String(det.name || 'Candidate').trim(),
+        email: det.email ? String(det.email).trim() : null,
+        phone: det.contactNumber ? String(det.contactNumber).trim() : null,
+        location: det.currentLocation ? String(det.currentLocation).trim() : null,
+        currentTitle: null,
+        currentCompany: null,
+        totalExperience: det.experience ? String(det.experience).trim() : null,
+        relevantExperience: det.experience ? String(det.experience).trim() : null,
+        summary: null,
+        languages: det.languagesKnown
+          ? String(det.languagesKnown)
+              .split(',')
+              .map((s: string) => s.trim())
+              .filter(Boolean)
+          : [],
+        education: det.qualification
+          ? [{ degree: String(det.qualification).trim(), institution: '', field: '', year: '' }]
+          : [],
+        parsingStatus: 'PARSED',
+        processingStage: 'completed',
+        validationErrors: [],
+        parsingMetadata: {
+          fileName: det.originalCvFileName || `${String(det.name || 'Candidate').replace(/\s+/g, '_')}_CV.pdf`,
+          fileType: 'application/pdf',
+          pageCount: 1,
+          extractionMethod: 'candidate-details',
+          ocrUsed: false,
+          characterCount: 0,
+          wordCount: 0,
+        },
+        fileName: det.originalCvFileName || `${String(det.name || 'Candidate').replace(/\s+/g, '_')}_CV.pdf`,
+        fileSize: 0,
+        uploadedAt: det.submittedAt || new Date().toISOString(),
+        uploadedBy: det.submittedByUserId || undefined,
+        matchScore: typeof det.atsScore === 'number' ? Math.round(det.atsScore) : undefined,
+        atsScore: typeof det.atsScore === 'number' ? Math.round(det.atsScore) : undefined,
+        decision: 'SUBMIT',
+        recommendation: 'SUBMIT',
+        skills: [],
+        technologies: [],
+        tools: [],
+        industries: [],
+        certifications: [],
+        experience: [],
+        responsibilities: [],
+        achievements: [],
+        projects: [],
+        rawText: '',
+        sourceEvidence: {},
+      } as CandidateRecord);
+    }
+
+    const rawList = [...memCandidates, ...dbCandidates, ...extraSubmissionRecords];
+    const resultList = deduplicateCandidateRecords(rawList).map((c) => {
+      const sub = subDetailsByCand.get(c.id);
+      if (!sub) return c;
+      return {
+        ...c,
+        name: c.name || sub.name || 'Candidate',
+        email: c.email || sub.email || null,
+        phone: c.phone || sub.contactNumber || null,
+        location: c.location || sub.currentLocation || null,
+        totalExperience: c.totalExperience || sub.experience || null,
+        decision: (c as any).decision === 'REJECT' ? 'REJECT' : 'SUBMIT',
+        submissionDetails: sub,
+      };
+    });
 
     // Enrich candidates with evaluations from DB or memory store (supports custom non-UUID IDs)
     let targetJob: any = await getJobFromStoreOrDb(jobId);
