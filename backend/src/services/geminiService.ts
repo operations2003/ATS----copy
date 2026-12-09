@@ -68,14 +68,15 @@ export interface NormalizedJdSchema {
   soft_skills: string[];
 }
 
-export const PRIMARY_GEMINI_MODEL = "gemini-3.1-flash-lite";
-export const FALLBACK_GEMINI_MODEL = "gemini-3.1-flash-lite-preview";
-const GEMINI_TIMEOUT_MS = 45000; // 45-second timeout for large documents (e.g. 7k+ char JDs)
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const PRIMARY_GEMINI_MODEL = (process.env.GEMINI_PRIMARY_MODEL || "gemini-3.5-flash-lite").trim();
+export const FALLBACK_GEMINI_MODEL = (process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-lite-latest").trim();
+const GEMINI_TIMEOUT_MS = IS_SERVERLESS ? 18000 : 30000;
 
 // HTTP Status code classifications
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404]);
-const MAX_ATTEMPTS_PER_MODEL = 5; // 1 initial attempt + up to 4 retries
+const MAX_ATTEMPTS_PER_MODEL = IS_SERVERLESS ? 1 : 2; // Fast model failover over long sleeps
 
 // In-memory cache for supported models in this API account
 let cachedSupportedModels: Set<string> | null = null;
@@ -136,13 +137,38 @@ export async function isGeminiModelSupported(
 
   // Safe heuristic fallback for confirmed supported official models if query fails
   const knownSupported = new Set([
-    "gemini-3.1-flash-lite",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
     "gemini-flash-latest",
   ]);
   return knownSupported.has(modelName);
+}
+
+/**
+ * Returns an ordered list of fast, healthy Gemini models supported by the API key.
+ */
+export async function getOrderedGeminiCandidateModels(apiKey: string): Promise<string[]> {
+  await isGeminiModelSupported(PRIMARY_GEMINI_MODEL, apiKey).catch(() => false);
+  const preferredOrder = [
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
+  ];
+  const uniquePreferred = Array.from(new Set(preferredOrder.filter(Boolean)));
+  if (cachedSupportedModels && cachedSupportedModels.size > 0) {
+    const supported = uniquePreferred.filter(
+      (m) => cachedSupportedModels!.has(m) || cachedSupportedModels!.has(`models/${m}`)
+    );
+    if (supported.length > 0) {
+      return supported;
+    }
+  }
+  return uniquePreferred;
 }
 
 /**
@@ -351,16 +377,7 @@ async function executeGeminiJsonRequest(requestBody: any): Promise<any | null> {
 
   console.log("[Gemini] Request started");
 
-  const candidateModels: string[] = [PRIMARY_GEMINI_MODEL];
-  const isFallbackSupported = await isGeminiModelSupported(
-    FALLBACK_GEMINI_MODEL,
-    apiKey,
-  );
-  if (isFallbackSupported) {
-    candidateModels.push(FALLBACK_GEMINI_MODEL);
-  } else {
-    candidateModels.push("gemini-2.5-flash");
-  }
+  const candidateModels = await getOrderedGeminiCandidateModels(apiKey);
 
   for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
     const modelName = candidateModels[mIdx];
@@ -420,6 +437,11 @@ async function executeGeminiJsonRequest(requestBody: any): Promise<any | null> {
 
         const statusCode = response.status;
         if (NON_RETRYABLE_STATUS_CODES.has(statusCode)) {
+          if (statusCode === 404 && mIdx < candidateModels.length - 1) {
+            console.warn(`[Gemini] Model ${modelName} returned 404. Failing over to next model.`);
+            shouldTryNextModel = true;
+            break;
+          }
           console.error(
             `[Gemini] Non-retryable error received (${statusCode}). Halting request.`,
           );
@@ -427,9 +449,14 @@ async function executeGeminiJsonRequest(requestBody: any): Promise<any | null> {
         }
 
         if (RETRYABLE_STATUS_CODES.has(statusCode)) {
-          console.warn(`[Gemini] ${statusCode} received`);
+          console.warn(`[Gemini] ${statusCode} received on ${modelName}`);
+          // On 503/502/504 overloaded error, switch immediately to next fallback model when one exists
+          if (statusCode !== 429 && mIdx < candidateModels.length - 1) {
+            shouldTryNextModel = true;
+            break;
+          }
           if (attempt < MAX_ATTEMPTS_PER_MODEL) {
-            const delayMs = getBackoffDelayMs(attempt);
+            const delayMs = Math.min(getBackoffDelayMs(attempt), 2000);
             console.log(`[Gemini] Retrying in ${(delayMs / 1000).toFixed(1)} seconds`);
             await new Promise((res) => setTimeout(res, delayMs));
             continue;

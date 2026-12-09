@@ -148,19 +148,28 @@ export interface CandidateEvaluationPayload {
   evaluator: string;
 }
 
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const getPythonServiceUrls = (): string[] => {
   const configured = (process.env.DOCUMENT_PROCESSOR_URL || '').trim().replace(/\/+$/, '');
   const remote = (process.env.REMOTE_DOCUMENT_PROCESSOR_URL || '').trim().replace(/\/+$/, '');
   const isProd = process.env.NODE_ENV === 'production';
   const local = 'http://127.0.0.1:8000';
+  const isLoopbackUrl = (u: string) => {
+    try {
+      const parsed = new URL(u);
+      return /^(127\.0\.0\.1|localhost|0\.0\.0\.0|::1)$/i.test(parsed.hostname);
+    } catch {
+      return false;
+    }
+  };
   const urls: string[] = [];
-  if (configured) urls.push(configured);
-  if (remote && !urls.includes(remote)) urls.push(remote);
-  if (!isProd && !urls.includes(local)) urls.push(local);
+  if (configured && !(IS_SERVERLESS && isLoopbackUrl(configured))) urls.push(configured);
+  if (remote && !urls.includes(remote) && !(IS_SERVERLESS && isLoopbackUrl(remote))) urls.push(remote);
+  if (!isProd && !IS_SERVERLESS && !urls.includes(local)) urls.push(local);
   return urls;
 };
 
-const EVAL_TIMEOUT_MS = parseInt(process.env.PYTHON_EVAL_TIMEOUT_MS || process.env.PYTHON_TIMEOUT_MS || '15000', 10);
+const EVAL_TIMEOUT_MS = parseInt(process.env.PYTHON_EVAL_TIMEOUT_MS || process.env.PYTHON_TIMEOUT_MS || (IS_SERVERLESS ? '8000' : '15000'), 10);
 
 let lastEvaluationHealthCheck = 0;
 let evaluationServiceHealthyUrl: string | null = null;
@@ -175,7 +184,7 @@ async function getHealthyEvaluationServiceUrl(): Promise<string | null> {
   for (const url of urls) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const timeoutId = setTimeout(() => controller.abort(), IS_SERVERLESS ? 2000 : 5000);
       const res = await fetch(`${url}/health`, { signal: controller.signal }).catch(() => null);
       clearTimeout(timeoutId);
       if (res && res.ok) {

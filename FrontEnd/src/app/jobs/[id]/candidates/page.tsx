@@ -1961,7 +1961,7 @@ export default function JobCandidatesPage() {
 
     try {
       const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-      const CHUNK_SIZE = 5;
+      const CHUNK_SIZE = 1;
       const chunks: UploadQueueItem[][] = [];
       for (let i = 0; i < items.length; i += CHUNK_SIZE) {
         chunks.push(items.slice(i, i + CHUNK_SIZE));
@@ -2019,11 +2019,17 @@ export default function JobCandidatesPage() {
               );
               if (matchedCandidate) {
                 const isDup = matchedCandidate.isDuplicate || matchedCandidate.parsingStatus === 'DUPLICATE';
+                const isEvalFailed = matchedCandidate.processingStage === 'failed';
+                const finalStatus = isDup
+                  ? 'DUPLICATE'
+                  : (matchedCandidate.parsingStatus === 'FAILED' || isEvalFailed ? 'FAILED' : matchedCandidate.parsingStatus);
                 return {
                   ...q,
-                  status: isDup ? 'DUPLICATE' : matchedCandidate.parsingStatus,
+                  status: finalStatus,
                   progress: 100,
-                  error: isDup ? (matchedCandidate.errorMessage || 'This CV is already uploaded to this JD.') : matchedCandidate.errorMessage,
+                  error: isDup
+                    ? (matchedCandidate.errorMessage || 'This CV is already uploaded to this JD.')
+                    : (matchedCandidate.errorMessage || (matchedCandidate as any).scoringError),
                   candidateId: matchedCandidate.id,
                 };
               }
@@ -2646,7 +2652,7 @@ export default function JobCandidatesPage() {
                   </h4>
                   {uploadQueue.some(q => q.status === 'PARSED' || q.status === 'DUPLICATE' || q.status === 'FAILED') && (
                     <button
-                      onClick={() => setUploadQueue(prev => prev.filter(q => q.status !== 'PARSED' && q.status !== 'DUPLICATE'))}
+                      onClick={() => setUploadQueue(prev => prev.filter(q => q.status !== 'PARSED' && q.status !== 'DUPLICATE' && q.status !== 'FAILED'))}
                       className="text-xs text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
                     >
                       Clear Completed
@@ -2656,10 +2662,17 @@ export default function JobCandidatesPage() {
 
                 <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                   {uploadQueue.map(item => (
-                    <div key={item.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200/80 text-xs">
-                      <div className="flex items-center gap-3 truncate">
-                        <span className="font-bold text-slate-800 truncate">{item.name}</span>
-                        <span className="text-[10px] text-slate-400">{formatBytes(item.size)}</span>
+                    <div key={item.id} className="flex items-center justify-between gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200/80 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-3 truncate">
+                          <span className="font-bold text-slate-800 truncate">{item.name}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">{formatBytes(item.size)}</span>
+                        </div>
+                        {item.error && (item.status === 'FAILED' || item.status === 'DUPLICATE') && (
+                          <p className={`mt-1 text-[11px] truncate ${item.status === 'FAILED' ? 'text-rose-600' : 'text-amber-700'}`} title={item.error}>
+                            {item.error}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-mono font-bold ${
@@ -2669,6 +2682,16 @@ export default function JobCandidatesPage() {
                         }`}>
                           {item.status === 'DUPLICATE' ? 'ALREADY UPLOADED (SKIPPED)' : item.status}
                         </span>
+                        {item.status === 'FAILED' && item.file && !isUploading && (
+                          <button
+                            type="button"
+                            onClick={() => processUploadBatch([{ ...item, status: 'UPLOADING', progress: 10, error: undefined }])}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 transition-colors cursor-pointer"
+                            title="Retry uploading and parsing this CV"
+                          >
+                            Retry
+                          </button>
+                        )}
                         {item.status === 'PARSED' && (
                           <button
                             type="button"

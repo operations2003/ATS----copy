@@ -1,9 +1,29 @@
+import path from "path";
+import fs from "fs";
+import { pathToFileURL } from "url";
+
 let PDFParseClass: any = null;
 let pdfParseFn: any = null;
 try {
   const pkg = require("pdf-parse");
   if (pkg && pkg.PDFParse) {
     PDFParseClass = pkg.PDFParse;
+    try {
+      const workerCandidates = [
+        "pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs",
+        "pdf-parse/dist/worker/pdf.worker.mjs",
+        "pdfjs-dist/legacy/build/pdf.worker.mjs",
+      ];
+      for (const mod of workerCandidates) {
+        try {
+          const resolvedWorker = require.resolve(mod);
+          if (resolvedWorker && fs.existsSync(resolvedWorker) && typeof PDFParseClass.setWorker === "function") {
+            PDFParseClass.setWorker(pathToFileURL(resolvedWorker).href);
+            break;
+          }
+        } catch {}
+      }
+    } catch {}
   } else if (typeof pkg === "function") {
     pdfParseFn = pkg;
   }
@@ -205,40 +225,65 @@ export const performOcrFallback = async (buffer: Buffer): Promise<string> => {
   }
 
   try {
-    console.log(
-      `[OCR Fallback] Initializing Tesseract OCR for ${imagesToOcr.length} image stream(s)...`,
-    );
-    const path = require("path");
-    const fs = require("fs");
     const localTrainedDataDir = path.resolve(__dirname, "../../");
     const hasLocalTrainedData = fs.existsSync(
       path.join(localTrainedDataDir, "eng.traineddata"),
     );
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-    let worker: any;
-    if (hasLocalTrainedData) {
-      worker = await createWorker("eng", 1, {
-        langPath: localTrainedDataDir,
-        gzip: false,
-      });
-    } else {
-      worker = await createWorker("eng");
+    if (isServerless && !hasLocalTrainedData) {
+      console.warn(
+        "[OCR Fallback] Serverless environment without local eng.traineddata; skipping Tesseract CDN download so multimodal PDF reader runs immediately.",
+      );
+      return "";
     }
 
-    const ocrTexts: string[] = [];
-    for (const img of imagesToOcr) {
+    console.log(
+      `[OCR Fallback] Initializing Tesseract OCR for ${imagesToOcr.length} image stream(s)...`,
+    );
+
+    const ocrPromise = (async () => {
+      let worker: any;
       try {
-        const ret = await worker.recognize(img);
-        if (ret && ret.data && ret.data.text && ret.data.text.trim()) {
-          ocrTexts.push(ret.data.text.trim());
+        if (hasLocalTrainedData) {
+          worker = await createWorker("eng", 1, {
+            langPath: localTrainedDataDir,
+            gzip: false,
+          });
+        } else {
+          worker = await createWorker("eng");
         }
-      } catch (pageOcrErr) {
-        console.warn("[OCR Page Warning]:", pageOcrErr);
-      }
-    }
-    await worker.terminate();
 
-    const result = ocrTexts.join("\n\n");
+        const ocrTexts: string[] = [];
+        for (const img of imagesToOcr.slice(0, 4)) {
+          try {
+            const ret = await worker.recognize(img);
+            if (ret && ret.data && ret.data.text && ret.data.text.trim()) {
+              ocrTexts.push(ret.data.text.trim());
+            }
+          } catch (pageOcrErr) {
+            console.warn("[OCR Page Warning]:", pageOcrErr);
+          }
+        }
+        return ocrTexts.join("\n\n");
+      } finally {
+        if (worker && typeof worker.terminate === "function") {
+          await worker.terminate().catch(() => {});
+        }
+      }
+    })();
+
+    const timeoutMs = parseInt(process.env.OCR_TIMEOUT_MS || "10000", 10);
+    const result = await Promise.race<string>([
+      ocrPromise,
+      new Promise<string>((resolve) =>
+        setTimeout(() => {
+          console.warn(`[OCR Fallback] Timed out after ${timeoutMs}ms.`);
+          resolve("");
+        }, timeoutMs),
+      ),
+    ]);
+
     console.log(
       `[OCR Fallback] OCR completed. Extracted ${result.length} characters.`,
     );
@@ -435,13 +480,19 @@ export const extractTextFromBuffer = async (
     try {
       if (PDFParseClass) {
         const parser = new PDFParseClass({ data: buffer });
-        if (typeof parser.load === "function") {
-          await parser.load();
-        }
-        const result = await parser.getText();
-        if (result) {
-          extractedText = result.text || "";
-          pageCount = result.total || 1;
+        try {
+          if (typeof parser.load === "function") {
+            await parser.load();
+          }
+          const result = await parser.getText();
+          if (result) {
+            extractedText = result.text || "";
+            pageCount = result.total || 1;
+          }
+        } finally {
+          if (typeof parser.destroy === "function") {
+            await parser.destroy().catch(() => {});
+          }
         }
       } else if (pdfParseFn) {
         const data = await pdfParseFn(buffer);

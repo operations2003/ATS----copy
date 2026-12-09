@@ -24,14 +24,15 @@ import {
   isInvalidCandidateName,
   resolveValidCandidateName,
 } from './cvParsingService';
-import { isGeminiModelSupported, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL } from './geminiService';
+import { getOrderedGeminiCandidateModels } from './geminiService';
 
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 // Configurable environment parameters
 const GEMINI_RPM = parseInt(process.env.GEMINI_RPM || '15', 10); // Free tier: ~15 RPM
-const GEMINI_MAX_CONCURRENCY = parseInt(process.env.GEMINI_MAX_CONCURRENCY || '2', 10);
-const GEMINI_MAX_RETRIES = parseInt(process.env.GEMINI_MAX_RETRIES || '3', 10);
-const GEMINI_TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || '40000', 10);
-const GEMINI_MAX_ACQUIRE_WAIT_MS = parseInt(process.env.GEMINI_MAX_ACQUIRE_WAIT_MS || '25000', 10);
+const GEMINI_MAX_CONCURRENCY = parseInt(process.env.GEMINI_MAX_CONCURRENCY || '3', 10);
+const GEMINI_MAX_RETRIES = parseInt(process.env.GEMINI_MAX_RETRIES || (IS_SERVERLESS ? '1' : '2'), 10);
+const GEMINI_TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || (IS_SERVERLESS ? '15000' : '22000'), 10);
+const GEMINI_MAX_ACQUIRE_WAIT_MS = parseInt(process.env.GEMINI_MAX_ACQUIRE_WAIT_MS || (IS_SERVERLESS ? '8000' : '15000'), 10);
 
 // Status code classifications
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
@@ -229,14 +230,8 @@ async function runGeminiCvExtractionRequest(
     };
   }
 
-  // Build candidate models: Primary then Fallback
-  const candidateModels: string[] = [PRIMARY_GEMINI_MODEL];
-  const isFallbackSupported = await isGeminiModelSupported(FALLBACK_GEMINI_MODEL, apiKey);
-  if (isFallbackSupported) {
-    candidateModels.push(FALLBACK_GEMINI_MODEL);
-  } else {
-    candidateModels.push('gemini-2.5-flash');
-  }
+  // Build ordered healthy candidate models chain
+  const candidateModels = await getOrderedGeminiCandidateModels(apiKey);
 
   const requestBody = {
     contents,
@@ -331,8 +326,13 @@ async function runGeminiCvExtractionRequest(
         }
 
         if (RETRYABLE_STATUS_CODES.has(statusCode)) {
+          // On 503/502/504 overloaded errors, immediately fail over to the next candidate model if available
+          if (statusCode !== 429 && mIdx < candidateModels.length - 1) {
+            console.warn(`[Gemini CV] Status ${statusCode} on ${modelName}. Switching to next model.`);
+            break;
+          }
           if (attempt < GEMINI_MAX_RETRIES) {
-            const delay = getBackoffDelay(attempt, retryAfter);
+            const delay = Math.min(getBackoffDelay(attempt, retryAfter), 2500);
             console.log(`[Gemini CV] Status ${statusCode} on ${modelName}. Retrying in ${Math.round(delay / 1000)}s...`);
             await new Promise((r) => setTimeout(r, delay));
             continue;

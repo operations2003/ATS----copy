@@ -39,9 +39,11 @@ export interface PythonBatchResponse {
   results: PythonDocumentResponse[];
 }
 
-const REQUEST_TIMEOUT_MS = parseInt(process.env.PYTHON_TIMEOUT_MS || '25000', 10);
-const MAX_RETRIES = 2;
-const RETRY_DELAY_MS = 1500;
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const REQUEST_TIMEOUT_MS = parseInt(process.env.PYTHON_TIMEOUT_MS || (IS_SERVERLESS ? '10000' : '25000'), 10);
+const HEALTH_TIMEOUT_MS = IS_SERVERLESS ? 2500 : 4000;
+const MAX_RETRIES = IS_SERVERLESS ? 1 : 2;
+const RETRY_DELAY_MS = IS_SERVERLESS ? 500 : 1500;
 const BATCH_CONCURRENCY = parseInt(process.env.BATCH_CONCURRENCY || '3', 10);
 
 let lastPythonHealthCheck = 0;
@@ -64,7 +66,7 @@ export const isPythonDocumentProcessorAvailable = async (): Promise<boolean> => 
         port: config.port,
         path: `${config.basePath}/health`,
         method: 'GET',
-        timeout: 6000,
+        timeout: HEALTH_TIMEOUT_MS,
       },
       (res) => {
         res.resume();
@@ -93,6 +95,10 @@ export const getPythonServiceConfig = () => {
   if (rawUrl) {
     try {
       const parsed = new URL(rawUrl.trim());
+      const isLoopback = /^(127\.0\.0\.1|localhost|0\.0\.0\.0|::1)$/i.test(parsed.hostname);
+      if (IS_SERVERLESS && isLoopback) {
+        return null;
+      }
       const isHttps = parsed.protocol === 'https:';
       return {
         isHttps,
@@ -104,8 +110,8 @@ export const getPythonServiceConfig = () => {
       console.warn('[Python Client] Invalid DOCUMENT_PROCESSOR_URL provided:', rawUrl);
     }
   }
-  // In production, do not attempt to contact 127.0.0.1:8000 if DOCUMENT_PROCESSOR_URL is not provided
-  if (process.env.NODE_ENV === 'production') {
+  // In production or serverless, do not attempt to contact 127.0.0.1:8000 if DOCUMENT_PROCESSOR_URL is not provided
+  if (process.env.NODE_ENV === 'production' || IS_SERVERLESS) {
     return null;
   }
   const host = process.env.PYTHON_HOST || '127.0.0.1';

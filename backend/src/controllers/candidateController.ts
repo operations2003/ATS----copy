@@ -1965,7 +1965,12 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
 
     if (idempotencyKey) {
       const cachedResponse = await getIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId);
-      if (cachedResponse && cachedResponse.body) {
+      const cachedFailed =
+        cachedResponse?.body?.processingStatus === 'FAILED' ||
+        cachedResponse?.body?.candidate?.parsingStatus === 'FAILED' ||
+        cachedResponse?.body?.candidate?.processingStage === 'failed' ||
+        (Number(cachedResponse?.body?.failedCount || 0) > 0 && Number(cachedResponse?.body?.successfulCount || 0) === 0);
+      if (cachedResponse && cachedResponse.body && !cachedFailed) {
         console.log(`[Idempotency Hit] Returning previous upload result for key=${idempotencyKey}`);
         res.status(cachedResponse.status || 200).json({ ...cachedResponse.body, idempotentReplay: true });
         return;
@@ -2437,8 +2442,12 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
 
         // Step 3: Extract structured fields (Gemini AI primary + deterministic baseline)
         if (!geminiProfile) {
-          const geminiTextRes = await extractCvWithGemini(rawText, fileName);
-          if (geminiTextRes.success && geminiTextRes.profile) {
+          const geminiTextTimeoutMs = (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) ? 14000 : 22000;
+          const geminiTextRes = await Promise.race([
+            extractCvWithGemini(rawText, fileName),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), geminiTextTimeoutMs)),
+          ]);
+          if (geminiTextRes && geminiTextRes.success && geminiTextRes.profile) {
             geminiProfile = geminiTextRes.profile;
             extractionMethod = `${extractionMethod}+gemini-ai`;
           }
@@ -2650,7 +2659,12 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     if (files.length === 1) {
       const singleResult = await processSingleCvFile(files[0]);
       if (singleResult.singleFileResponse) {
-        if (idempotencyKey) {
+        const respBody = singleResult.singleFileResponse.body;
+        const isFailedSingleResp =
+          respBody?.processingStatus === 'FAILED' ||
+          respBody?.candidate?.parsingStatus === 'FAILED' ||
+          respBody?.candidate?.processingStage === 'failed';
+        if (idempotencyKey && !isFailedSingleResp) {
           await saveIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId, singleResult.singleFileResponse, currentUserId);
         }
         res.status(singleResult.singleFileResponse.status).json(singleResult.singleFileResponse.body);
@@ -2672,7 +2686,10 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         candidates: [singleResult.candidate],
         allCandidates: existingCandidates
       };
-      if (idempotencyKey) {
+      const isSingleUploadOk =
+        singleResult.candidate.parsingStatus === 'PARSED' &&
+        singleResult.candidate.processingStage !== 'failed';
+      if (idempotencyKey && isSingleUploadOk) {
         await saveIdempotentUploadResult(`${jobId}:${idempotencyKey}`, userOrgId, { status: 201, body: singleBody }, currentUserId);
       }
       res.status(201).json(singleBody);

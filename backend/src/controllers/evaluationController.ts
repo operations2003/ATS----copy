@@ -25,7 +25,7 @@ export function getStandardRequirementsForPosition(positionTitle: string, client
 
   // 1. Sales & Business Development Roles
   if (
-    
+
     titleLower.includes('sale') ||
     titleLower.includes('business development') ||
     titleLower.includes('bde') ||
@@ -427,7 +427,7 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
       const requirements = (audit.requirements && audit.requirements.length > 0)
         ? audit.requirements
         : (evalRecord.job?.requirements && evalRecord.job.requirements.length > 0)
-        ? evalRecord.job.requirements.map((r: any) => ({
+          ? evalRecord.job.requirements.map((r: any) => ({
             id: r.id,
             requirement: r.requirement,
             category: r.category || 'Skill',
@@ -440,7 +440,7 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
             weight: r.weight || 1.0,
             score: 0
           }))
-        : getStandardRequirementsForPosition(jobTitle, jobClient).map(r => ({
+          : getStandardRequirementsForPosition(jobTitle, jobClient).map(r => ({
             id: r.id,
             requirement: r.requirement,
             category: r.category || 'Skill',
@@ -930,9 +930,10 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
         atsScore: true,
         matchLevel: true,
         mandatoryCompliance: true,
-        mandatoryFailed: true,
         decision: true,
         status: true,
+        mandatoryFailed: true,
+        auditData: true,
         createdAt: true,
         updatedAt: true,
         candidate: {
@@ -979,15 +980,15 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
 
     const evaluationItems = deduplicatedDbEvals.map(ev => {
       const score = Math.round(ev.score);
-      const audit = ((ev as any).auditData as any) || {};
+      const audit = (ev.auditData as any) || {};
 
       const isInvalidComp = (s?: string | null) => !s || ['the role', 'role', 'the company', 'company', 'organization', 'position', 'the position', 'candidate profile', 'unknown', 'not specified', 'verified organization', 'enterprise client'].includes(s.trim().toLowerCase()) || s.length < 2;
 
       const comp = (ev.job?.client && !isInvalidComp(ev.job.client))
         ? ev.job.client
         : (audit.jobCompany && !isInvalidComp(audit.jobCompany))
-        ? audit.jobCompany
-        : 'Client Organization';
+          ? audit.jobCompany
+          : 'Client Organization';
 
       const role = (ev.job?.position && !['candidate profile', 'candidate', 'professional role'].includes(ev.job.position.trim().toLowerCase()))
         ? ev.job.position
@@ -1080,8 +1081,8 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
     }
 
     const isReady = candidateData.parsingStatus === 'PARSED' ||
-                    (candidateData.rawText && candidateData.rawText.length > 20) ||
-                    (candidateData.skills && candidateData.skills.length > 0);
+      (candidateData.rawText && candidateData.rawText.length > 20) ||
+      (candidateData.skills && candidateData.skills.length > 0);
 
     if (!isReady || candidateData.parsingStatus === 'FAILED') {
       res.status(400).json({

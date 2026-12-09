@@ -24,13 +24,13 @@ const INTERVIEW_STORAGE_KEY = 'tasknera_interviews_frontend_v1';
 const NOTIFICATION_READ_STORAGE_KEY = 'tasknera_interview_notification_read_v1';
 
 const Header: React.FC = () => {
-  const [mobileOpen, setMobileOpen]     = useState(false);
-  const [authOpen, setAuthOpen]         = useState(false);
-  const [demoOpen, setDemoOpen]         = useState(false);
-  const [authMode, setAuthMode]         = useState<'signin' | 'signup'>('signin');
-  const [profileOpen, setProfileOpen]   = useState(false);
-  const [searchQuery, setSearchQuery]   = useState('');
-  const [mounted, setMounted]           = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mounted, setMounted] = useState(false);
   const [cachedRole, setCachedRole] = useState<string | null>(null);
   const [cachedEmail, setCachedEmail] = useState('');
   const [interviewNotifications, setInterviewNotifications] = useState<InterviewNotification[]>([]);
@@ -144,7 +144,7 @@ const Header: React.FC = () => {
   }, [notificationsOpen]);
 
   const pathname = usePathname();
-  const router   = useRouter();
+  const router = useRouter();
   const { user, token, isAuthenticated, logout } = useAuth();
 
   useEffect(() => {
@@ -187,10 +187,10 @@ const Header: React.FC = () => {
 
   // Determine if this is a workspace route where the left sidebar should render
   const isPublicLanding = pathname === '/home' || (!isAuthenticated && pathname === '/');
-  const isWorkspaceRoute = !isPublicLanding && 
-    !pathname?.startsWith('/apply') && 
-    !pathname?.startsWith('/share') && 
-    !pathname?.startsWith('/signin') && 
+  const isWorkspaceRoute = !isPublicLanding &&
+    !pathname?.startsWith('/apply') &&
+    !pathname?.startsWith('/share') &&
+    !pathname?.startsWith('/signin') &&
     !pathname?.startsWith('/signup');
 
   // Inject global layout offset for workspace pages so main and footer align perfectly next to the left navbar
@@ -264,7 +264,7 @@ const Header: React.FC = () => {
     setReadNotificationIds(nextReadIds);
     try {
       localStorage.setItem(NOTIFICATION_READ_STORAGE_KEY, JSON.stringify(Array.from(nextReadIds)));
-    } catch {}
+    } catch { }
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -368,9 +368,8 @@ const Header: React.FC = () => {
           aria-expanded={isOpen}
         >
           <div className="flex items-center gap-2 min-w-0">
-            <span className={`text-[9.5px] font-extrabold tracking-wider uppercase transition-colors truncate ${
-              hasActiveItem ? 'text-[#3563E9]' : 'text-slate-400/90 group-hover:text-slate-200'
-            }`}>
+            <span className={`text-[9.5px] font-extrabold tracking-wider uppercase transition-colors truncate ${hasActiveItem ? 'text-[#3563E9]' : 'text-slate-400/90 group-hover:text-slate-200'
+              }`}>
               {title}
             </span>
             <span className="text-[9px] font-bold text-slate-500 bg-slate-800/90 px-1.5 py-0.2 rounded-md border border-slate-700/60 shrink-0">
@@ -378,9 +377,8 @@ const Header: React.FC = () => {
             </span>
           </div>
           <svg
-            className={`w-3.5 h-3.5 text-slate-400 group-hover:text-slate-200 transition-transform duration-200 shrink-0 ${
-              isOpen ? 'rotate-180 text-slate-200' : 'rotate-0'
-            }`}
+            className={`w-3.5 h-3.5 text-slate-400 group-hover:text-slate-200 transition-transform duration-200 shrink-0 ${isOpen ? 'rotate-180 text-slate-200' : 'rotate-0'
+              }`}
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -399,11 +397,10 @@ const Header: React.FC = () => {
                   key={item.label}
                   href={item.href}
                   onClick={() => setMobileOpen(false)}
-                  className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all ${
-                    isItemActive
-                      ? 'bg-[#3563E9] text-white shadow-xs font-semibold'
-                      : 'text-[#98A2B3] hover:text-white hover:bg-[#1D2939]/70'
-                  }`}
+                  className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all ${isItemActive
+                    ? 'bg-[#3563E9] text-white shadow-xs font-semibold'
+                    : 'text-[#98A2B3] hover:text-white hover:bg-[#1D2939]/70'
+                    }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className={`transition-colors ${isItemActive ? 'text-white' : 'text-[#98A2B3] group-hover:text-white'}`}>
@@ -412,11 +409,10 @@ const Header: React.FC = () => {
                     <span className="truncate">{item.label}</span>
                   </div>
                   {item.badge && (
-                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
-                      isItemActive
-                        ? 'bg-white/20 text-white border border-white/30'
-                        : 'bg-[#1D2939] text-[#98A2B3] border border-[#344054]'
-                    }`}>
+                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${isItemActive
+                      ? 'bg-white/20 text-white border border-white/30'
+                      : 'bg-[#1D2939] text-[#98A2B3] border border-[#344054]'
+                      }`}>
                       {item.badge}
                     </span>
                   )}
@@ -649,7 +645,7 @@ const Header: React.FC = () => {
                 </div>
 
                 <div className="max-h-[min(60vh,420px)] overflow-y-auto">
-              {allNotifications.length === 0 ? (
+                  {allNotifications.length === 0 ? (
                     <div className="px-5 py-10 text-center">
                       <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-400">
                         <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
@@ -657,23 +653,23 @@ const Header: React.FC = () => {
                       <p className="text-xs font-semibold text-slate-700">No interview reminders right now</p>
                       <p className="mt-1 text-[11px] text-slate-400">Today&apos;s interviews and one-hour reminders will appear here.</p>
                     </div>
-              ) : allNotifications.map(notification => {
+                  ) : allNotifications.map(notification => {
                     const isRead = readNotificationIds.has(notification.id);
                     return (
                       <div key={notification.id} className={`flex gap-3 border-b border-slate-100 px-4 py-3.5 last:border-b-0 ${isRead ? 'bg-white' : 'bg-[#FCFBFF]'}`}>
-                    <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${notification.kind === 'quota' ? 'bg-amber-50 text-amber-600' : 'bg-[#F7F2FB] text-[#62347B]'}`}>
-                      {notification.kind === 'quota' ? (
-                        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M10.3 3.9 2.5 17.4A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.6L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
-                      ) : notification.kind === 'reminder' ? (
+                        <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${notification.kind === 'quota' ? 'bg-amber-50 text-amber-600' : 'bg-[#F7F2FB] text-[#62347B]'}`}>
+                          {notification.kind === 'quota' ? (
+                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M10.3 3.9 2.5 17.4A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.6L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
+                          ) : notification.kind === 'reminder' ? (
                             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="8.5" strokeWidth="1.8" /><path strokeLinecap="round" strokeWidth="1.8" d="M12 7v5l3 2" /></svg>
                           ) : (
                             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><rect x="3.5" y="5" width="17" height="16" rx="2" strokeWidth="1.8" /><path strokeLinecap="round" strokeWidth="1.8" d="M7.5 3.5v3M16.5 3.5v3M3.5 9h17M8 13h2m4 0h2" /></svg>
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-bold leading-5 text-slate-800">{notification.title}</p>
-                          {!isRead && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notification.kind === 'quota' ? 'bg-amber-500' : 'bg-[#5436C8]'}`} aria-label="Unread" />}
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-bold leading-5 text-slate-800">{notification.title}</p>
+                            {!isRead && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notification.kind === 'quota' ? 'bg-amber-500' : 'bg-[#5436C8]'}`} aria-label="Unread" />}
                           </div>
                           <p className="mt-0.5 text-[11px] leading-[1.45] text-slate-500">{notification.description}</p>
                           <p className="mt-1 text-[10px] font-medium text-slate-400">{notification.timeLabel}</p>
@@ -683,9 +679,9 @@ const Header: React.FC = () => {
                   })}
                 </div>
 
-              <Link href="/clients" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
-                View clients &amp; pipelines <span aria-hidden="true">›</span>
-              </Link>
+                <Link href="/clients" onClick={() => setNotificationsOpen(false)} className="flex items-center justify-center gap-1 border-t border-slate-100 px-4 py-3 text-xs font-bold text-[#5436C8] transition hover:bg-slate-50">
+                  View clients &amp; pipelines <span aria-hidden="true">›</span>
+                </Link>
               </div>
             )}
           </div>

@@ -1,4 +1,4 @@
-import { isGeminiModelSupported, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL } from './geminiService';
+import { getOrderedGeminiCandidateModels } from './geminiService';
 import { geminiRateLimiter } from './geminiCvService';
 import { CandidateRecord } from '../controllers/candidateController';
 
@@ -91,8 +91,9 @@ export interface GeminiEvaluationOutput {
   }>;
 }
 
-const EVAL_TIMEOUT_MS = parseInt(process.env.GEMINI_EVAL_TIMEOUT_MS || '35000', 10);
-const EVAL_MAX_RETRIES = parseInt(process.env.GEMINI_MAX_RETRIES || '2', 10);
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const EVAL_TIMEOUT_MS = parseInt(process.env.GEMINI_EVAL_TIMEOUT_MS || (IS_SERVERLESS ? '16000' : '24000'), 10);
+const EVAL_MAX_RETRIES = parseInt(process.env.GEMINI_MAX_RETRIES || (IS_SERVERLESS ? '1' : '2'), 10);
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
 function clampPct(n: any): number | null {
@@ -253,9 +254,7 @@ export async function evaluateCandidateWithGemini(params: {
     };
   }
 
-  const candidateModels: string[] = [PRIMARY_GEMINI_MODEL];
-  const fallbackSupported = await isGeminiModelSupported(FALLBACK_GEMINI_MODEL, apiKey).catch(() => false);
-  candidateModels.push(fallbackSupported ? FALLBACK_GEMINI_MODEL : 'gemini-2.5-flash');
+  const candidateModels = await getOrderedGeminiCandidateModels(apiKey);
 
   const compactProfile = {
     name: candidate.name,
@@ -303,7 +302,8 @@ ${candidate.rawText.slice(0, 12000)}`;
   let lastError = 'AI evaluation failed.';
   let quotaExhausted = false;
 
-  for (const modelName of candidateModels) {
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+    const modelName = candidateModels[mIdx];
     for (let attempt = 1; attempt <= EVAL_MAX_RETRIES; attempt++) {
       let acquired = false;
       const controller = new AbortController();
@@ -337,9 +337,14 @@ ${candidate.rawText.slice(0, 12000)}`;
               candidateName: candidate.name || 'Candidate',
             };
           }
-          if (RETRYABLE_STATUS.has(response.status) && attempt < EVAL_MAX_RETRIES) {
-            await new Promise((r) => setTimeout(r, 1000 * attempt));
-            continue;
+          if (RETRYABLE_STATUS.has(response.status)) {
+            if (response.status !== 429 && mIdx < candidateModels.length - 1) {
+              break;
+            }
+            if (attempt < EVAL_MAX_RETRIES) {
+              await new Promise((r) => setTimeout(r, 800 * attempt));
+              continue;
+            }
           }
           break;
         }
