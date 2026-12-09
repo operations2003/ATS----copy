@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { buildSimplePdfBuffer } from '../utils/pdfFallback';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } from 'docx';
 import prisma from '../config/prisma';
 import { hashShareToken } from './clientShareController';
@@ -749,104 +750,135 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
 
     // ── 4. GENERATE HIGH-QUALITY CANDIDATE CV PDF DOCUMENT ──
     const pdfFileName = `${safeBaseName}_Resume.pdf`;
+    const headerParts = [cleanTitle, cleanCompany ? `at ${cleanCompany}` : null, cleanLocation].filter(Boolean);
+    const contactParts = [resolvedEmail, resolvedPhone].filter(Boolean);
+
+    let pdfBuffer: Buffer;
+    try {
+      pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
+        try {
+          const doc = new PDFDocument({ margin: 40, size: 'A4', bufferPages: true });
+          const chunks: Buffer[] = [];
+          doc.on('data', (c) => chunks.push(c));
+          doc.on('end', () => resolve(Buffer.concat(chunks)));
+          doc.on('error', reject);
+
+          // Header styling
+          doc.fontSize(20).font('Helvetica-Bold').fillColor('#0f172a').text(resolvedName);
+          doc.moveDown(0.2);
+          doc.fontSize(10).font('Helvetica').fillColor('#475569').text(headerParts.join(' • ') || 'Candidate Profile');
+
+          if (contactParts.length > 0) {
+            doc.moveDown(0.15);
+            doc.fontSize(9).font('Helvetica').fillColor('#64748b').text(contactParts.join('  •  '));
+          }
+          doc.moveDown(0.4);
+          doc.strokeColor('#cbd5e1').lineWidth(1).moveTo(40, doc.y).lineTo(555, doc.y).stroke();
+          doc.moveDown(0.7);
+
+          if (cleanSummary) {
+            doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('PROFESSIONAL SUMMARY');
+            doc.moveDown(0.2);
+            doc.fontSize(9).font('Helvetica').fillColor('#334155').text(cleanSummary, { align: 'justify', lineGap: 2 });
+            doc.moveDown(0.7);
+          }
+
+          if (cleanSkills.length > 0) {
+            doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('KEY SKILLS');
+            doc.moveDown(0.2);
+            doc.fontSize(9).font('Helvetica').fillColor('#334155').text(cleanSkills.join('  •  '), { lineGap: 2 });
+            doc.moveDown(0.7);
+          }
+
+          if (cleanExperiences.length > 0) {
+            doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('WORK EXPERIENCE');
+            doc.moveDown(0.3);
+
+            cleanExperiences.forEach((exp: any) => {
+              if (doc.y > 720) doc.addPage();
+              doc.fontSize(10).font('Helvetica-Bold').fillColor('#0f172a').text(exp.title);
+              const compLine = [exp.company, exp.duration].filter(Boolean).join(' | ');
+              if (compLine) {
+                doc.fontSize(8.5).font('Helvetica-Oblique').fillColor('#64748b').text(compLine);
+              }
+              if (exp.description) {
+                doc.moveDown(0.2);
+                doc.fontSize(8.5).font('Helvetica').fillColor('#334155').text(exp.description, { lineGap: 1.5 });
+              }
+              doc.moveDown(0.5);
+            });
+            doc.moveDown(0.3);
+          } else if (candidate.raw_text) {
+            if (doc.y > 680) doc.addPage();
+            doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('EXPERIENCE & BACKGROUND');
+            doc.moveDown(0.3);
+            doc.fontSize(8.5).font('Helvetica').fillColor('#334155').text(cleanResumeText(candidate.raw_text).substring(0, 3500), { lineGap: 1.5 });
+            doc.moveDown(0.5);
+          }
+
+          if (cleanEducation.length > 0) {
+            if (doc.y > 700) doc.addPage();
+            doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('EDUCATION');
+            doc.moveDown(0.3);
+
+            cleanEducation.forEach((eduStr: any) => {
+              doc.fontSize(9).font('Helvetica').fillColor('#334155').text(`• ${eduStr}`);
+            });
+            doc.moveDown(0.7);
+          }
+
+          const range = doc.bufferedPageRange();
+          for (let i = range.start; i < range.start + range.count; i++) {
+            doc.switchToPage(i);
+            const oldBottom = doc.page.margins.bottom;
+            doc.page.margins.bottom = 0;
+            doc.fontSize(7.5).fillColor('#94a3b8').text(
+              `Candidate Profile for ${share.clientName || 'Client Review'} • HireIQ • Page ${i + 1} of ${range.count}`,
+              40,
+              doc.page.height - 25,
+              { align: 'center', width: doc.page.width - 80, lineBreak: false }
+            );
+            doc.page.margins.bottom = oldBottom;
+          }
+
+          doc.end();
+        } catch (syncErr) {
+          reject(syncErr);
+        }
+      });
+    } catch {
+      const sections: string[] = [];
+      if (cleanSummary) sections.push('PROFESSIONAL SUMMARY', cleanSummary, '');
+      if (cleanSkills.length > 0) sections.push('KEY SKILLS', cleanSkills.join(', '), '');
+      if (cleanExperiences.length > 0) {
+        sections.push('WORK EXPERIENCE');
+        for (const exp of cleanExperiences) {
+          sections.push(`${exp.title || 'Role'}${exp.company ? ` - ${exp.company}` : ''}${exp.duration ? ` (${exp.duration})` : ''}`);
+          if (exp.description) sections.push(String(exp.description));
+        }
+        sections.push('');
+      } else if (candidate.raw_text) {
+        sections.push('EXPERIENCE & BACKGROUND', cleanResumeText(candidate.raw_text).substring(0, 3500), '');
+      }
+      if (cleanEducation.length > 0) {
+        sections.push('EDUCATION', ...cleanEducation.map((e: any) => `- ${e}`));
+      }
+      pdfBuffer = buildSimplePdfBuffer({
+        title: resolvedName,
+        subtitle: headerParts.join(' | ') || 'Candidate Profile',
+        contactLine: contactParts.join('  |  '),
+        bodyText: sections.join('\n').trim() || 'Candidate Profile',
+        footer: `Candidate Profile for ${share.clientName || 'Client Review'}`,
+      });
+    }
+
     res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Length', String(pdfBuffer.length));
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${pdfFileName}"; filename*=UTF-8''${encodeURIComponent(pdfFileName)}`
     );
-
-    const doc = new PDFDocument({ margin: 40, size: 'A4', bufferPages: true });
-    doc.pipe(res);
-
-    // Header styling
-    doc.fontSize(20).font('Helvetica-Bold').fillColor('#0f172a').text(resolvedName);
-    doc.moveDown(0.2);
-
-    const headerParts = [cleanTitle, cleanCompany ? `at ${cleanCompany}` : null, cleanLocation].filter(Boolean);
-    doc.fontSize(10).font('Helvetica').fillColor('#475569').text(headerParts.join(' • ') || 'Candidate Profile');
-
-    const contactParts = [resolvedEmail, resolvedPhone].filter(Boolean);
-    if (contactParts.length > 0) {
-      doc.moveDown(0.15);
-      doc.fontSize(9).font('Helvetica').fillColor('#64748b').text(contactParts.join('  •  '));
-    }
-    doc.moveDown(0.4);
-
-    // Separator line
-    doc.strokeColor('#cbd5e1').lineWidth(1).moveTo(40, doc.y).lineTo(555, doc.y).stroke();
-    doc.moveDown(0.7);
-
-    // Professional Summary
-    if (cleanSummary) {
-      doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('PROFESSIONAL SUMMARY');
-      doc.moveDown(0.2);
-      doc.fontSize(9).font('Helvetica').fillColor('#334155').text(cleanSummary, { align: 'justify', lineGap: 2 });
-      doc.moveDown(0.7);
-    }
-
-    // Key Skills
-    if (cleanSkills.length > 0) {
-      doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('KEY SKILLS');
-      doc.moveDown(0.2);
-      doc.fontSize(9).font('Helvetica').fillColor('#334155').text(cleanSkills.join('  •  '), { lineGap: 2 });
-      doc.moveDown(0.7);
-    }
-
-    // Work Experience
-    if (cleanExperiences.length > 0) {
-      doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('WORK EXPERIENCE');
-      doc.moveDown(0.3);
-
-      cleanExperiences.forEach((exp: any) => {
-        if (doc.y > 720) doc.addPage();
-        doc.fontSize(10).font('Helvetica-Bold').fillColor('#0f172a').text(exp.title);
-        const compLine = [exp.company, exp.duration].filter(Boolean).join(' | ');
-        if (compLine) {
-          doc.fontSize(8.5).font('Helvetica-Oblique').fillColor('#64748b').text(compLine);
-        }
-        if (exp.description) {
-          doc.moveDown(0.2);
-          doc.fontSize(8.5).font('Helvetica').fillColor('#334155').text(exp.description, { lineGap: 1.5 });
-        }
-        doc.moveDown(0.5);
-      });
-      doc.moveDown(0.3);
-    } else if (candidate.raw_text) {
-      if (doc.y > 680) doc.addPage();
-      doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('EXPERIENCE & BACKGROUND');
-      doc.moveDown(0.3);
-      doc.fontSize(8.5).font('Helvetica').fillColor('#334155').text(cleanResumeText(candidate.raw_text).substring(0, 3500), { lineGap: 1.5 });
-      doc.moveDown(0.5);
-    }
-
-    // Education
-    if (cleanEducation.length > 0) {
-      if (doc.y > 700) doc.addPage();
-      doc.fontSize(11).font('Helvetica-Bold').fillColor('#1e293b').text('EDUCATION');
-      doc.moveDown(0.3);
-
-      cleanEducation.forEach((eduStr: any) => {
-        doc.fontSize(9).font('Helvetica').fillColor('#334155').text(`• ${eduStr}`);
-      });
-      doc.moveDown(0.7);
-    }
-
-    // Clean footer on all pages
-    const range = doc.bufferedPageRange();
-    for (let i = range.start; i < range.start + range.count; i++) {
-      doc.switchToPage(i);
-      const oldBottom = doc.page.margins.bottom;
-      doc.page.margins.bottom = 0;
-      doc.fontSize(7.5).fillColor('#94a3b8').text(
-        `Candidate Profile for ${share.clientName || 'Client Review'} • HireIQ • Page ${i + 1} of ${range.count}`,
-        40,
-        doc.page.height - 25,
-        { align: 'center', width: doc.page.width - 80, lineBreak: false }
-      );
-      doc.page.margins.bottom = oldBottom;
-    }
-
-    doc.end();
+    res.status(200).send(pdfBuffer);
   } catch (error: any) {
     console.error('[Download Candidate CV Error]:', error);
     if (!res.headersSent) {

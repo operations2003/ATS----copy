@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { buildSimplePdfBuffer } from '../utils/pdfFallback';
 import prisma from '../config/prisma';
 import { extractDocumentTextViaPython, extractDocumentTextLocally, PythonDocumentResponse } from '../services/pythonDocumentClient';
 import { extractCvWithGemini, extractCvFromPdfWithGemini } from '../services/geminiCvService';
@@ -3575,25 +3576,61 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
         }
         fallbackBody = lines.join('\n').trim();
       }
+      if (!fallbackBody) {
+        const subLog = await prisma.auditLog.findFirst({
+          where: {
+            targetType: 'CANDIDATE_SUBMISSION_DETAILS',
+            OR: [{ targetId: candidateId }, { targetId: { startsWith: `${candidateId}:::` } }],
+          },
+          orderBy: { createdAt: 'desc' },
+        }).catch(() => null);
+        const subDet: any = subLog?.details;
+        if (subDet && typeof subDet === 'object') {
+          const subLines: string[] = [];
+          if (subDet.process || subDet.jobTitle) subLines.push(`Role / Process: ${subDet.process || subDet.jobTitle}`);
+          if (subDet.clientName) subLines.push(`Client: ${subDet.clientName}`);
+          if (subDet.experience) subLines.push(`Experience: ${subDet.experience}`);
+          if (subDet.qualification) subLines.push(`Qualification: ${subDet.qualification}`);
+          if (subDet.currentLocation) subLines.push(`Location: ${subDet.currentLocation}`);
+          if (subDet.currentCtc) subLines.push(`Current CTC: ${subDet.currentCtc}`);
+          if (subDet.languagesKnown) subLines.push(`Languages: ${subDet.languagesKnown}`);
+          if (subDet.fatherName) subLines.push(`Father Name: ${subDet.fatherName}`);
+          if (subDet.dob) subLines.push(`DOB: ${subDet.dob}`);
+          fallbackBody = subLines.join('\n').trim();
+        }
+      }
       if (fallbackBody.length > 0) {
-        const pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
-          const doc = new PDFDocument({ margin: 45, size: 'A4' });
-          const chunks: Buffer[] = [];
-          doc.on('data', (chunk) => chunks.push(chunk));
-          doc.on('end', () => resolve(Buffer.concat(chunks)));
-          doc.on('error', reject);
-          doc.fontSize(15).font('Helvetica-Bold').text(candTitleName || 'Candidate CV');
-          const contactLine = [dbCandidate?.email || memCandidate?.email, dbCandidate?.phone || memCandidate?.phone, dbCandidate?.location || memCandidate?.location]
-            .filter(Boolean)
-            .join('  |  ');
-          if (contactLine) {
-            doc.moveDown(0.2).fontSize(9.5).font('Helvetica').fillColor('#475569').text(contactLine);
-          }
-          doc.moveDown(0.6).fillColor('#0f172a').fontSize(10).font('Helvetica').text(fallbackBody, {
-            lineGap: 3,
+        const contactLine = [dbCandidate?.email || memCandidate?.email, dbCandidate?.phone || memCandidate?.phone, dbCandidate?.location || memCandidate?.location]
+          .filter(Boolean)
+          .join('  |  ');
+        let pdfBuffer: Buffer;
+        try {
+          pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
+            try {
+              const doc = new PDFDocument({ margin: 45, size: 'A4' });
+              const chunks: Buffer[] = [];
+              doc.on('data', (chunk) => chunks.push(chunk));
+              doc.on('end', () => resolve(Buffer.concat(chunks)));
+              doc.on('error', reject);
+              doc.fontSize(15).font('Helvetica-Bold').text(candTitleName || 'Candidate CV');
+              if (contactLine) {
+                doc.moveDown(0.2).fontSize(9.5).font('Helvetica').fillColor('#475569').text(contactLine);
+              }
+              doc.moveDown(0.6).fillColor('#0f172a').fontSize(10).font('Helvetica').text(fallbackBody, {
+                lineGap: 3,
+              });
+              doc.end();
+            } catch (syncErr) {
+              reject(syncErr);
+            }
           });
-          doc.end();
-        });
+        } catch {
+          pdfBuffer = buildSimplePdfBuffer({
+            title: candTitleName || 'Candidate CV',
+            contactLine,
+            bodyText: fallbackBody,
+          });
+        }
         const baseFallback = (decodedName || `${candTitleName}_CV`).replace(/\.[^.]+$/, '');
         loaded = {
           buffer: pdfBuffer,
