@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
@@ -165,6 +166,7 @@ const EMPTY_STATS: SubmissionStats = {
 };
 
 export default function ClientsPage() {
+  const router = useRouter();
   const { user, token, isLoading: authLoading } = useAuth();
   const [cachedRole, setCachedRole] = useState<string | null>(null);
   const [cachedEmail, setCachedEmail] = useState<string | null>(null);
@@ -1906,8 +1908,7 @@ export default function ClientsPage() {
                     <div
                       key={client.id}
                       onClick={() => {
-                        setSelectedClientId(client.id);
-                        setShowApplicantCvs(false);
+                        router.push(`/clients/${encodeURIComponent(client.id)}`);
                       }}
                       className={`rounded-2xl p-5 transition-all cursor-pointer border flex flex-col justify-between ${isSelected
                           ? 'bg-white border-[#3563E9] ring-2 ring-[#3563E9]/15 shadow-md'
@@ -2001,16 +2002,11 @@ export default function ClientsPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (isSelected && showApplicantCvs) {
-                              setShowApplicantCvs(false);
-                            } else {
-                              setSelectedClientId(client.id);
-                              setShowApplicantCvs(true);
-                            }
+                            router.push(`/clients/${encodeURIComponent(client.id)}`);
                           }}
                           className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          {isSelected && showApplicantCvs ? 'Viewing Applicant CVs ↓' : 'View Applicant CVs →'}
+                          View Jobs &amp; Pipeline →
                         </button>
 
                         {isAdmin && (
