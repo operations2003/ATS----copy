@@ -130,7 +130,7 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
 
     const body = req.body || {};
     const paramCandidateId = req.params.candidateId ? String(req.params.candidateId).trim() : '';
-    const candidateId = paramCandidateId || String(body.candidateId || `cand-${Date.now()}`).trim();
+    const candidateId = paramCandidateId || String(body.candidateId || '').trim() || crypto.randomUUID();
     const jobId = body.jobId ? String(body.jobId).trim() : '';
     const name = String(body.name || '').trim();
 

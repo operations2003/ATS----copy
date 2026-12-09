@@ -28,6 +28,7 @@ export default function CandidateDetailsPage() {
   const [processFilter, setProcessFilter] = useState('ALL');
   const [selectedDetail, setSelectedDetail] = useState<CandidateSubmissionDetails | null>(null);
   const [editingDetail, setEditingDetail] = useState<CandidateSubmissionDetails | null>(null);
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [uploadingDetailId, setUploadingDetailId] = useState<string | null>(null);
   const [uploadingCvDetailId, setUploadingCvDetailId] = useState<string | null>(null);
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
@@ -462,7 +463,14 @@ export default function CandidateDetailsPage() {
               Complete dossier of candidates submitted after CV evaluation, including personal, contact, and compensation records.
             </p>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsCreateModalOpen(true)}
+              className="px-4 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              + Add Candidate Details
+            </button>
             <button
               type="button"
               onClick={fetchDetails}
@@ -946,10 +954,14 @@ export default function CandidateDetailsPage() {
         </div>
       )}
 
-      {/* Edit Modal */}
+      {/* Add / Edit Modal */}
       <CandidateSubmitDetailsModal
-        isOpen={Boolean(editingDetail)}
-        onClose={() => setEditingDetail(null)}
+        isOpen={Boolean(editingDetail) || isCreateModalOpen}
+        allowCreate={isCreateModalOpen}
+        onClose={() => {
+          setEditingDetail(null);
+          setIsCreateModalOpen(false);
+        }}
         candidate={
           editingDetail
             ? {
@@ -966,14 +978,19 @@ export default function CandidateDetailsPage() {
               }
             : null
         }
-        job={{
-          id: editingDetail?.jobId,
-          title: editingDetail?.jobTitle || editingDetail?.process,
-          client: editingDetail?.clientName,
-        }}
+        job={
+          editingDetail
+            ? {
+                id: editingDetail.jobId,
+                title: editingDetail.jobTitle || editingDetail.process,
+                client: editingDetail.clientName,
+              }
+            : null
+        }
         token={token}
         onSubmitted={async (updated) => {
           setEditingDetail(null);
+          setIsCreateModalOpen(false);
           await fetchDetails();
           if (selectedDetail && selectedDetail.id === updated.id) {
             setSelectedDetail(updated);

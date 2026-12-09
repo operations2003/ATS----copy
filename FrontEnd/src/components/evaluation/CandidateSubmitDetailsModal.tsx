@@ -51,6 +51,7 @@ interface CandidateSubmitDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmitted: (detail: CandidateSubmissionDetails) => void | Promise<void>;
+  allowCreate?: boolean;
   candidate: {
     id: string;
     name?: string;
@@ -131,11 +132,16 @@ export default function CandidateSubmitDetailsModal({
   isOpen,
   onClose,
   onSubmitted,
+  allowCreate = false,
   candidate,
   job,
   token,
 }: CandidateSubmitDetailsModalProps) {
+  const isCreateMode = allowCreate && !candidate?.id;
   const [form, setForm] = useState(INITIAL_FORM);
+  const [availableJobs, setAvailableJobs] = useState<Array<{ id: string; title: string; client?: string }>>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string>('');
+  const [directCvFile, setDirectCvFile] = useState<File | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
   const [savedFiles, setSavedFiles] = useState<CandidateDetailAttachment[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -143,26 +149,51 @@ export default function CandidateSubmitDetailsModal({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !candidate) return;
+    if (!isOpen || (!candidate && !allowCreate)) return;
 
     setError(null);
+    setDirectCvFile(null);
     setQueuedFiles([]);
     setSavedFiles([]);
+    setSelectedJobId(job?.id || '');
     setForm({
       ...INITIAL_FORM,
-      name: candidate.name || '',
-      contactNumber: candidate.phone || '',
-      email: candidate.email || '',
-      currentLocation: candidate.location || '',
-      experience: candidate.experience || '',
-      qualification: candidate.qualification || '',
+      name: candidate?.name || '',
+      contactNumber: candidate?.phone || '',
+      email: candidate?.email || '',
+      currentLocation: candidate?.location || '',
+      experience: candidate?.experience || '',
+      qualification: candidate?.qualification || '',
       process: job?.title || '',
-      languagesKnown: candidate.languages || '',
+      languagesKnown: candidate?.languages || '',
     });
 
     const authToken =
       token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-    if (!authToken || !candidate.id) return;
+    if (!authToken) return;
+
+    if (isCreateMode) {
+      requestDetailsEndpoint('/jobs?limit=200', {
+        headers: { Authorization: `Bearer ${authToken}` },
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const rows = Array.isArray(data?.jobs) ? data.jobs : [];
+          setAvailableJobs(
+            rows
+              .filter((j: any) => j?.id)
+              .map((j: any) => ({
+                id: String(j.id),
+                title: String(j.position || j.title || 'Job Opening'),
+                client: j.client ? String(j.client) : '',
+              }))
+          );
+        })
+        .catch(() => {});
+    }
+
+    if (!candidate?.id) return;
 
     let cancelled = false;
     setIsLoadingExisting(true);
@@ -216,9 +247,9 @@ export default function CandidateSubmitDetailsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, candidate, job?.id, job?.title, token]);
+  }, [isOpen, candidate, allowCreate, isCreateMode, job?.id, job?.title, token]);
 
-  if (!isOpen || !candidate) return null;
+  if (!isOpen || (!candidate && !allowCreate)) return null;
 
   const updateField = (key: keyof typeof INITIAL_FORM, value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -237,20 +268,28 @@ export default function CandidateSubmitDetailsModal({
       token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     setIsSaving(true);
     try {
+      const pickedJob = isCreateMode
+        ? availableJobs.find((j) => j.id === selectedJobId)
+        : null;
+      const effectiveCandidateId = candidate?.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `cand-${Date.now()}`);
+      const effectiveJobId = pickedJob?.id || job?.id || '';
+      const effectiveJobTitle = pickedJob?.title || job?.title || form.process || '';
+      const effectiveClientName = pickedJob?.client || job?.client || '';
+
       const payload = {
-        candidateId: candidate.id,
-        jobId: job?.id || '',
-        jobTitle: job?.title || form.process || '',
-        clientName: job?.client || '',
-        originalCvFileName: candidate.fileName || undefined,
-        atsScore: typeof candidate.atsScore === 'number' ? candidate.atsScore : null,
+        candidateId: effectiveCandidateId,
+        jobId: effectiveJobId,
+        jobTitle: effectiveJobTitle,
+        clientName: effectiveClientName,
+        originalCvFileName: directCvFile?.name || candidate?.fileName || undefined,
+        atsScore: typeof candidate?.atsScore === 'number' ? candidate.atsScore : null,
         ...form,
         name: form.name.trim(),
         panNumber: form.panNumber.trim().toUpperCase(),
       };
 
       let savedDetail: CandidateSubmissionDetails = {
-        id: job?.id ? `${candidate.id}:::${job.id}` : candidate.id,
+        id: effectiveJobId ? `${effectiveCandidateId}:::${effectiveJobId}` : effectiveCandidateId,
         ...payload,
         submittedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -272,6 +311,29 @@ export default function CandidateSubmitDetailsModal({
 
       if (data?.detail) {
         savedDetail = data.detail;
+      }
+
+      if (directCvFile && authToken) {
+        const cvFd = new FormData();
+        cvFd.append('file', directCvFile);
+        const cvUploadRes = await requestDetailsEndpoint(
+          `/candidates/${encodeURIComponent(savedDetail.candidateId || effectiveCandidateId)}/cv`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${authToken}` },
+            body: cvFd,
+          }
+        );
+        const cvUploadData = await cvUploadRes.json().catch(() => ({}));
+        if (!cvUploadRes.ok) {
+          throw new Error(cvUploadData?.error || 'Candidate details saved, but CV upload failed.');
+        }
+        savedDetail = {
+          ...savedDetail,
+          originalCvFileName: cvUploadData?.originalCvFileName || directCvFile.name,
+          hasOriginalCv: true,
+          hasOriginalCvBinary: true,
+        };
       }
 
       if (queuedFiles.length > 0 && authToken) {
@@ -301,10 +363,10 @@ export default function CandidateSubmitDetailsModal({
           const pipeList: any[] = rawPipe ? JSON.parse(rawPipe) : [];
           if (Array.isArray(pipeList)) {
             const existingIdx = pipeList.findIndex(
-              (p) => p.id === candidate.id || (savedDetail.name && p.name === savedDetail.name)
+              (p) => p.id === effectiveCandidateId || (savedDetail.name && p.name === savedDetail.name)
             );
             const entry = {
-              id: candidate.id,
+              id: effectiveCandidateId,
               name: savedDetail.name,
               role: savedDetail.jobTitle || savedDetail.process || 'Candidate',
               score: typeof savedDetail.atsScore === 'number' ? Math.round(savedDetail.atsScore) : 80,
@@ -335,7 +397,7 @@ export default function CandidateSubmitDetailsModal({
           }
         } catch {}
 
-        const syncDetail = { candidateId: candidate.id, jobId: savedDetail.jobId, decision: 'SUBMIT' };
+        const syncDetail = { candidateId: effectiveCandidateId, jobId: savedDetail.jobId, decision: 'SUBMIT' };
         window.dispatchEvent(new CustomEvent('tasknera_portal_sync', { detail: syncDetail }));
         window.dispatchEvent(new CustomEvent('tasknera_pipeline_sync', { detail: syncDetail }));
       }
@@ -401,6 +463,33 @@ export default function CandidateSubmitDetailsModal({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {isCreateMode && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Job Opening / Vacancy (Optional)
+                </label>
+                <select
+                  value={selectedJobId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedJobId(nextId);
+                    const matched = availableJobs.find((j) => j.id === nextId);
+                    if (matched) {
+                      updateField('process', matched.title);
+                    }
+                  }}
+                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 outline-none bg-white"
+                >
+                  <option value="">General Candidate Pool / Manual Process</option>
+                  {availableJobs.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.title}{j.client ? ` — ${j.client}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Name <span className="text-rose-500">*</span>
@@ -576,19 +665,40 @@ export default function CandidateSubmitDetailsModal({
             </div>
 
             <div className="sm:col-span-2 pt-2 border-t border-slate-100">
-              <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">
-                    Original Evaluation CV Preserved
-                  </div>
-                  <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
-                    {candidate.fileName || `${candidate.name || 'Candidate'}_CV.pdf`}
+              {isCreateMode ? (
+                <div className="mb-3">
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Original Candidate CV (Optional — PDF, DOCX, DOC, TXT)
+                  </label>
+                  <div className="rounded-xl border border-dashed border-blue-300 bg-blue-50/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,.txt,.rtf,.odt,.png,.jpg,.jpeg,.webp"
+                      onChange={(e) => setDirectCvFile(e.target.files?.[0] || null)}
+                      className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#3563E9] file:text-white hover:file:bg-[#2851D6] file:cursor-pointer cursor-pointer"
+                    />
+                    {directCvFile && (
+                      <span className="shrink-0 text-[11px] font-bold text-blue-700 truncate max-w-[200px]">
+                        {directCvFile.name}
+                      </span>
+                    )}
                   </div>
                 </div>
-                <span className="shrink-0 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-800">
-                  Auto-Linked
-                </span>
-              </div>
+              ) : (
+                <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">
+                      Original Evaluation CV Preserved
+                    </div>
+                    <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                      {candidate?.fileName || `${candidate?.name || 'Candidate'}_CV.pdf`}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-800">
+                    Auto-Linked
+                  </span>
+                </div>
+              )}
 
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Upload Candidate Documents / Files (Optional)
