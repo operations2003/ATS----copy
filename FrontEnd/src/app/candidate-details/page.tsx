@@ -29,10 +29,13 @@ export default function CandidateDetailsPage() {
   const [selectedDetail, setSelectedDetail] = useState<CandidateSubmissionDetails | null>(null);
   const [editingDetail, setEditingDetail] = useState<CandidateSubmissionDetails | null>(null);
   const [uploadingDetailId, setUploadingDetailId] = useState<string | null>(null);
+  const [uploadingCvDetailId, setUploadingCvDetailId] = useState<string | null>(null);
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
   const [cvBusyId, setCvBusyId] = useState<string | null>(null);
   const uploadTargetDetailRef = useRef<CandidateSubmissionDetails | null>(null);
+  const uploadOriginalCvTargetRef = useRef<CandidateSubmissionDetails | null>(null);
   const rowFileInputRef = useRef<HTMLInputElement | null>(null);
+  const originalCvInputRef = useRef<HTMLInputElement | null>(null);
 
   const requestFileEndpoint = useCallback(
     async (detailId: string, subPath = '', init?: RequestInit): Promise<Response> => {
@@ -204,6 +207,60 @@ export default function CandidateDetailsPage() {
       setError(err?.message || 'Unable to download original uploaded CV.');
     } finally {
       setCvBusyId(null);
+    }
+  };
+
+  const triggerOriginalCvUpload = (detail: CandidateSubmissionDetails) => {
+    uploadOriginalCvTargetRef.current = detail;
+    originalCvInputRef.current?.click();
+  };
+
+  const handleUploadOriginalCvForDetail = async (detail: CandidateSubmissionDetails, fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!detail?.candidateId || !file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError(`File "${file.name}" exceeds the 10MB limit.`);
+      return;
+    }
+
+    setUploadingCvDetailId(detail.id);
+    setError(null);
+    try {
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const primaryBase = getResolvedBackendUrl();
+      const encodedCandId = encodeURIComponent(detail.candidateId);
+      const fd = new FormData();
+      fd.append('file', file);
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+
+      let res = await fetch(`${primaryBase}/candidates/${encodedCandId}/cv`, {
+        method: 'POST',
+        headers,
+        body: fd,
+      }).catch(() => null);
+      if (!res || (primaryBase !== '/api' && (res.status === 404 || res.status >= 502))) {
+        res = await fetch(`/api/candidates/${encodedCandId}/cv`, {
+          method: 'POST',
+          headers,
+          body: fd,
+        });
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to save original CV file.');
+      }
+      applyUpdatedDetail({
+        ...detail,
+        originalCvFileName: data?.originalCvFileName || file.name,
+        hasOriginalCv: true,
+        hasOriginalCvBinary: true,
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Original CV upload failed.');
+    } finally {
+      setUploadingCvDetailId(null);
+      uploadOriginalCvTargetRef.current = null;
+      if (originalCvInputRef.current) originalCvInputRef.current.value = '';
     }
   };
 
@@ -615,6 +672,17 @@ export default function CandidateDetailsPage() {
           }
         }}
       />
+      <input
+        ref={originalCvInputRef}
+        type="file"
+        accept=".pdf,.doc,.docx,.txt,.rtf,.odt,.png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          if (uploadOriginalCvTargetRef.current) {
+            handleUploadOriginalCvForDetail(uploadOriginalCvTargetRef.current, e.target.files);
+          }
+        }}
+      />
 
       {/* Detailed Candidate View Drawer */}
       {selectedDetail && (
@@ -738,9 +806,15 @@ export default function CandidateDetailsPage() {
                   <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
                     Original Uploaded CV (From Evaluation)
                   </h3>
-                  <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
-                    Preserved from evaluation
-                  </span>
+                  {selectedDetail.hasOriginalCvBinary ? (
+                    <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                      Original File Stored
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                      Plain-Text Fallback Only
+                    </span>
+                  )}
                 </div>
                 <div className="bg-blue-50/40 p-4 rounded-2xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
@@ -748,10 +822,24 @@ export default function CandidateDetailsPage() {
                       {selectedDetail.originalCvFileName || `${selectedDetail.name || 'Candidate'}_CV.pdf`}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      Exact resume file originally uploaded and parsed during AI evaluation.
+                      {selectedDetail.hasOriginalCvBinary
+                        ? 'Exact original file bytes stored in database and downloaded in original format.'
+                        : 'This older candidate only has extracted CV text stored. Upload the original PDF/DOCX once to store the formatted file.'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={uploadingCvDetailId === selectedDetail.id}
+                      onClick={() => triggerOriginalCvUpload(selectedDetail)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingCvDetailId === selectedDetail.id
+                        ? 'Saving...'
+                        : selectedDetail.hasOriginalCvBinary
+                        ? 'Replace Original CV'
+                        : '⬆ Upload Original CV'}
+                    </button>
                     <button
                       type="button"
                       disabled={cvBusyId === selectedDetail.id}

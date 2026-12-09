@@ -218,7 +218,7 @@ export async function persistResumeBinary(params: {
         await prisma.auditLog.update({
           where: { id: existing.id },
           data: { details: details as any },
-        }).catch(() => null);
+        });
       } else {
         await prisma.auditLog.create({
           data: {
@@ -229,7 +229,7 @@ export async function persistResumeBinary(params: {
             targetId: dbTargetKey,
             details: details as any,
           },
-        }).catch(() => null);
+        });
       }
     } catch (dbErr) {
       console.warn('[Resume Storage] DB binary persistence notice:', dbErr);

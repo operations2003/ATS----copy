@@ -76,3 +76,32 @@ export async function GET(
     );
   }
 }
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: Promise<{ candidateId: string }> }
+) {
+  try {
+    const { candidateId } = await params;
+    const backendUrl = getBackendBaseUrl();
+    const authHeader = req.headers.get('authorization');
+    const fd = await req.formData();
+
+    const res = await fetch(
+      `${backendUrl}/candidates/${encodeURIComponent(candidateId)}/cv`,
+      {
+        method: 'POST',
+        headers: authHeader ? { Authorization: authHeader } : {},
+        body: fd,
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    return NextResponse.json(data, { status: res.status });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Failed to upload original candidate CV' },
+      { status: 503 }
+    );
+  }
+}

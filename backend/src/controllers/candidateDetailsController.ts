@@ -58,6 +58,7 @@ export interface CandidateSubmissionDetailsPayload {
   updatedAt: string;
   originalCvFileName?: string;
   hasOriginalCv?: boolean;
+  hasOriginalCvBinary?: boolean;
   files?: CandidateDetailFileMeta[];
 }
 
@@ -102,6 +103,7 @@ const sanitizeRecord = (raw: any, fallbackOrg: string): CandidateSubmissionDetai
     updatedAt: String(raw.updatedAt || new Date().toISOString()),
     originalCvFileName: raw.originalCvFileName ? String(raw.originalCvFileName).trim() : undefined,
     hasOriginalCv: typeof raw.hasOriginalCv === 'boolean' ? raw.hasOriginalCv : Boolean(raw.originalCvFileName),
+    hasOriginalCvBinary: typeof raw.hasOriginalCvBinary === 'boolean' ? raw.hasOriginalCvBinary : undefined,
     files: Array.isArray(raw.files)
       ? raw.files
           .filter((f: any) => f && f.id && f.fileName)
@@ -436,16 +438,20 @@ export const getAllCandidateSubmissionDetails = async (req: AuthRequest, res: Re
       new Set(results.map((r) => r.candidateId).filter((cid) => isUuid(cid)))
     );
     if (candidateUuids.length > 0) {
-      const [dbCands, resumeLogs] = await Promise.all([
-        prisma.candidate.findMany({
-          where: { id: { in: candidateUuids } },
-          select: { id: true, resume_file_url: true, file_hash: true },
-        }).catch(() => []),
-        prisma.auditLog.findMany({
-          where: { targetType: 'CANDIDATE_RESUME', targetId: { in: candidateUuids } },
-          select: { targetId: true },
-        }).catch(() => []),
-      ]);
+      const dbCands = await prisma.candidate.findMany({
+        where: { id: { in: candidateUuids } },
+        select: { id: true, resume_file_url: true, file_hash: true },
+      }).catch(() => []);
+
+      const candHashes = dbCands.map((c) => c.file_hash).filter((h): h is string => Boolean(h));
+      const resumeLogs = await prisma.auditLog.findMany({
+        where: {
+          targetType: 'CANDIDATE_RESUME',
+          targetId: { in: [...candidateUuids, ...candHashes] },
+        },
+        select: { targetId: true },
+      }).catch(() => []);
+
       const candMap = new Map(dbCands.map((c) => [c.id, c]));
       const resumeSet = new Set(resumeLogs.map((l) => l.targetId).filter(Boolean));
       for (const item of results) {
@@ -453,8 +459,12 @@ export const getAllCandidateSubmissionDetails = async (req: AuthRequest, res: Re
         if (!item.originalCvFileName && c?.resume_file_url) {
           item.originalCvFileName = c.resume_file_url;
         }
+        const hasBinary = Boolean(
+          resumeSet.has(item.candidateId) || (c?.file_hash && resumeSet.has(c.file_hash))
+        );
+        item.hasOriginalCvBinary = hasBinary;
         item.hasOriginalCv = Boolean(
-          item.originalCvFileName || c?.resume_file_url || c?.file_hash || resumeSet.has(item.candidateId) || isUuid(item.candidateId)
+          hasBinary || item.originalCvFileName || c?.resume_file_url || c?.file_hash || isUuid(item.candidateId)
         );
       }
     }
@@ -503,11 +513,19 @@ export const getCandidateSubmissionDetailById = async (req: AuthRequest, res: Re
           where: { id: parsed.candidateId },
           select: { id: true, resume_file_url: true, file_hash: true },
         }).catch(() => null);
+        const lookupKeys = [parsed.candidateId, candMeta?.file_hash].filter((v): v is string => Boolean(v));
+        const resumeLog = lookupKeys.length > 0
+          ? await prisma.auditLog.findFirst({
+              where: { targetType: 'CANDIDATE_RESUME', targetId: { in: lookupKeys } },
+              select: { id: true },
+            }).catch(() => null)
+          : null;
         if (!parsed.originalCvFileName && candMeta?.resume_file_url) {
           parsed.originalCvFileName = candMeta.resume_file_url;
         }
+        parsed.hasOriginalCvBinary = Boolean(resumeLog);
         parsed.hasOriginalCv = Boolean(
-          parsed.originalCvFileName || candMeta?.resume_file_url || candMeta?.file_hash || candMeta
+          resumeLog || parsed.originalCvFileName || candMeta?.resume_file_url || candMeta?.file_hash || candMeta
         );
       }
       res.status(200).json({ success: true, detail: parsed });

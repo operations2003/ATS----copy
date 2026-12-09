@@ -3697,3 +3697,107 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
     res.status(500).json({ error: err?.message || 'Failed to download candidate CV' });
   }
 };
+
+/**
+ * Upload or replace the exact original CV file for an existing candidate
+ * POST /api/candidates/:candidateId/cv
+ */
+export const uploadCandidateOriginalCv = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const user = req.user;
+    if (!user || !user.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const candidateId = String(req.params.candidateId || '').trim();
+    if (!candidateId) {
+      res.status(400).json({ error: 'Candidate ID is required' });
+      return;
+    }
+
+    const files = (Array.isArray(req.files) ? req.files : req.file ? [req.file] : []) as Express.Multer.File[];
+    const file = files[0];
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'Please provide a CV file to upload.' });
+      return;
+    }
+
+    const isSuperAdmin = String(user.role || '').toUpperCase() === 'SUPER_ADMIN';
+    const userOrgId = user.organizationId || 'org-tasknera';
+
+    let dbCandidate: { id: string; organizationId: string | null } | null = null;
+    if (isUuid(candidateId)) {
+      dbCandidate = await prisma.candidate.findUnique({
+        where: { id: candidateId },
+        select: { id: true, organizationId: true },
+      }).catch(() => null);
+    }
+
+    if (dbCandidate && !isSuperAdmin && !isSameOrg(dbCandidate.organizationId, userOrgId)) {
+      res.status(403).json({ error: 'Unauthorized: Cannot update candidate from another organization' });
+      return;
+    }
+
+    const fileName = decodeUploadedFileName(file.originalname || 'Candidate_CV.pdf');
+    const fileMime = resolveMimeTypeFromFileName(fileName, file.mimetype);
+    const fileHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
+
+    await persistResumeBinary({
+      buffer: file.buffer,
+      fileName,
+      mimeType: fileMime,
+      candidateId,
+      fileHash,
+      orgId: dbCandidate?.organizationId || userOrgId,
+      userId: user.userId,
+    });
+
+    if (dbCandidate) {
+      await prisma.candidate.update({
+        where: { id: dbCandidate.id },
+        data: {
+          resume_file_url: fileName,
+          file_hash: fileHash,
+        },
+      }).catch(() => null);
+    }
+
+    // Keep linked Candidate Details metadata synced with exact original CV filename
+    const detailLogs = await prisma.auditLog.findMany({
+      where: {
+        targetType: 'CANDIDATE_SUBMISSION_DETAILS',
+        OR: [{ targetId: candidateId }, { targetId: { startsWith: `${candidateId}:::` } }],
+      },
+    }).catch(() => []);
+
+    for (const dLog of detailLogs) {
+      const det: any = dLog.details;
+      if (det && typeof det === 'object') {
+        await prisma.auditLog.update({
+          where: { id: dLog.id },
+          data: {
+            details: {
+              ...det,
+              originalCvFileName: fileName,
+              hasOriginalCv: true,
+              hasOriginalCvBinary: true,
+              updatedAt: new Date().toISOString(),
+            } as any,
+          },
+        }).catch(() => null);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      originalCvFileName: fileName,
+      hasOriginalCv: true,
+      hasOriginalCvBinary: true,
+      mimeType: fileMime,
+    });
+  } catch (err: any) {
+    console.error('[Upload Original Candidate CV Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to upload original CV file' });
+  }
+};

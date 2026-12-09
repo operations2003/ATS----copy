@@ -43,6 +43,7 @@ export interface CandidateSubmissionDetails {
   updatedAt?: string;
   originalCvFileName?: string;
   hasOriginalCv?: boolean;
+  hasOriginalCvBinary?: boolean;
   files?: CandidateDetailAttachment[];
 }
 

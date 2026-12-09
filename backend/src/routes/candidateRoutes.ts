@@ -19,6 +19,7 @@ import {
   previewDuplicateCandidates,
   cleanupDuplicateCandidates,
   downloadCandidateCv,
+  uploadCandidateOriginalCv,
 } from '../controllers/candidateController';
 import {
   matchCandidateWithJobController,
@@ -117,8 +118,9 @@ router.post('/:candidateId/summary/pdf', protect, downloadCandidateSummaryPdfCon
 router.get('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 router.post('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 
-// Single candidate lookup, original CV download, decision update & delete
+// Single candidate lookup, original CV upload/download, decision update & delete
 router.get('/:candidateId/cv', protect, downloadCandidateCv);
+router.post('/:candidateId/cv', protect, detailFileUpload.single('file'), uploadCandidateOriginalCv);
 router.get('/:candidateId', protect, getCandidateById);
 router.patch('/:candidateId/decision', protect, updateCandidateDecision);
 router.delete('/:candidateId', protect, deleteCandidate);
