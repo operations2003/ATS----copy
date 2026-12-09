@@ -237,25 +237,57 @@ export async function persistResumeBinary(params: {
   }
 }
 
+const RESUME_MIME_BY_EXT: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.txt': 'text/plain; charset=utf-8',
+  '.rtf': 'application/rtf',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+const PROBE_RESUME_EXTS = Object.keys(RESUME_MIME_BY_EXT);
+
+export function resolveMimeTypeFromFileName(fileName?: string | null, fallbackMime?: string | null): string {
+  const ext = fileName ? path.extname(fileName).toLowerCase() : '';
+  if (ext && RESUME_MIME_BY_EXT[ext]) {
+    return RESUME_MIME_BY_EXT[ext];
+  }
+  if (fallbackMime && fallbackMime !== 'application/octet-stream') {
+    return fallbackMime;
+  }
+  return 'application/pdf';
+}
+
 export async function loadResumeBinary(
   candidateId?: string,
   fileHash?: string | null,
   fileName?: string | null
 ): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | null> {
-  // 1. Check local / tmp storage first
+  // 1. Check local / tmp storage first across all uploaded resume extensions
   try {
     if (fs.existsSync(RESUME_STORAGE_DIR)) {
-      const ext = (fileName ? path.extname(fileName) : '.pdf').toLowerCase() || '.pdf';
+      const ext = fileName ? path.extname(fileName).toLowerCase() : '';
       const baseName = fileName ? path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_') : '';
+      const candidateExts = Array.from(new Set([...(ext ? [ext] : []), ...PROBE_RESUME_EXTS]));
       const paths: string[] = [];
-      if (fileHash) {
-        paths.push(path.join(RESUME_STORAGE_DIR, `${fileHash}${ext}`), path.join(RESUME_STORAGE_DIR, `${fileHash}.pdf`));
-      }
+
       if (candidateId && baseName) {
         paths.push(path.join(RESUME_STORAGE_DIR, `${candidateId}_${baseName}`));
       }
+      if (fileHash) {
+        for (const probeExt of candidateExts) {
+          paths.push(path.join(RESUME_STORAGE_DIR, `${fileHash}${probeExt}`));
+        }
+      }
       if (candidateId) {
-        paths.push(path.join(RESUME_STORAGE_DIR, `${candidateId}${ext}`), path.join(RESUME_STORAGE_DIR, `${candidateId}.pdf`));
+        for (const probeExt of candidateExts) {
+          paths.push(path.join(RESUME_STORAGE_DIR, `${candidateId}${probeExt}`));
+        }
       }
       if (fileName) {
         const rawBase = path.basename(fileName);
@@ -265,18 +297,13 @@ export async function loadResumeBinary(
 
       for (const p of paths) {
         if (fs.existsSync(p)) {
-          const buf = fs.readFileSync(p);
+          const buf = await fs.promises.readFile(p);
           if (buf.length > 0) {
+            const resolvedName = fileName || path.basename(p);
             return {
               buffer: buf,
-              fileName: fileName || path.basename(p),
-              mimeType: ext === '.docx'
-                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                : ext === '.doc'
-                ? 'application/msword'
-                : ext === '.txt'
-                ? 'text/plain'
-                : 'application/pdf',
+              fileName: resolvedName,
+              mimeType: resolveMimeTypeFromFileName(resolvedName),
             };
           }
         }
@@ -284,7 +311,7 @@ export async function loadResumeBinary(
     }
   } catch { }
 
-  // 2. Fallback to MongoDB stored binary (CANDIDATE_RESUME or CANDIDATE_DETAIL_FILE)
+  // 2. Fallback to MongoDB stored original binary (CANDIDATE_RESUME)
   const lookupIds = [candidateId, fileHash].filter((v): v is string => Boolean(v && v.trim()));
   if (lookupIds.length > 0) {
     const log = await prisma.auditLog.findFirst({
@@ -297,30 +324,12 @@ export async function loadResumeBinary(
 
     const det: any = log?.details;
     if (det && typeof det.dataBase64 === 'string' && det.dataBase64.length > 0) {
+      const resolvedName = det.fileName || fileName || 'resume.pdf';
       return {
         buffer: Buffer.from(det.dataBase64, 'base64'),
-        fileName: det.fileName || fileName || 'resume.pdf',
-        mimeType: det.mimeType || 'application/pdf',
+        fileName: resolvedName,
+        mimeType: resolveMimeTypeFromFileName(resolvedName, det.mimeType),
       };
-    }
-
-    if (candidateId) {
-      const detailFileLog = await prisma.auditLog.findFirst({
-        where: {
-          targetType: 'CANDIDATE_DETAIL_FILE',
-          targetId: { startsWith: `${candidateId}::` },
-        },
-        orderBy: { createdAt: 'desc' },
-      }).catch(() => null);
-
-      const dDet: any = detailFileLog?.details;
-      if (dDet && typeof dDet.dataBase64 === 'string' && dDet.dataBase64.length > 0) {
-        return {
-          buffer: Buffer.from(dDet.dataBase64, 'base64'),
-          fileName: dDet.fileName || fileName || 'resume.pdf',
-          mimeType: dDet.mimeType || 'application/pdf',
-        };
-      }
     }
   }
 

@@ -555,7 +555,12 @@ export default function ClientJobPipelinePage() {
         throw new Error(errData?.error || 'Original CV file is not stored on the server.');
       }
       const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') || '';
+      const utfMatch = disp.match(/filename\*=UTF-8''([^;\n]+)/i);
+      const plainMatch = disp.match(/filename="([^"]+)"/i);
       const fileName =
+        (utfMatch?.[1] ? decodeURIComponent(utfMatch[1]) : '') ||
+        plainMatch?.[1] ||
         res.headers.get('x-candidate-file-name') ||
         candidate.cvLink ||
         `${candidate.name.replace(/\s+/g, '_')}_CV.pdf`;

@@ -178,7 +178,12 @@ export default function CandidateDetailsPage() {
       }
 
       const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') || '';
+      const utfMatch = disp.match(/filename\*=UTF-8''([^;\n]+)/i);
+      const plainMatch = disp.match(/filename="([^"]+)"/i);
       const headerName =
+        (utfMatch?.[1] ? decodeURIComponent(utfMatch[1]) : '') ||
+        plainMatch?.[1] ||
         res.headers.get('x-candidate-file-name') ||
         detail.originalCvFileName ||
         `${(detail.name || 'Candidate').replace(/\s+/g, '_')}_CV.pdf`;

@@ -179,6 +179,16 @@ export class BulkUploadService {
     const storagePath = path.join(batchDir, safeFileName);
     await fs.promises.writeFile(storagePath, file.buffer);
 
+    // Immediately persist original binary & exact format to durable storage (survives serverless/restarts)
+    await persistResumeBinary({
+      buffer: file.buffer,
+      fileName: file.originalname,
+      mimeType: file.mimetype || 'application/octet-stream',
+      fileHash,
+      orgId: batch.organizationId,
+      userId: batch.uploadedBy,
+    }).catch(() => null);
+
     // Create item in DB with UPLOADED status, then transition to QUEUED
     const item = await prisma.bulkCvItem.create({
       data: {

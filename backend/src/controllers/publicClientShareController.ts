@@ -6,6 +6,7 @@ import { buildSimplePdfBuffer } from '../utils/pdfFallback';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } from 'docx';
 import prisma from '../config/prisma';
 import { hashShareToken } from './clientShareController';
+import { loadResumeBinary, resolveMimeTypeFromFileName } from '../services/candidateLifecycleService';
 
 const ALLOWED_STATUSES = [
   'Shared with Client',
@@ -550,14 +551,9 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
     }
 
     if (storedFilePath) {
-      const ext = (path.extname(storedOriginalName) || path.extname(storedFilePath)).toLowerCase();
-      if (ext === '.pdf') storedMime = 'application/pdf';
-      else if (ext === '.docx') storedMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      else if (ext === '.doc') storedMime = 'application/msword';
-      else if (ext === '.txt') storedMime = 'text/plain';
-
+      const resolvedMime = resolveMimeTypeFromFileName(storedOriginalName, storedMime);
       const safeAsciiName = storedOriginalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '');
-      res.setHeader('Content-Type', storedMime);
+      res.setHeader('Content-Type', resolvedMime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader(
         'Content-Disposition',
@@ -565,6 +561,28 @@ export const downloadCandidateCv = async (req: Request, res: Response): Promise<
       );
       const fileStream = fs.createReadStream(storedFilePath);
       fileStream.pipe(res);
+      return;
+    }
+
+    // 1c. Check MongoDB / durable stored original binary in exact uploaded format
+    const persistedOriginal = await loadResumeBinary(
+      candidate.id,
+      candidate.file_hash,
+      candidate.resume_file_url
+    ).catch(() => null);
+
+    if (persistedOriginal?.buffer && persistedOriginal.buffer.length > 0) {
+      const exactFileName = persistedOriginal.fileName || storedOriginalName;
+      const exactMime = resolveMimeTypeFromFileName(exactFileName, persistedOriginal.mimeType);
+      const safeAsciiName = exactFileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '');
+      res.setHeader('Content-Type', exactMime);
+      res.setHeader('Content-Length', String(persistedOriginal.buffer.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(exactFileName)}`
+      );
+      res.status(200).send(persistedOriginal.buffer);
       return;
     }
 

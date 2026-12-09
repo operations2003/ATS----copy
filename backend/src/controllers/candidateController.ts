@@ -33,6 +33,7 @@ import {
   saveIdempotentUploadResult,
   persistResumeBinary,
   loadResumeBinary,
+  resolveMimeTypeFromFileName,
   updateCandidateProcessingStage,
   resolveOrCreateCandidateInDb,
   syncCandidateChildRelations,
@@ -2142,6 +2143,18 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         console.log(`[CV Processing] Existing CV detected for: ${fileName}.`);
         const existingCandId = existingDbCandidate?.id || existingProfile.id;
 
+        if (file.buffer && isUuid(existingCandId)) {
+          await persistResumeBinary({
+            buffer: file.buffer,
+            fileName,
+            mimeType: fileMime,
+            candidateId: existingCandId,
+            fileHash,
+            orgId: userOrgId,
+            userId: defaultUserId || undefined,
+          }).catch(() => null);
+        }
+
         // 1. If uploading to Talent Pool and candidate already exists:
         if (isPoolUpload) {
           console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=duplicate`);
@@ -3648,20 +3661,26 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    const finalFileName = decodeUploadedFileName(
-      isGeneratedFallback
+    const preferredOriginalName =
+      loaded.fileName && path.extname(loaded.fileName)
         ? loaded.fileName
-        : (decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`)
+        : (decodedName || loaded.fileName || `${memCandidate?.name || dbCandidate?.name || 'Candidate'}_CV.pdf`);
+    const finalFileName = decodeUploadedFileName(
+      isGeneratedFallback ? loaded.fileName : preferredOriginalName
     );
     const asciiSafeName = finalFileName.replace(/[^\w.\- ()]/g, '_');
+    const finalMimeType = isGeneratedFallback
+      ? 'application/pdf'
+      : resolveMimeTypeFromFileName(finalFileName, loaded.mimeType);
     const wantsInline = String(req.query.inline || '') === '1' || String(req.query.download || '') === '0';
     const isSafeInlineMime =
-      loaded.mimeType === 'application/pdf' ||
-      String(loaded.mimeType || '').startsWith('text/') ||
-      String(loaded.mimeType || '').startsWith('image/');
+      finalMimeType === 'application/pdf' ||
+      String(finalMimeType || '').startsWith('text/') ||
+      String(finalMimeType || '').startsWith('image/');
     const disposition = wantsInline && isSafeInlineMime ? 'inline' : 'attachment';
 
-    res.setHeader('Content-Type', loaded.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', finalMimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Length', String(loaded.buffer.length));
     res.setHeader(
       'Content-Disposition',
