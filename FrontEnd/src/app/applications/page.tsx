@@ -81,16 +81,20 @@ export default function ApplicationsDirectoryPage() {
             className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold outline-none"
           >
             <option value="ALL">All Stages</option>
-            <option value="SOURCED">Sourced</option>
-            <option value="SCREENING">Screening</option>
+            <option value="NEW_CV">New CV</option>
+            <option value="AI_SCREENING">AI Screening</option>
+            <option value="RECRUITER_REVIEW">Recruiter Review</option>
             <option value="SHORTLISTED">Shortlisted</option>
-            <option value="ROUND_1">Round 1</option>
-            <option value="ROUND_2">Round 2</option>
-            <option value="ROUND_3">Round 3</option>
+            <option value="SUBMITTED_TO_CLIENT">Submitted to Client</option>
+            <option value="CLIENT_REVIEW">Client Review</option>
+            <option value="INTERVIEW_IN_PROGRESS">Interview in Progress</option>
             <option value="SELECTED">Selected</option>
-            <option value="OFFERED">Offered</option>
-            <option value="JOINED">Joined</option>
             <option value="REJECTED">Rejected</option>
+            <option value="OFFERED">Offer</option>
+            <option value="JOINED">Joined</option>
+            <option value="DROPPED">Dropped</option>
+            <option value="WITHDRAWN">Withdrawn</option>
+            <option value="ON_HOLD">On Hold</option>
           </select>
           <select
             value={outcome}

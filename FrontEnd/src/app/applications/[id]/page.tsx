@@ -10,18 +10,20 @@ import { fetchApi } from '@/lib/api';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 const STAGE_OPTIONS = [
-  'SOURCED',
-  'SCREENING',
+  'NEW_CV',
+  'AI_SCREENING',
+  'RECRUITER_REVIEW',
   'SHORTLISTED',
-  'ROUND_1',
-  'ROUND_2',
-  'ROUND_3',
+  'SUBMITTED_TO_CLIENT',
+  'CLIENT_REVIEW',
+  'INTERVIEW_IN_PROGRESS',
   'SELECTED',
+  'REJECTED',
   'OFFERED',
   'JOINED',
-  'REJECTED',
-  'ON_HOLD',
+  'DROPPED',
   'WITHDRAWN',
+  'ON_HOLD',
 ];
 
 const OUTCOME_OPTIONS = [
@@ -69,6 +71,7 @@ export default function ApplicationDetailPage() {
   const [rejectionReason, setRejectionReason] = useState('');
   const [updateNote, setUpdateNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [evaluatingApp, setEvaluatingApp] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -141,6 +144,25 @@ export default function ApplicationDetailPage() {
       showToast(err?.message || 'Could not update application');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunApplicationEvaluation = async () => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !data?.application?.id) return;
+    setEvaluatingApp(true);
+    try {
+      const res = await fetchApi<any>(
+        `/api/applications/${encodeURIComponent(data.application.id)}/evaluate`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        authToken
+      );
+      showToast(`JD evaluation v${res?.currentVersion || 1} completed (${res?.overallScore ?? 0}% match)`);
+      await loadApplication();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not evaluate application against JD');
+    } finally {
+      setEvaluatingApp(false);
     }
   };
 
@@ -397,18 +419,28 @@ export default function ApplicationDetailPage() {
 
                 {/* Progress Timeline & Evaluation */}
                 <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm space-y-5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
                     <h2 className="text-base font-bold text-slate-900">
                       Application Timeline ({(app.events || []).length} events)
                     </h2>
-                    {app.evaluations?.[0] && (
-                      <Link
-                        href={`/evaluations/${cand.id}?jobId=${app.job_id}`}
-                        className="text-xs font-bold text-brand-orange hover:underline"
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleRunApplicationEvaluation}
+                        disabled={evaluatingApp}
+                        className="px-3 py-1.5 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                       >
-                        View AI Scorecard ({Math.round(app.evaluations[0].score)}%) →
-                      </Link>
-                    )}
+                        {evaluatingApp ? 'Evaluating...' : app.evaluations?.[0] ? '↻ Re-evaluate JD' : '✦ Run JD Evaluation'}
+                      </button>
+                      {app.evaluations?.[0] && (
+                        <Link
+                          href={`/evaluations/${app.evaluations[0].id || cand.id}?jobId=${app.job_id}`}
+                          className="text-xs font-bold text-brand-orange hover:underline"
+                        >
+                          View AI Scorecard ({Math.round(app.evaluations[0].score)}% • v{app.evaluations[0].currentVersion || 1}) →
+                        </Link>
+                      )}
+                    </div>
                   </div>
 
                   {(!app.events || app.events.length === 0) ? (

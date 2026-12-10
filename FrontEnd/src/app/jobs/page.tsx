@@ -6,6 +6,7 @@ import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import { downloadOriginalJd } from '@/lib/downloadJdDocument';
 import { atsStore } from '@/lib/atsStore';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
 import EditJobModal from '@/components/jobs/EditJobModal';
@@ -248,10 +249,27 @@ export default function JobsPage() {
   const [reassignModalOpen, setReassignModalOpen] = useState(false);
   const [reassignJobItem, setReassignJobItem] = useState<JobItem | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [downloadingJdId, setDownloadingJdId] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const handleDownloadJobJd = async (job: JobItem) => {
+    setDownloadingJdId(job.id);
+    try {
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      const res = await downloadOriginalJd(job.id, {
+        fallbackFileName: job.title || job.position,
+        token,
+      });
+      showToast(`Downloaded original JD: ${res.fileName}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Original uploaded JD file is not available for this job yet.');
+    } finally {
+      setDownloadingJdId(null);
+    }
   };
 
   const fetchJobs = async () => {
@@ -1361,6 +1379,15 @@ export default function JobsPage() {
                           >
                             {duplicatingId === j.id ? '...' : 'Copy'}
                           </button>
+                          <button
+                            type="button"
+                            disabled={downloadingJdId === j.id}
+                            onClick={() => handleDownloadJobJd(j)}
+                            className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                            title="Download Original Uploaded JD"
+                          >
+                            {downloadingJdId === j.id ? '...' : '↓ JD'}
+                          </button>
                           <Link href={`/jobs/${j.id}`} className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Details</Link>
                           <Link href={`/jobs/${j.id}/candidates`} className="px-3 py-1.5 text-xs font-bold text-white bg-brand-orange hover:bg-brand-orange-hover rounded-xl transition-all">Evaluate</Link>
                           <button onClick={() => handleDeleteJob(j.id, j.title)} disabled={deletingId === j.id} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer">
@@ -1471,6 +1498,15 @@ export default function JobsPage() {
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                     </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingJdId === j.id}
+                    onClick={() => handleDownloadJobJd(j)}
+                    className="px-3 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all shrink-0 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    title="Download Original Uploaded JD"
+                  >
+                    {downloadingJdId === j.id ? '...' : '↓ JD'}
                   </button>
                   <Link href={`/jobs/${j.id}`} className="flex-1 text-center py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Details</Link>
                   <Link href={`/jobs/${j.id}/candidates`} className="flex-1 text-center py-2 text-xs font-bold text-white bg-brand-orange hover:bg-brand-orange-hover rounded-xl transition-all shadow-orange">Evaluate</Link>

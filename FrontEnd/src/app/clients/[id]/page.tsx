@@ -7,471 +7,1154 @@ import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
+import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
 
-interface ClientJd {
+interface ClientContactPerson {
   id: string;
-  jobId?: string;
-  title: string;
-  description?: string;
-  location?: string;
-  workMode?: string;
-  mode?: string;
-  salary?: string;
-  status?: string;
-  createdAt?: string;
-  mandatoryRequirementsCount?: number;
-  totalRequirementsCount?: number;
-  submissionStats?: {
-    total?: number;
-    pendingReview?: number;
-    sentForInterview?: number;
-    selected?: number;
-    submittedCount?: number;
+  name: string;
+  designation?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  isPrimary?: boolean;
+}
+
+interface ClientDetailsResponse {
+  overview: {
+    id: string;
+    clientCode?: string | null;
+    portalId?: string | null;
+    name: string;
+    industry?: string | null;
+    website?: string | null;
+    location?: string | null;
+    address?: string | null;
+    companySize?: string | null;
+    gstNumber?: string | null;
+    contactName?: string | null;
+    contactDesignation?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    contacts: ClientContactPerson[];
+    agreementStatus?: string | null;
+    agreementStartDate?: string | null;
+    agreementEndDate?: string | null;
+    paymentTerms?: string | null;
+    commercialTerms?: string | null;
+    replacementPeriodDays?: number | null;
+    replacementTerms?: string | null;
+    notes?: string | null;
+    status: string;
+  };
+  kpis: {
+    activeJobs: number;
+    totalJobs: number;
+    totalApplications: number;
+    totalSubmissions: number;
+    selectedCandidates: number;
+    joinedCandidates: number;
+    rejectedCandidates: number;
+    pendingFeedback: number;
+    feedbackResponded: number;
+    responseRatePct: number;
+    selectionRatePct: number;
+    joinRatePct: number;
+    avgMatchScore: number;
+    avgFeedbackTurnaroundDays: number | null;
+  };
+  activeJobs: Array<{
+    id: string;
+    jobCode?: string | null;
+    position: string;
+    location?: string | null;
+    workMode?: string | null;
+    salary?: string | null;
+    status: string;
+    jdFileUrl?: string | null;
+    openingsCount: number;
+    applicationsCount: number;
+    submissionsCount: number;
+    selectedCount: number;
+    joinedCount: number;
+    pendingFeedbackCount: number;
+  }>;
+  submittedCandidates: Array<{
+    id: string;
+    submissionId?: string | null;
+    applicationId?: string | null;
+    applicationCode?: string | null;
+    candidateId: string;
+    candidateCode?: string | null;
+    candidateName: string;
+    candidateEmail?: string;
+    candidatePhone?: string;
+    jobId?: string | null;
+    jobCode?: string | null;
+    jobTitle: string;
+    applicationStage: string;
+    submissionStatus: string;
+    atsScore?: number | null;
+    submittedAt: string;
+    submittedBy: string;
+    feedbacksCount: number;
+    latestFeedback?: {
+      id: string;
+      decision?: string | null;
+      comments?: string | null;
+      roundName?: string | null;
+      rating?: number | null;
+      reviewerName?: string | null;
+      createdAt: string;
+    } | null;
+    feedbackPending: boolean;
+  }>;
+  feedbackHistory: Array<{
+    id: string;
+    applicationId?: string | null;
+    applicationCode?: string | null;
+    candidateId: string;
+    candidateName: string;
+    jobId: string;
+    jobTitle: string;
+    feedbackType: string;
+    roundName?: string | null;
+    decision?: string | null;
+    rating?: number | null;
+    comments?: string | null;
+    rejectionReason?: string | null;
+    reviewerName?: string | null;
+    reviewerEmail?: string | null;
+    createdAt: string;
+  }>;
+  performance: {
+    byJob: Array<{
+      id: string;
+      jobCode?: string | null;
+      position: string;
+      status: string;
+      openingsCount: number;
+      applicationsCount: number;
+      submissionsCount: number;
+      selectedCount: number;
+      joinedCount: number;
+      pendingFeedbackCount: number;
+      fillRatePct: number;
+    }>;
+    funnel: {
+      totalApplications: number;
+      submittedToClient: number;
+      selected: number;
+      joined: number;
+      rejected: number;
+    };
   };
 }
 
-interface ClientPortalItem {
-  id: string;
-  clientName: string;
-  targetRole?: string;
-  contactName?: string;
-  clientEmail?: string;
-  clientPhone?: string;
-  jds: ClientJd[];
-  summaryStats?: {
-    total?: number;
-    pendingReview?: number;
-    sentForInterview?: number;
-    selected?: number;
-    submittedCount?: number;
-  };
-}
-
-interface PipelineCandidateRow {
-  id: string;
-  requisitionId?: string;
-  requisitionTitle?: string;
-  clientName?: string;
-  stage?: string;
-}
-
-const getClientAvatarGradient = (name: string): string => {
-  const n = (name || '').toLowerCase().trim();
-  if (n.startsWith('g')) return 'bg-gradient-to-br from-blue-600 to-indigo-700';
-  if (n.startsWith('r')) return 'bg-gradient-to-br from-violet-600 to-purple-700';
-  if (n.startsWith('a')) return 'bg-gradient-to-br from-emerald-600 to-teal-700';
-  if (n.startsWith('h')) return 'bg-gradient-to-br from-amber-500 to-orange-600';
-  if (n.startsWith('m') || n.startsWith('s')) return 'bg-gradient-to-br from-rose-500 to-pink-600';
-  if (n.startsWith('t') || n.startsWith('d')) return 'bg-gradient-to-br from-cyan-600 to-blue-700';
-  return 'bg-gradient-to-br from-slate-800 to-slate-900';
-};
-
-export default function ClientJobsGridPage() {
-  const params = useParams();
+export default function ClientDetailsPage() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { user, token, isLoading: authLoading } = useAuth();
-  const isSuperAdmin =
-    user?.role === 'SUPER_ADMIN' ||
-    user?.email?.toLowerCase().trim() === 'operations@tasknera.com' ||
-    user?.email?.toLowerCase().trim() === 'admin@gmail.com';
-  let canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
-  if (!isSuperAdmin && typeof window !== 'undefined') {
-    try {
-      const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
-      const orgId = user?.organizationId;
-      const uEmail = user?.email?.toLowerCase().trim();
-      if (orgId && overrides[orgId] !== undefined) {
-        canUploadJd = overrides[orgId] === true;
-      } else if (uEmail && overrides[uEmail] !== undefined) {
-        canUploadJd = overrides[uEmail] === true;
-      }
-    } catch { }
-  }
+  const { user, token, isAuthenticated, isLoading: authLoading } = useAuth();
 
   const clientId = decodeURIComponent(String(params?.id || '').trim());
+  const isAdmin = ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN', 'TEAM_LEADER'].includes(
+    String(user?.role || '').toUpperCase().trim()
+  );
+  const canUploadJd =
+    String(user?.role || '').toUpperCase() === 'SUPER_ADMIN' || user?.allowJdUpload !== false;
 
-  const [client, setClient] = useState<ClientPortalItem | null>(null);
-  const [jobsList, setJobsList] = useState<ClientJd[]>([]);
-  const [pipelineRows, setPipelineRows] = useState<PipelineCandidateRow[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [details, setDetails] = useState<ClientDetailsResponse | null>(null);
+  const [activeTab, setActiveTab] = useState<'overview' | 'jobs' | 'submissions' | 'feedback' | 'performance'>('overview');
+  const [jobSearch, setJobSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [busyJdId, setBusyJdId] = useState<string | null>(null);
+  const [missingJdId, setMissingJdId] = useState<string | null>(null);
+  const [uploadingJdId, setUploadingJdId] = useState<string | null>(null);
 
-  const loadClientJobs = useCallback(async () => {
-    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-    if (!activeToken || !clientId) {
+  // Edit Client Profile Modal
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [formState, setFormState] = useState<any>({});
+  const [contactsList, setContactsList] = useState<ClientContactPerson[]>([]);
+
+  // Submit Candidate Modal
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [submittingCand, setSubmittingCand] = useState(false);
+  const [availableCandidates, setAvailableCandidates] = useState<Array<{ id: string; name: string; email?: string }>>([]);
+  const [subCandidateId, setSubCandidateId] = useState('');
+  const [subJobId, setSubJobId] = useState('');
+  const [subNotes, setSubNotes] = useState('');
+
+  // Record Client Feedback Modal
+  const [feedbackModalTarget, setFeedbackModalTarget] = useState<ClientDetailsResponse['submittedCandidates'][number] | null>(null);
+  const [fbDecision, setFbDecision] = useState('SHORTLISTED');
+  const [fbRound, setFbRound] = useState('');
+  const [fbRating, setFbRating] = useState('4');
+  const [fbComments, setFbComments] = useState('');
+  const [fbRejectionReason, setFbRejectionReason] = useState('');
+  const [fbNextStage, setFbNextStage] = useState('');
+  const [savingFeedback, setSavingFeedback] = useState(false);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleDownloadJobJd = async (job: ClientDetailsResponse['activeJobs'][number]) => {
+    setBusyJdId(job.id);
+    setMissingJdId(null);
+    try {
+      const res = await downloadOriginalJd(job.id, {
+        fallbackFileName: job.jdFileUrl || job.position,
+        token,
+      });
+      showToast(`Downloaded original JD: ${res.fileName}`);
+    } catch (err: any) {
+      if (err instanceof MissingOriginalJdError) {
+        setMissingJdId(job.id);
+      }
+      showToast(err?.message || 'Original uploaded JD file is not available for this job yet.');
+    } finally {
+      setBusyJdId(null);
+    }
+  };
+
+  const handleAttachMissingJobJd = async (
+    job: ClientDetailsResponse['activeJobs'][number],
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingJdId(job.id);
+    try {
+      const uploaded = await uploadOriginalJd(job.id, file, token);
+      setMissingJdId(null);
+      showToast(`Original JD attached: ${uploaded.fileName}`);
+      await loadClientDetails();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not attach original JD file.');
+    } finally {
+      setUploadingJdId(null);
+    }
+  };
+
+  const loadClientDetails = useCallback(async () => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !clientId) {
       setIsLoading(false);
       return;
     }
-
     setIsLoading(true);
     setError(null);
     try {
-      const [portalsRes, jobsRes, pipeRes] = await Promise.all([
-        fetchApi<{ clientPortals?: ClientPortalItem[] }>('/api/client-portals', { cache: 'no-store' }, activeToken).catch(() => null),
-        fetchApi<{ jobs?: any[] }>('/api/jobs', { cache: 'no-store' }, activeToken).catch(() => null),
-        fetchApi<{ candidates?: PipelineCandidateRow[] }>('/api/pipeline/candidates', { cache: 'no-store' }, activeToken).catch(() => null),
-      ]);
-
-      const portals = Array.isArray(portalsRes?.clientPortals) ? portalsRes.clientPortals : [];
-      const foundClient = portals.find((p) => p.id === clientId) || null;
-
-      if (!foundClient) {
-        setClient(null);
-        setJobsList([]);
-        setError('Client account not found.');
-        return;
-      }
-
-      setClient(foundClient);
-      setPipelineRows(Array.isArray(pipeRes?.candidates) ? pipeRes.candidates : []);
-
-      // Merge portal JDs with any Jobs associated with this client name
-      const clientKey = (foundClient.clientName || '').toLowerCase().trim();
-      const mergedMap = new Map<string, ClientJd>();
-
-      for (const jd of foundClient.jds || []) {
-        const key = String(jd.jobId || jd.id || jd.title).toLowerCase();
-        mergedMap.set(key, {
-          ...jd,
-          jobId: jd.jobId || jd.id,
-        });
-      }
-
-      const systemJobs = Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [];
-      for (const job of systemJobs) {
-        const jobClient = String(job.client || '').toLowerCase().trim();
-        if (!clientKey || jobClient !== clientKey) continue;
-        const jobKey = String(job.id || '').toLowerCase();
-        const titleDup = Array.from(mergedMap.entries()).find(
-          ([, existing]) =>
-            existing.id === job.id ||
-            existing.jobId === job.id ||
-            existing.title.toLowerCase().trim() === String(job.position || job.title || '').toLowerCase().trim()
-        );
-        if (titleDup) {
-          const [dupKey, dupVal] = titleDup;
-          mergedMap.set(dupKey, {
-            ...dupVal,
-            jobId: job.id,
-            title: job.position || dupVal.title,
-            location: job.location ?? dupVal.location,
-            workMode: job.work_mode || job.workMode || dupVal.workMode,
-            salary: job.salary ?? dupVal.salary,
-            status: job.status || dupVal.status,
-          });
-        } else if (job.id) {
-          mergedMap.set(jobKey, {
-            id: job.id,
-            jobId: job.id,
-            title: job.position || job.title || 'Untitled Position',
-            location: job.location,
-            workMode: job.work_mode || job.workMode,
-            salary: job.salary,
-            status: job.status || 'Active',
-            createdAt: job.created_at || job.createdAt,
-            submissionStats: {
-              total: Number(job.candidatesCount || job._count?.applications || 0),
-            },
-          });
-        }
-      }
-
-      setJobsList(Array.from(mergedMap.values()));
+      const res = await fetchApi<ClientDetailsResponse>(
+        `/api/clients/${encodeURIComponent(clientId)}`,
+        { cache: 'no-store' },
+        authToken
+      );
+      setDetails(res);
     } catch (err: any) {
-      setError(err?.message || 'Failed to load client jobs.');
+      setError(err?.message || 'Failed to load client details.');
     } finally {
       setIsLoading(false);
     }
   }, [clientId, token]);
 
   useEffect(() => {
-    if (!authLoading) {
-      loadClientJobs();
+    if (!authLoading && isAuthenticated) {
+      loadClientDetails();
+    } else if (!authLoading && !isAuthenticated) {
+      setIsLoading(false);
     }
-    const onSync = () => loadClientJobs();
-    window.addEventListener('tasknera_portal_sync', onSync);
-    window.addEventListener('tasknera_pipeline_sync', onSync);
-    return () => {
-      window.removeEventListener('tasknera_portal_sync', onSync);
-      window.removeEventListener('tasknera_pipeline_sync', onSync);
-    };
-  }, [authLoading, loadClientJobs]);
+  }, [authLoading, isAuthenticated, loadClientDetails]);
 
-  const stageCountsByJob = useMemo(() => {
-    const map = new Map<string, { screened: number; shortlisted: number; rounds: number; selectedJoined: number; total: number }>();
+  const openEditProfile = () => {
+    if (!details?.overview) return;
+    const o = details.overview;
+    setFormState({
+      name: o.name || '',
+      industry: o.industry || '',
+      website: o.website || '',
+      location: o.location || '',
+      address: o.address || '',
+      companySize: o.companySize || '',
+      gstNumber: o.gstNumber || '',
+      agreementStatus: o.agreementStatus || 'ACTIVE',
+      agreementStartDate: o.agreementStartDate ? o.agreementStartDate.slice(0, 10) : '',
+      agreementEndDate: o.agreementEndDate ? o.agreementEndDate.slice(0, 10) : '',
+      paymentTerms: o.paymentTerms || 'Net 30',
+      commercialTerms: o.commercialTerms || '',
+      replacementPeriodDays: String(o.replacementPeriodDays ?? 90),
+      replacementTerms: o.replacementTerms || '',
+      notes: o.notes || '',
+      status: o.status || 'active',
+    });
+    setContactsList(
+      o.contacts && o.contacts.length > 0
+        ? o.contacts
+        : [{ id: 'contact-1', name: o.contactName || '', designation: o.contactDesignation || '', email: o.email || '', phone: o.phone || '', isPrimary: true }]
+    );
+    setEditModalOpen(true);
+  };
 
-    const ensureBucket = (key: string) => {
-      if (!map.has(key)) {
-        map.set(key, { screened: 0, shortlisted: 0, rounds: 0, selectedJoined: 0, total: 0 });
-      }
-      return map.get(key)!;
-    };
-
-    for (const jd of jobsList) {
-      const idSet = new Set(
-        [jd.id, jd.jobId].filter(Boolean).map((v) => String(v).toLowerCase())
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !details?.overview?.id) return;
+    setSavingProfile(true);
+    try {
+      await fetchApi(
+        `/api/clients/${encodeURIComponent(details.overview.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...formState,
+            replacementPeriodDays: Number(formState.replacementPeriodDays || 90),
+            contacts: contactsList.filter((c) => c.name || c.email || c.phone),
+          }),
+        },
+        authToken
       );
-      const titleKey = (jd.title || '').toLowerCase().trim();
-      const bucket = ensureBucket(jd.id);
-
-      for (const c of pipelineRows) {
-        const cReq = String(c.requisitionId || '').toLowerCase();
-        const cTitle = String(c.requisitionTitle || '').toLowerCase().trim();
-        const matchesJob = (cReq && idSet.has(cReq)) || (titleKey && cTitle === titleKey);
-        if (!matchesJob) continue;
-
-        bucket.total += 1;
-        const st = String(c.stage || 'Screened').toLowerCase();
-        if (st.includes('screen')) bucket.screened += 1;
-        else if (st.includes('shortlist')) bucket.shortlisted += 1;
-        else if (st.includes('round')) bucket.rounds += 1;
-        else if (st.includes('select') || st.includes('join') || st.includes('offer')) bucket.selectedJoined += 1;
-      }
+      setEditModalOpen(false);
+      showToast('Client profile updated cleanly.');
+      await loadClientDetails();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update client profile.');
+    } finally {
+      setSavingProfile(false);
     }
+  };
 
-    return map;
-  }, [jobsList, pipelineRows]);
+  const openSubmitCandidateModal = async () => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    setSubmitModalOpen(true);
+    setSubJobId(details?.activeJobs?.[0]?.id || '');
+    if (authToken && availableCandidates.length === 0) {
+      try {
+        const res = await fetchApi<{ candidates?: any[] }>('/api/candidates?limit=150', { cache: 'no-store' }, authToken);
+        setAvailableCandidates(
+          (res?.candidates || []).map((c: any) => ({ id: c.id, name: c.name || 'Candidate', email: c.email }))
+        );
+      } catch {}
+    }
+  };
+
+  const handleCreateSubmission = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !details?.overview?.id || !subCandidateId || !subJobId) return;
+    setSubmittingCand(true);
+    try {
+      await fetchApi(
+        `/api/clients/${encodeURIComponent(details.overview.id)}/submissions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ candidateId: subCandidateId, jobId: subJobId, recruiterNotes: subNotes }),
+        },
+        authToken
+      );
+      setSubmitModalOpen(false);
+      setSubNotes('');
+      showToast('Candidate submitted to client cleanly.');
+      await loadClientDetails();
+    } catch (err: any) {
+      showToast(err?.message || 'Submission failed.');
+    } finally {
+      setSubmittingCand(false);
+    }
+  };
+
+  const handleSaveFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !details?.overview?.id || !feedbackModalTarget || !feedbackModalTarget.jobId) return;
+    setSavingFeedback(true);
+    try {
+      await fetchApi(
+        `/api/clients/${encodeURIComponent(details.overview.id)}/feedback`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            applicationId: feedbackModalTarget.applicationId,
+            submissionId: feedbackModalTarget.submissionId,
+            candidateId: feedbackModalTarget.candidateId,
+            jobId: feedbackModalTarget.jobId,
+            decision: fbDecision,
+            roundName: fbRound.trim() || null,
+            rating: fbRating ? Number(fbRating) : null,
+            comments: fbComments.trim() || null,
+            rejectionReason: fbRejectionReason.trim() || null,
+            nextApplicationStage: fbNextStage || null,
+          }),
+        },
+        authToken
+      );
+      setFeedbackModalTarget(null);
+      setFbRound('');
+      setFbComments('');
+      setFbRejectionReason('');
+      setFbNextStage('');
+      showToast('Client feedback & response recorded.');
+      await loadClientDetails();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not record client feedback.');
+    } finally {
+      setSavingFeedback(false);
+    }
+  };
 
   const filteredJobs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return jobsList;
-    return jobsList.filter((jd) => {
-      const hay = [jd.title, jd.location, jd.workMode, jd.mode, jd.salary].filter(Boolean).join(' ').toLowerCase();
-      return hay.includes(q);
-    });
-  }, [jobsList, searchQuery]);
+    const q = jobSearch.trim().toLowerCase();
+    const list = details?.activeJobs || [];
+    if (!q) return list;
+    return list.filter((j) =>
+      [j.jobCode, j.position, j.location, j.workMode, j.salary].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [details?.activeJobs, jobSearch]);
+
+  const ov = details?.overview;
+  const kpis = details?.kpis;
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans text-slate-900">
       <Header />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-12">
-        {/* Breadcrumb & Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-          <div className="flex flex-wrap items-center gap-3">
-            <Link
-              href="/clients"
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs"
-            >
-              ← Back to Clients
-            </Link>
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-              <Link href="/clients" className="hover:text-[#3563E9] transition-colors">
-                Clients
-              </Link>
-              <span>/</span>
-              <span className="text-slate-900 font-bold">{client?.clientName || 'Client Jobs'}</span>
-            </div>
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-[400] px-4 py-3 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-16">
+        {/* Top Action Bar */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-500 font-semibold">
+            <Link href="/clients" className="hover:text-[#3563E9]">← Back to Clients</Link>
+            <span>/</span>
+            <span className="text-slate-900 font-bold">{ov?.name || 'Client Details'}</span>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {canUploadJd && client && (
+          <div className="flex flex-wrap items-center gap-2">
+            {canUploadJd && ov && (
               <Link
-                href={`/jobs/create?client=${encodeURIComponent(client.clientName)}`}
-                className="px-3.5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold shadow-2xs transition-colors"
+                href={`/jobs/create?client=${encodeURIComponent(ov.name)}`}
+                className="px-3.5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold shadow-2xs"
               >
                 + Upload JD
               </Link>
             )}
+            {ov && details && details.activeJobs.length > 0 && (
+              <button
+                type="button"
+                onClick={openSubmitCandidateModal}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs cursor-pointer"
+              >
+                + Submit Candidate
+              </button>
+            )}
+            {isAdmin && ov && (
+              <button
+                type="button"
+                onClick={openEditProfile}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-2xs cursor-pointer"
+              >
+                Edit Client Profile
+              </button>
+            )}
             <button
               type="button"
-              onClick={loadClientJobs}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
+              onClick={loadClientDetails}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
             >
               ↻ Refresh
             </button>
           </div>
         </div>
 
-        {/* Client Header Banner */}
-        {client && (
-          <div className="bg-white border border-[#EAECF0] rounded-3xl p-6 shadow-2xs mb-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
-            <div className="flex items-center gap-4 min-w-0">
-              <div
-                className={`w-14 h-14 rounded-2xl flex items-center justify-center font-black text-white text-xl shrink-0 ${getClientAvatarGradient(
-                  client.clientName
-                )}`}
-              >
-                {(client.clientName || 'C').charAt(0).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <span className="inline-flex items-center rounded-full bg-[#EFF4FF] px-2.5 py-0.5 text-[11px] font-bold text-[#3563E9]">
-                  Client Job Openings
-                </span>
-                <h1 className="text-2xl font-black text-[#101828] tracking-tight mt-1 truncate">
-                  {client.clientName}
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {client.targetRole ? `Role Focus: ${client.targetRole}` : 'Select a job card below to open its full recruitment pipeline'}
-                  {client.contactName ? ` • Contact: ${client.contactName}` : ''}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <div className="bg-slate-50 border border-slate-200/80 rounded-2xl px-4 py-2.5 text-center min-w-[92px]">
-                <div className="text-lg font-black text-slate-900">{jobsList.length}</div>
-                <div className="text-[11px] font-bold text-slate-500">Total Jobs</div>
-              </div>
-              <div className="bg-indigo-50/70 border border-indigo-100 rounded-2xl px-4 py-2.5 text-center min-w-[92px]">
-                <div className="text-lg font-black text-indigo-700">
-                  {client.summaryStats?.total ?? pipelineRows.filter((p) => (p.clientName || '').toLowerCase() === client.clientName.toLowerCase()).length}
-                </div>
-                <div className="text-[11px] font-bold text-indigo-700">Applicants</div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Filter Bar */}
-        <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-600">
-            Jobs Associated With {client?.clientName || 'Client'} ({filteredJobs.length})
-          </h2>
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter jobs by title, location, salary..."
-            className="w-full sm:w-80 px-4 py-2 text-sm rounded-xl border border-slate-200 bg-white focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15 outline-none"
-          />
-        </div>
-
-        {error && (
-          <div className="mb-6 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">
-            {error}
-          </div>
-        )}
-
         {isLoading ? (
-          <div className="bg-white rounded-3xl border border-[#EAECF0] p-12 text-center text-sm text-slate-500">
-            Loading job openings for {client?.clientName || 'client'}...
+          <div className="bg-white rounded-3xl border border-[#EAECF0] p-14 text-center text-sm text-slate-500">
+            Loading client profile, jobs, submissions, and performance...
           </div>
-        ) : filteredJobs.length === 0 ? (
-          <div className="bg-white rounded-3xl border border-[#EAECF0] p-12 text-center">
-            <h3 className="text-base font-bold text-slate-900">No job openings found for this client</h3>
-            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Upload a JD for {client?.clientName || 'this client'} from the Clients page or Jobs &amp; Requisitions to view it here.
-            </p>
-            <div className="mt-4 flex items-center justify-center gap-2.5">
-              {canUploadJd && client && (
-                <Link
-                  href={`/jobs/create?client=${encodeURIComponent(client.clientName)}`}
-                  className="inline-flex items-center px-4 py-2 rounded-xl bg-[#3563E9] text-white text-xs font-bold hover:bg-[#2851D6]"
-                >
-                  + Upload JD
-                </Link>
-              )}
-              <Link
-                href="/clients"
-                className="inline-flex items-center px-4 py-2 rounded-xl bg-[#101828] text-white text-xs font-bold hover:bg-slate-800"
-              >
-                Go to Clients
-              </Link>
-            </div>
+        ) : error || !details || !ov || !kpis ? (
+          <div className="bg-white rounded-3xl border border-rose-200 p-12 text-center">
+            <h2 className="text-lg font-bold text-rose-800">{error || 'Client not found'}</h2>
+            <Link href="/clients" className="mt-4 inline-flex px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
+              Return to Clients
+            </Link>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredJobs.map((jd) => {
-              const targetJdId = jd.jobId || jd.id;
-              const counts = stageCountsByJob.get(jd.id) || {
-                screened: 0,
-                shortlisted: 0,
-                rounds: 0,
-                selectedJoined: 0,
-                total: 0,
-              };
-              const applicantsTotal = Math.max(counts.total, Number(jd.submissionStats?.total || 0));
-
-              return (
-                <div
-                  key={jd.id}
-                  onClick={() =>
-                    router.push(
-                      `/clients/${encodeURIComponent(clientId)}/jobs/${encodeURIComponent(targetJdId)}`
-                    )
-                  }
-                  className="group rounded-2xl bg-white border border-[#EAECF0] hover:border-[#3563E9] hover:shadow-md p-5 transition-all cursor-pointer flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-3 mb-3.5">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-2xl bg-[#EFF4FF] border border-[#D1E0FF] text-[#3563E9] flex items-center justify-center font-black text-base shrink-0">
-                          {(jd.title || 'J').charAt(0).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-base font-extrabold text-[#101828] group-hover:text-[#3563E9] transition-colors truncate">
-                            {jd.title}
-                          </h3>
-                          <p className="text-xs text-slate-500 truncate mt-0.5">
-                            {[jd.location || 'Remote / Hybrid', jd.workMode || jd.mode]
-                              .filter(Boolean)
-                              .join(' • ')}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
-                        {jd.status || 'Active'}
+          <>
+            {/* Client Hero Banner */}
+            <div className="bg-white border border-[#EAECF0] rounded-3xl p-6 shadow-2xs mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="flex items-start gap-4 min-w-0">
+                <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#3563E9] to-indigo-700 text-white font-black text-xl flex items-center justify-center shrink-0">
+                  {ov.name.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ov.clientCode && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[11px] font-bold text-slate-700">
+                        {ov.clientCode}
                       </span>
-                    </div>
-
-                    {jd.salary && (
-                      <div className="mb-3 inline-flex items-center rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-                        {jd.salary}
-                      </div>
                     )}
-
-                    {/* Stage Counters Mini Grid */}
-                    <div className="grid grid-cols-4 gap-1.5 mb-4 text-center">
-                      <div className="bg-rose-50/80 rounded-xl p-2 border border-rose-100">
-                        <div className="text-sm font-black text-rose-700">{counts.screened}</div>
-                        <div className="text-[10px] font-bold text-rose-700">Screened</div>
-                      </div>
-                      <div className="bg-sky-50/80 rounded-xl p-2 border border-sky-100">
-                        <div className="text-sm font-black text-sky-700">{counts.shortlisted}</div>
-                        <div className="text-[10px] font-bold text-sky-700">Shortlisted</div>
-                      </div>
-                      <div className="bg-purple-50/80 rounded-xl p-2 border border-purple-100">
-                        <div className="text-sm font-black text-purple-700">{counts.rounds}</div>
-                        <div className="text-[10px] font-bold text-purple-700">Rounds</div>
-                      </div>
-                      <div className="bg-emerald-50/80 rounded-xl p-2 border border-emerald-100">
-                        <div className="text-sm font-black text-emerald-700">{counts.selectedJoined}</div>
-                        <div className="text-[10px] font-bold text-emerald-700">Selected+</div>
-                      </div>
-                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold uppercase">
+                      {ov.status}
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#3563E9] text-[10px] font-bold">
+                      Agreement: {ov.agreementStatus || 'ACTIVE'}
+                    </span>
                   </div>
+                  <h1 className="text-2xl font-black text-slate-900 truncate">{ov.name}</h1>
+                  <p className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                    <span>{ov.industry || 'Enterprise Client'}</span>
+                    {ov.location && <span>• {ov.location}</span>}
+                    {ov.paymentTerms && <span>• Payment: <strong>{ov.paymentTerms}</strong></span>}
+                    <span>• Replacement: <strong>{ov.replacementPeriodDays ?? 90} days</strong></span>
+                  </p>
+                </div>
+              </div>
 
-                  <div
-                    className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        router.push(
-                          `/clients/${encodeURIComponent(clientId)}/jobs/${encodeURIComponent(targetJdId)}`
-                        )
-                      }
-                      className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer"
-                    >
-                      Open Pipeline ({applicantsTotal}) →
-                    </button>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 shrink-0 text-center">
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
+                  <div className="text-lg font-black text-slate-900">{kpis.activeJobs}</div>
+                  <div className="text-[10px] font-bold text-slate-500">Active Jobs</div>
+                </div>
+                <div className="rounded-2xl bg-blue-50/80 border border-blue-200 px-3.5 py-2.5">
+                  <div className="text-lg font-black text-[#3563E9]">{kpis.totalSubmissions}</div>
+                  <div className="text-[10px] font-bold text-[#3563E9]">Submissions</div>
+                </div>
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5">
+                  <div className="text-lg font-black text-emerald-700">{kpis.selectedCandidates}</div>
+                  <div className="text-[10px] font-bold text-emerald-700">Selected</div>
+                </div>
+                <div className="rounded-2xl bg-teal-50 border border-teal-200 px-3.5 py-2.5">
+                  <div className="text-lg font-black text-teal-700">{kpis.joinedCandidates}</div>
+                  <div className="text-[10px] font-bold text-teal-700">Joined</div>
+                </div>
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5">
+                  <div className="text-lg font-black text-amber-700">{kpis.pendingFeedback}</div>
+                  <div className="text-[10px] font-bold text-amber-700">Pending Feedback</div>
+                </div>
+              </div>
+            </div>
 
-                    <Link
-                      href={`/jobs/${encodeURIComponent(targetJdId)}/candidates`}
-                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
-                    >
-                      Evaluated CVs
-                    </Link>
+            {/* Section Navigation Tabs */}
+            <div className="flex flex-wrap gap-2 mb-6">
+              {[
+                { id: 'overview', label: 'Client Overview & Commercials' },
+                { id: 'jobs', label: `Active Jobs (${details.activeJobs.length})` },
+                { id: 'submissions', label: `Submitted Candidates (${details.submittedCandidates.length})` },
+                { id: 'feedback', label: `Feedback History (${details.feedbackHistory.length})` },
+                { id: 'performance', label: 'Client Performance' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id as any)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    activeTab === t.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {/* TAB 1: CLIENT OVERVIEW */}
+            {activeTab === 'overview' && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 text-xs">
+                  <h2 className="text-sm font-extrabold text-slate-900 border-b border-slate-100 pb-2">
+                    Company Information
+                  </h2>
+                  <div><span className="text-slate-400 block">Company Name</span><strong>{ov.name}</strong></div>
+                  <div><span className="text-slate-400 block">Industry</span><strong>{ov.industry || 'Not specified'}</strong></div>
+                  <div><span className="text-slate-400 block">Location / HQ</span><strong>{ov.location || 'Not specified'}</strong></div>
+                  <div><span className="text-slate-400 block">Website</span><strong>{ov.website || '—'}</strong></div>
+                  <div><span className="text-slate-400 block">Company Size / Tax ID</span><strong>{[ov.companySize, ov.gstNumber].filter(Boolean).join(' • ') || '—'}</strong></div>
+                  <div><span className="text-slate-400 block">Address</span><span className="text-slate-700">{ov.address || '—'}</span></div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 text-xs">
+                  <h2 className="text-sm font-extrabold text-slate-900 border-b border-slate-100 pb-2">
+                    Client Contact Persons ({ov.contacts?.length || 0})
+                  </h2>
+                  {ov.contacts && ov.contacts.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {ov.contacts.map((c) => (
+                        <div key={c.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <strong className="text-slate-900">{c.name}</strong>
+                            {c.isPrimary && (
+                              <span className="px-2 py-0.5 rounded bg-blue-50 text-[#3563E9] text-[10px] font-bold">
+                                Primary
+                              </span>
+                            )}
+                          </div>
+                          {c.designation && <div className="text-slate-500">{c.designation}</div>}
+                          {c.email && <div className="text-slate-700">Email: {c.email}</div>}
+                          {c.phone && <div className="text-slate-700">Phone: {c.phone}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-slate-400">No contact persons added yet.</p>
+                  )}
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 text-xs">
+                  <h2 className="text-sm font-extrabold text-slate-900 border-b border-slate-100 pb-2">
+                    Agreements, Payment &amp; Replacement Period
+                  </h2>
+                  <div><span className="text-slate-400 block">Agreement Status</span><strong className="text-emerald-700">{ov.agreementStatus || 'ACTIVE'}</strong></div>
+                  <div>
+                    <span className="text-slate-400 block">Agreement Validity</span>
+                    <strong>
+                      {ov.agreementStartDate ? ov.agreementStartDate.slice(0, 10) : 'Not set'} →{' '}
+                      {ov.agreementEndDate ? ov.agreementEndDate.slice(0, 10) : 'Ongoing'}
+                    </strong>
+                  </div>
+                  <div><span className="text-slate-400 block">Payment Terms</span><strong>{ov.paymentTerms || 'Net 30'}</strong></div>
+                  <div><span className="text-slate-400 block">Commercial Fee Terms</span><strong>{ov.commercialTerms || 'Standard Agreement'}</strong></div>
+                  <div>
+                    <span className="text-slate-400 block">Replacement Period</span>
+                    <strong className="text-[#3563E9]">{ov.replacementPeriodDays ?? 90} Days</strong>
+                  </div>
+                  {ov.replacementTerms && (
+                    <div><span className="text-slate-400 block">Replacement Conditions</span><p className="text-slate-700">{ov.replacementTerms}</p></div>
+                  )}
+                  {ov.notes && (
+                    <div className="pt-2 border-t border-slate-100">
+                      <span className="text-slate-400 block">Notes</span>
+                      <p className="text-slate-700">{ov.notes}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: ACTIVE JOBS */}
+            {activeTab === 'jobs' && (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-600">
+                    Jobs Linked to {ov.name} ({filteredJobs.length})
+                  </h2>
+                  <input
+                    type="text"
+                    value={jobSearch}
+                    onChange={(e) => setJobSearch(e.target.value)}
+                    placeholder="Filter client jobs..."
+                    className="w-full sm:w-72 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs outline-none focus:border-[#3563E9]"
+                  />
+                </div>
+
+                {filteredJobs.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+                    No jobs linked to this client yet.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {filteredJobs.map((job) => (
+                      <div
+                        key={job.id}
+                        onClick={() => router.push(`/clients/${encodeURIComponent(clientId)}/jobs/${encodeURIComponent(job.id)}`)}
+                        className="rounded-2xl bg-white border border-slate-200 hover:border-[#3563E9] p-5 shadow-2xs cursor-pointer transition-all space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            {job.jobCode && <span className="font-mono text-[10px] font-bold text-slate-500">{job.jobCode}</span>}
+                            <h3 className="text-base font-extrabold text-slate-900">{job.position}</h3>
+                            <p className="text-xs text-slate-500">
+                              {[job.location, job.workMode, job.salary].filter(Boolean).join(' • ') || 'Standard Terms'}
+                            </p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">
+                            {job.status}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5 text-center text-[10px]">
+                          <div className="rounded-lg bg-slate-50 p-2"><strong className="block text-sm text-slate-900">{job.applicationsCount}</strong>Apps</div>
+                          <div className="rounded-lg bg-blue-50 p-2"><strong className="block text-sm text-[#3563E9]">{job.submissionsCount}</strong>Sub</div>
+                          <div className="rounded-lg bg-emerald-50 p-2"><strong className="block text-sm text-emerald-700">{job.selectedCount}</strong>Selected</div>
+                          <div className="rounded-lg bg-amber-50 p-2"><strong className="block text-sm text-amber-700">{job.pendingFeedbackCount}</strong>Pending FB</div>
+                        </div>
+                        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-bold" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-2">
+                            <Link
+                              href={`/clients/${encodeURIComponent(clientId)}/jobs/${encodeURIComponent(job.id)}`}
+                              className="text-[#3563E9] hover:underline"
+                            >
+                              Open Pipeline
+                            </Link>
+                            <span className="text-slate-300">|</span>
+                            <Link href={`/jobs/${job.id}`} className="text-slate-700 hover:text-slate-900">
+                              Details
+                            </Link>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyJdId === job.id}
+                              onClick={() => handleDownloadJobJd(job)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-bold disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                              title="Download Original Uploaded JD"
+                            >
+                              <span>↓</span>
+                              <span>{busyJdId === job.id ? 'Downloading...' : 'Download JD'}</span>
+                            </button>
+                            {missingJdId === job.id && (
+                              <label className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold cursor-pointer inline-flex items-center">
+                                <input
+                                  type="file"
+                                  accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                                  className="hidden"
+                                  disabled={uploadingJdId === job.id}
+                                  onChange={(ev) => handleAttachMissingJobJd(job, ev)}
+                                />
+                                <span>{uploadingJdId === job.id ? 'Uploading...' : 'Attach JD'}</span>
+                              </label>
+                            )}
+                            <Link
+                              href={`/jobs/${job.id}/candidates`}
+                              className="px-2.5 py-1 rounded-lg bg-[#EFF4FF] hover:bg-[#E0EAFF] text-[#3563E9] text-[11px] font-bold"
+                            >
+                              Evaluated CVs
+                            </Link>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: SUBMITTED CANDIDATES & RESPONSE TRACKING */}
+            {activeTab === 'submissions' && (
+              <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+                <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-extrabold text-slate-900">Submitted Candidates &amp; Response Tracking</h2>
+                    <p className="text-xs text-slate-500">Track client feedback responses cleanly for every submitted application.</p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase text-slate-500">
+                        <th className="px-4 py-3">Candidate</th>
+                        <th className="px-4 py-3">Job Role</th>
+                        <th className="px-4 py-3 text-center">Score</th>
+                        <th className="px-4 py-3">Pipeline Stage</th>
+                        <th className="px-4 py-3">Client Response</th>
+                        <th className="px-4 py-3">Submitted</th>
+                        <th className="px-4 py-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {details.submittedCandidates.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-6 py-10 text-center text-slate-400">
+                            No candidates submitted to this client yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        details.submittedCandidates.map((sub) => (
+                          <tr key={sub.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-3">
+                              <Link href={`/candidates/${sub.candidateId}`} className="font-bold text-slate-900 hover:text-[#3563E9]">
+                                {sub.candidateName}
+                              </Link>
+                              <div className="text-[11px] text-slate-500">{sub.candidateEmail || sub.candidatePhone || ''}</div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-800">{sub.jobTitle}</div>
+                              {sub.applicationCode && <div className="text-[10px] font-mono text-slate-400">{sub.applicationCode}</div>}
+                            </td>
+                            <td className="px-4 py-3 text-center font-mono font-bold">
+                              {sub.atsScore !== null && sub.atsScore !== undefined ? `${sub.atsScore}%` : '—'}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span className="px-2 py-0.5 rounded bg-slate-100 font-bold text-[11px] text-slate-700">
+                                {sub.applicationStage}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              {sub.feedbackPending ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-extrabold">
+                                  Pending Feedback
+                                </span>
+                              ) : (
+                                <div>
+                                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
+                                    {sub.latestFeedback?.decision || sub.submissionStatus}
+                                  </span>
+                                  {sub.latestFeedback?.comments && (
+                                    <div className="text-[11px] text-slate-500 mt-0.5 truncate max-w-[200px]">
+                                      {sub.latestFeedback.comments}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-slate-500">
+                              {new Date(sub.submittedAt).toLocaleDateString('en-GB')}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFeedbackModalTarget(sub);
+                                  setFbDecision('SHORTLISTED');
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Record Feedback
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: CLIENT FEEDBACK HISTORY */}
+            {activeTab === 'feedback' && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+                <h2 className="text-sm font-extrabold text-slate-900 border-b border-slate-100 pb-2">
+                  Client Feedback History ({details.feedbackHistory.length})
+                </h2>
+                {details.feedbackHistory.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-8 text-center">No client feedback recorded yet.</p>
+                ) : (
+                  details.feedbackHistory.map((fb) => (
+                    <div key={fb.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-slate-900">{fb.candidateName}</span>
+                          <span className="text-slate-400">•</span>
+                          <span className="font-semibold text-slate-700">{fb.jobTitle}</span>
+                          {fb.roundName && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                              {fb.roundName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#3563E9] text-[10px] font-extrabold">
+                            {fb.decision || 'REVIEWED'}
+                          </span>
+                          {fb.rating ? <span className="font-mono font-bold text-amber-600">{fb.rating}/5 ★</span> : null}
+                        </div>
+                      </div>
+                      {fb.comments && <p className="text-slate-700">{fb.comments}</p>}
+                      {fb.rejectionReason && (
+                        <p className="text-rose-700 font-semibold">Rejection Reason: {fb.rejectionReason}</p>
+                      )}
+                      <div className="text-[11px] text-slate-400">
+                        Reviewer: {fb.reviewerName || 'Client'} • {new Date(fb.createdAt).toLocaleString('en-GB')}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* TAB 5: CLIENT-WISE RECRUITMENT PERFORMANCE */}
+            {activeTab === 'performance' && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <div className="text-[11px] font-bold uppercase text-slate-400">Feedback Response Rate</div>
+                    <div className="text-2xl font-black text-[#3563E9] mt-1">{kpis.responseRatePct}%</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <div className="text-[11px] font-bold uppercase text-slate-400">Submission → Select Rate</div>
+                    <div className="text-2xl font-black text-emerald-700 mt-1">{kpis.selectionRatePct}%</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <div className="text-[11px] font-bold uppercase text-slate-400">Avg ATS Match Score</div>
+                    <div className="text-2xl font-black text-slate-900 mt-1">{kpis.avgMatchScore}%</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <div className="text-[11px] font-bold uppercase text-slate-400">Avg Client Turnaround</div>
+                    <div className="text-2xl font-black text-indigo-700 mt-1">
+                      {kpis.avgFeedbackTurnaroundDays !== null ? `${kpis.avgFeedbackTurnaroundDays}d` : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+                  <div className="p-4 border-b border-slate-100">
+                    <h2 className="text-sm font-extrabold text-slate-900">Job-Wise Client Performance</h2>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase text-slate-500">
+                          <th className="px-4 py-3">Job</th>
+                          <th className="px-4 py-3 text-center">Openings</th>
+                          <th className="px-4 py-3 text-center">Apps</th>
+                          <th className="px-4 py-3 text-center">Submitted</th>
+                          <th className="px-4 py-3 text-center">Selected</th>
+                          <th className="px-4 py-3 text-center">Joined</th>
+                          <th className="px-4 py-3 text-center">Pending FB</th>
+                          <th className="px-4 py-3 text-center">Fill Rate</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {details.performance.byJob.map((row) => (
+                          <tr key={row.id}>
+                            <td className="px-4 py-3 font-bold text-slate-900">
+                              {row.jobCode ? `${row.jobCode} - ` : ''}{row.position}
+                            </td>
+                            <td className="px-4 py-3 text-center">{row.openingsCount}</td>
+                            <td className="px-4 py-3 text-center">{row.applicationsCount}</td>
+                            <td className="px-4 py-3 text-center font-bold text-[#3563E9]">{row.submissionsCount}</td>
+                            <td className="px-4 py-3 text-center font-bold text-emerald-700">{row.selectedCount}</td>
+                            <td className="px-4 py-3 text-center font-bold text-teal-700">{row.joinedCount}</td>
+                            <td className="px-4 py-3 text-center font-bold text-amber-700">{row.pendingFeedbackCount}</td>
+                            <td className="px-4 py-3 text-center font-mono font-bold">{row.fillRatePct}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
+
+      {/* EDIT CLIENT PROFILE MODAL */}
+      {editModalOpen && (
+        <div className="fixed inset-0 z-[350] flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleSaveProfile}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-extrabold text-slate-900">Edit Client Profile &amp; Commercial Terms</h2>
+              <button type="button" onClick={() => setEditModalOpen(false)} className="text-xl text-slate-400 cursor-pointer">×</button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Company Name *</label>
+                <input required value={formState.name || ''} onChange={(e) => setFormState({ ...formState, name: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Industry</label>
+                <input value={formState.industry || ''} onChange={(e) => setFormState({ ...formState, industry: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Location / HQ</label>
+                <input value={formState.location || ''} onChange={(e) => setFormState({ ...formState, location: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Website</label>
+                <input value={formState.website || ''} onChange={(e) => setFormState({ ...formState, website: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Payment Terms</label>
+                <input value={formState.paymentTerms || ''} onChange={(e) => setFormState({ ...formState, paymentTerms: e.target.value })} placeholder="Net 30" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Replacement Period (Days)</label>
+                <input type="number" min={0} max={365} value={formState.replacementPeriodDays || '90'} onChange={(e) => setFormState({ ...formState, replacementPeriodDays: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Agreement Status</label>
+                <select value={formState.agreementStatus || 'ACTIVE'} onChange={(e) => setFormState({ ...formState, agreementStatus: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="PENDING_RENEWAL">PENDING RENEWAL</option>
+                  <option value="EXPIRED">EXPIRED</option>
+                  <option value="ON_HOLD">ON HOLD</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Commercial Fee Terms</label>
+                <input value={formState.commercialTerms || ''} onChange={(e) => setFormState({ ...formState, commercialTerms: e.target.value })} placeholder="e.g. 8.33% annual CTC" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-bold text-slate-800">Contact Persons</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setContactsList([...contactsList, { id: `c-${Date.now()}`, name: '', designation: '', email: '', phone: '', isPrimary: false }])
+                  }
+                  className="text-[11px] font-bold text-[#3563E9] cursor-pointer"
+                >
+                  + Add Contact
+                </button>
+              </div>
+              <div className="space-y-2">
+                {contactsList.map((ct, idx) => (
+                  <div key={ct.id} className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <input
+                      placeholder="Name"
+                      value={ct.name}
+                      onChange={(e) => {
+                        const copy = [...contactsList];
+                        copy[idx] = { ...ct, name: e.target.value };
+                        setContactsList(copy);
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                    <input
+                      placeholder="Designation"
+                      value={ct.designation || ''}
+                      onChange={(e) => {
+                        const copy = [...contactsList];
+                        copy[idx] = { ...ct, designation: e.target.value };
+                        setContactsList(copy);
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                    <input
+                      placeholder="Email"
+                      value={ct.email || ''}
+                      onChange={(e) => {
+                        const copy = [...contactsList];
+                        copy[idx] = { ...ct, email: e.target.value };
+                        setContactsList(copy);
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                    <input
+                      placeholder="Phone"
+                      value={ct.phone || ''}
+                      onChange={(e) => {
+                        const copy = [...contactsList];
+                        copy[idx] = { ...ct, phone: e.target.value };
+                        setContactsList(copy);
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button type="button" onClick={() => setEditModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" disabled={savingProfile} className="px-5 py-2 rounded-xl bg-[#3563E9] text-white font-bold cursor-pointer">
+                {savingProfile ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* SUBMIT CANDIDATE MODAL */}
+      {submitModalOpen && details && (
+        <div className="fixed inset-0 z-[350] flex items-center justify-center bg-slate-950/60 p-4">
+          <form onSubmit={handleCreateSubmission} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <h2 className="text-base font-extrabold text-slate-900">Submit Candidate to {ov?.name}</h2>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Job Opening *</label>
+              <select required value={subJobId} onChange={(e) => setSubJobId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                {details.activeJobs.map((j) => (
+                  <option key={j.id} value={j.id}>{j.position}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Candidate *</label>
+              <select required value={subCandidateId} onChange={(e) => setSubCandidateId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                <option value="">Select candidate...</option>
+                {availableCandidates.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name} {c.email ? `(${c.email})` : ''}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Submission Notes</label>
+              <textarea rows={2} value={subNotes} onChange={(e) => setSubNotes(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setSubmitModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold cursor-pointer">Cancel</button>
+              <button type="submit" disabled={submittingCand} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">
+                {submittingCand ? 'Submitting...' : 'Submit Candidate'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* RECORD CLIENT FEEDBACK MODAL */}
+      {feedbackModalTarget && (
+        <div className="fixed inset-0 z-[350] flex items-center justify-center bg-slate-950/60 p-4">
+          <form onSubmit={handleSaveFeedback} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-3 text-xs">
+            <h2 className="text-base font-extrabold text-slate-900">Record Client Response — {feedbackModalTarget.candidateName}</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Client Decision *</label>
+                <select value={fbDecision} onChange={(e) => setFbDecision(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold">
+                  <option value="SHORTLISTED">SHORTLISTED</option>
+                  <option value="INTERVIEW">INTERVIEW</option>
+                  <option value="SELECTED">SELECTED</option>
+                  <option value="ON_HOLD">ON HOLD</option>
+                  <option value="REJECTED">REJECTED</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Rating (1-5)</label>
+                <select value={fbRating} onChange={(e) => setFbRating(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold">
+                  {[5, 4, 3, 2, 1].map((n) => <option key={n} value={String(n)}>{n} Stars</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Round / Stage Reviewed</label>
+              <input value={fbRound} onChange={(e) => setFbRound(e.target.value)} placeholder="e.g. Client Technical Evaluation" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Also Move Pipeline Stage (Optional)</label>
+              <select value={fbNextStage} onChange={(e) => setFbNextStage(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                <option value="">Keep current stage</option>
+                <option value="CLIENT_REVIEW">Client Review</option>
+                <option value="INTERVIEW_IN_PROGRESS">Interview in Progress</option>
+                <option value="SELECTED">Selected (Admin/TL)</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="ON_HOLD">On Hold</option>
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Client Comments</label>
+              <textarea rows={2} value={fbComments} onChange={(e) => setFbComments(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+            </div>
+            {(fbDecision === 'REJECTED' || fbNextStage === 'REJECTED') && (
+              <div>
+                <label className="font-bold text-rose-700 block mb-1">Rejection Reason *</label>
+                <input required value={fbRejectionReason} onChange={(e) => setFbRejectionReason(e.target.value)} placeholder="Mandatory rejection reason" className="w-full rounded-xl border border-rose-200 px-3 py-2" />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setFeedbackModalTarget(null)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold cursor-pointer">Cancel</button>
+              <button type="submit" disabled={savingFeedback} className="px-4 py-2 rounded-xl bg-slate-900 text-white font-bold cursor-pointer">
+                {savingFeedback ? 'Saving...' : 'Save Response'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <Footer />
     </div>

@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
+import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 export type EvaluationStatus =
@@ -12,7 +13,29 @@ export type EvaluationStatus =
   | 'PARTIALLY MET'
   | 'NOT MET'
   | 'NOT FOUND'
-  | 'NEEDS VERIFICATION';
+  | 'NEEDS VERIFICATION'
+  | 'MATCHED'
+  | 'PARTIAL'
+  | 'NOT_MATCHED'
+  | 'UNKNOWN'
+  | 'UNVERIFIED';
+
+export interface EvaluationVersionItem {
+  id: string;
+  versionNumber: number;
+  triggerType: string;
+  score: number;
+  atsScore?: number;
+  matchLevel?: string | null;
+  mandatoryCompliance?: string | null;
+  mandatoryFailed?: boolean;
+  decision: string;
+  decisionReason?: string | null;
+  aiModel?: string | null;
+  scoringVersion?: string | null;
+  createdAt: string;
+  createdBy?: string;
+}
 
 export interface RequirementEvaluation {
   id: string;
@@ -34,6 +57,18 @@ export interface RequirementEvaluation {
 }
 
 export interface EvaluationData {
+  evaluationId?: string;
+  applicationId?: string | null;
+  application?: {
+    id: string;
+    applicationCode?: string | null;
+    currentStage?: string;
+    stage?: string;
+    outcome?: string;
+  } | null;
+  currentVersion?: number;
+  selectedVersion?: number;
+  versions?: EvaluationVersionItem[];
   candidateId: string;
   candidateName: string;
   candidateRole: string;
@@ -56,6 +91,27 @@ export interface EvaluationData {
     failed: number;
     passed: boolean;
   };
+  matchedSkills?: string[];
+  missingSkills?: string[];
+  mandatoryMatchedSkills?: string[];
+  mandatoryMissingSkills?: string[];
+  preferredMatchedSkills?: string[];
+  preferredMissingSkills?: string[];
+  mandatorySkillCompliance?: { matched: number; total: number; pct: number } | null;
+  preferredSkillCompliance?: { matched: number; total: number; pct: number } | null;
+  relevantExperience?: string;
+  relevantExperienceDetails?: {
+    totalYears: number;
+    relevantYears: number;
+    relevantRoles: Array<{ title: string; company: string; duration: string }>;
+    summary: string;
+  } | null;
+  experienceGaps?: string[];
+  decision?: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' | string;
+  decisionReason?: string | null;
+  recruiterNotes?: string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
   recommendation: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT';
   recommendationReason: string;
   scoreBreakdown: {
@@ -64,6 +120,7 @@ export interface EvaluationData {
     experience: { score: number; max: number; pct: number; label: string };
     responsibilities: { score: number; max: number; pct: number; label: string };
     preferred: { score: number; max: number; pct: number; label: string };
+    education?: { score: number; max: number; pct: number; label: string };
   };
   summaryCounts: {
     mandatoryTotal: number;
@@ -86,17 +143,30 @@ export interface EvaluationData {
 }
 
 function CandidateEvaluationDetailContent() {
+  const { user } = useAuth();
   const params = useParams();
   const searchParams = useSearchParams();
 
   const idParam = (params?.id as string) || '';
-  const jobIdQuery = searchParams.get('jobId') || 'jd-1';
+  const jobIdQuery = searchParams.get('jobId') || '';
+  const isAdmin =
+    user?.role === 'ADMIN' || user?.role === 'CLIENT_ADMIN' || user?.role === 'SUPER_ADMIN';
 
   const [evaluation, setEvaluation] = useState<EvaluationData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [showExplanationModal, setShowExplanationModal] = useState<boolean>(false);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<string>('ALL');
+  const [selectedVersionNum, setSelectedVersionNum] = useState<number | null>(null);
+  const [isReevaluating, setIsReevaluating] = useState<boolean>(false);
+
+  // Recruiter Decision & Review Panel State
+  const [reviewDecision, setReviewDecision] = useState<'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT'>('REVIEW');
+  const [decisionReason, setDecisionReason] = useState<string>('');
+  const [recruiterNotes, setRecruiterNotes] = useState<string>('');
+  const [approveShortlist, setApproveShortlist] = useState<boolean>(false);
+  const [isSavingDecision, setIsSavingDecision] = useState<boolean>(false);
+  const [decisionNotice, setDecisionNotice] = useState<string>('');
 
   // Verification State (Deterministic Reproducibility)
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
@@ -165,6 +235,7 @@ function CandidateEvaluationDetailContent() {
     setIsSubmittingOverride(true);
     try {
       const authToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const targetEvalId = (evaluation as any)?.id || evaluation?.evaluationId || idParam;
       const res = await fetch(`${backendUrl}/evaluations/recruiter-override`, {
         method: 'POST',
         headers: {
@@ -172,12 +243,12 @@ function CandidateEvaluationDetailContent() {
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({
-          evaluation_id: (evaluation as any)?.id || (evaluation as any)?.evaluationId || idParam,
-          criterion_id: selectedReqForOverride.id,
-          original_status: selectedReqForOverride.status,
-          override_status: overrideStatus,
-          recruiter_notes: overrideNotes,
-          skill_missed: overrideSkillMissed || undefined
+          evaluationId: targetEvalId,
+          jobId: evaluation?.jobId || jobIdQuery || undefined,
+          requirementId: selectedReqForOverride.id,
+          status: overrideStatus,
+          reason: overrideNotes.trim(),
+          skill_missed: overrideSkillMissed || undefined,
         })
       });
       if (!res.ok) {
@@ -185,36 +256,9 @@ function CandidateEvaluationDetailContent() {
         throw new Error(errData.error || 'Failed to save override');
       }
 
-      if (evaluation) {
-        const updated = evaluation.requirements.map(r => {
-          if (r.id === selectedReqForOverride.id) {
-            return {
-              ...r,
-              status: overrideStatus,
-              verificationNote: `Recruiter Override: ${overrideNotes}`
-            };
-          }
-          return r;
-        });
-
-        const mandList = updated.filter(r => r.isMandatory);
-        const mandMet = mandList.filter(r => r.status === 'FULLY MET' || r.status === 'PARTIALLY MET').length;
-        const mandPassed = mandMet === mandList.length;
-
-        setEvaluation({
-          ...evaluation,
-          requirements: updated,
-          mandatoryCompliance: {
-            total: mandList.length,
-            met: mandMet,
-            failed: mandList.length - mandMet,
-            passed: mandPassed
-          },
-          recommendation: !mandPassed ? 'DO NOT SUBMIT' : (evaluation.overallMatch >= 75 ? 'SUBMIT' : 'REVIEW')
-        });
-      }
       setShowOverrideModal(false);
       setSelectedReqForOverride(null);
+      await fetchEvaluation(null);
     } catch (e: any) {
       setErrorMsg(e?.message || 'Failed to persist recruiter override');
     } finally {
@@ -222,7 +266,7 @@ function CandidateEvaluationDetailContent() {
     }
   };
 
-  const fetchEvaluation = useCallback(async () => {
+  const fetchEvaluation = useCallback(async (versionOverride?: number | null) => {
     try {
       setLoading(true);
       setErrorMsg('');
@@ -232,12 +276,17 @@ function CandidateEvaluationDetailContent() {
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       };
 
-      // Try fetching evaluation directly from backend endpoint
-      let res = await fetch(`${backendUrl}/evaluations/${idParam}?jobId=${jobIdQuery}`, { headers });
+      const queryParts: string[] = [];
+      if (jobIdQuery) queryParts.push(`jobId=${encodeURIComponent(jobIdQuery)}`);
+      if (versionOverride) queryParts.push(`version=${encodeURIComponent(String(versionOverride))}`);
+      const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
 
-      if (!res.ok) {
+      // Try fetching evaluation directly from backend endpoint
+      let res = await fetch(`${backendUrl}/evaluations/${encodeURIComponent(idParam)}${qs}`, { headers });
+
+      if (!res.ok && jobIdQuery) {
         // Try candidate specific route
-        res = await fetch(`${backendUrl}/jobs/${jobIdQuery}/candidates/${idParam}/evaluation`, { headers });
+        res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobIdQuery)}/candidates/${encodeURIComponent(idParam)}/evaluation${versionOverride ? `?version=${versionOverride}` : ''}`, { headers });
       }
 
       if (!res.ok) {
@@ -248,6 +297,11 @@ function CandidateEvaluationDetailContent() {
       const data = await res.json();
       if (data.evaluation) {
         setEvaluation(data.evaluation);
+        const dec = String(data.evaluation.decision || 'REVIEW').toUpperCase();
+        setReviewDecision(dec === 'SUBMIT' || dec === 'DO NOT SUBMIT' ? dec : 'REVIEW');
+        setDecisionReason(data.evaluation.decisionReason || '');
+        setRecruiterNotes(data.evaluation.recruiterNotes || '');
+        setSelectedVersionNum(data.selectedVersion || data.evaluation.selectedVersion || null);
       } else {
         throw new Error('No evaluation payload returned by server.');
       }
@@ -260,32 +314,112 @@ function CandidateEvaluationDetailContent() {
     }
   }, [backendUrl, idParam, jobIdQuery]);
 
+  const handleRerunEvaluation = async () => {
+    if (!evaluation?.candidateId || !evaluation?.jobId) return;
+    setIsReevaluating(true);
+    setErrorMsg('');
+    setDecisionNotice('');
+    try {
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const res = await fetch(
+        `${backendUrl}/jobs/${encodeURIComponent(evaluation.jobId)}/candidates/${encodeURIComponent(evaluation.candidateId)}/evaluate`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ reevaluate: true }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Re-evaluation failed (HTTP ${res.status})`);
+      }
+      setDecisionNotice(`New evaluation version v${data.currentVersion || ''} saved against JD criteria.`);
+      await fetchEvaluation(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to re-evaluate candidate against JD.');
+    } finally {
+      setIsReevaluating(false);
+    }
+  };
+
+  const handleSubmitDecision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEvalId = evaluation?.evaluationId || (evaluation as any)?.id || idParam;
+    if (!targetEvalId) return;
+    setIsSavingDecision(true);
+    setDecisionNotice('');
+    setErrorMsg('');
+    try {
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null;
+      const res = await fetch(`${backendUrl}/evaluations/${encodeURIComponent(targetEvalId)}/decision`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          decision: reviewDecision,
+          reason: decisionReason.trim() || undefined,
+          notes: recruiterNotes.trim() || undefined,
+          approveShortlist: Boolean(isAdmin && approveShortlist && reviewDecision === 'SUBMIT'),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to save recruiter decision (HTTP ${res.status})`);
+      }
+      setDecisionNotice(
+        data.shortlisted
+          ? `Decision saved (${reviewDecision}) and workflow-approved to Shortlisted.`
+          : `Screening decision saved as ${reviewDecision} (v${data.currentVersion || ''}). Candidate was not auto-shortlisted.`
+      );
+      setApproveShortlist(false);
+      await fetchEvaluation(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update evaluation decision.');
+    } finally {
+      setIsSavingDecision(false);
+    }
+  };
+
   useEffect(() => {
     fetchEvaluation();
   }, [fetchEvaluation]);
 
+  const normalizeReqStatus = (status: string): 'MATCHED' | 'PARTIAL' | 'NOT_MATCHED' | 'NEEDS_VERIFICATION' | 'NOT_FOUND' => {
+    const s = String(status || '').toUpperCase().trim();
+    if (s === 'MATCHED' || s === 'FULLY MET') return 'MATCHED';
+    if (s === 'PARTIAL' || s === 'PARTIALLY MET') return 'PARTIAL';
+    if (s === 'NEEDS VERIFICATION' || s === 'UNVERIFIED' || s === 'UNKNOWN') return 'NEEDS_VERIFICATION';
+    if (s === 'NOT FOUND') return 'NOT_FOUND';
+    return 'NOT_MATCHED';
+  };
+
   // Status Badge Component with distinct visuals and clear text
-  const renderStatusBadge = (status: EvaluationStatus) => {
-    switch (status) {
-      case 'FULLY MET':
+  const renderStatusBadge = (status: EvaluationStatus | string) => {
+    switch (normalizeReqStatus(status)) {
+      case 'MATCHED':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-extrabold tracking-wide">
             <svg className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
             </svg>
-            FULLY MET
+            MATCHED
           </span>
         );
-      case 'PARTIALLY MET':
+      case 'PARTIAL':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 text-amber-800 border border-amber-300 rounded-lg text-xs font-extrabold tracking-wide">
             <svg className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            PARTIALLY MET
+            PARTIAL MATCH
           </span>
         );
-      case 'NOT MET':
+      case 'NOT_MATCHED':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-50 text-rose-800 border border-rose-300 rounded-lg text-xs font-extrabold tracking-wide">
             <svg className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -294,22 +428,15 @@ function CandidateEvaluationDetailContent() {
             NOT MET
           </span>
         );
-      case 'NOT FOUND':
+      case 'NOT_FOUND':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-extrabold tracking-wide">
-            <svg className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
             NOT FOUND
           </span>
         );
-      case 'NEEDS VERIFICATION':
+      case 'NEEDS_VERIFICATION':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-50 text-purple-800 border border-purple-300 rounded-lg text-xs font-extrabold tracking-wide">
-            <svg className="w-3.5 h-3.5 text-purple-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-            </svg>
             NEEDS VERIFICATION
           </span>
         );
@@ -354,7 +481,7 @@ function CandidateEvaluationDetailContent() {
     : [];
 
   const mandatoryFailedList = evaluation
-    ? evaluation.requirements.filter(r => r.isMandatory && (r.status === 'NOT MET' || r.status === 'NOT FOUND'))
+    ? evaluation.requirements.filter(r => r.isMandatory && ['NOT_MATCHED', 'NOT_FOUND'].includes(normalizeReqStatus(r.status)))
     : [];
 
   return (
@@ -399,7 +526,7 @@ function CandidateEvaluationDetailContent() {
             </p>
             <div className="flex items-center justify-center gap-3">
               <button
-                onClick={fetchEvaluation}
+                onClick={() => fetchEvaluation(null)}
                 className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
               >
                 Retry Evaluation
@@ -475,17 +602,21 @@ function CandidateEvaluationDetailContent() {
                     </div>
                   </div>
 
-                  {/* Top Actions: Verify Score + Explain Score */}
+                  {/* Top Actions: Re-evaluate, Verify Score + Explain Score */}
                   <div className="flex flex-col gap-1.5">
+                    <button
+                      onClick={handleRerunEvaluation}
+                      disabled={isReevaluating}
+                      className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-[#3563E9] hover:bg-[#2851D6] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
+                    >
+                      <span>{isReevaluating ? 'Re-evaluating...' : '↻ Re-evaluate JD'}</span>
+                    </button>
                     <button
                       onClick={handleVerifyScore}
                       disabled={isVerifying}
                       className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                      <span>{isVerifying ? 'Verifying...' : 'Re-run & Verify'}</span>
+                      <span>{isVerifying ? 'Verifying...' : '✓ Verify Hash'}</span>
                     </button>
                     <button
                       onClick={() => setShowExplanationModal(true)}
@@ -498,6 +629,240 @@ function CandidateEvaluationDetailContent() {
 
                 </div>
 
+              </div>
+            </div>
+
+            {/* ── LINKED APPLICATION & EVALUATION VERSION HISTORY BANNER ── */}
+            {(evaluation.application || (evaluation.versions && evaluation.versions.length > 0)) && (
+              <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 mb-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  {evaluation.application && (
+                    <Link
+                      href={`/applications/${evaluation.application.id}`}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 text-white font-bold hover:bg-slate-800"
+                    >
+                      <span>App: {evaluation.application.applicationCode || evaluation.application.id.slice(0, 8)}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-mono">
+                        {evaluation.application.currentStage || evaluation.application.stage || 'SCREENING'}
+                      </span>
+                    </Link>
+                  )}
+                  <span className="text-slate-600 font-semibold">
+                    Evaluation Version History ({evaluation.versions?.length || 1}):
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(evaluation.versions || []).map((v) => {
+                      const active = (selectedVersionNum ?? evaluation.currentVersion ?? 1) === v.versionNumber;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => fetchEvaluation(v.versionNumber)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[#3563E9] text-white border-[#3563E9] shadow-2xs'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                          title={`${v.triggerType} • ${v.decision} • ${new Date(v.createdAt).toLocaleString()}`}
+                        >
+                          v{v.versionNumber} ({v.score}%)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Decision Status: <strong className="text-slate-900">{evaluation.decision || 'REVIEW'}</strong>
+                  {evaluation.reviewedBy ? ` • Reviewed by ${evaluation.reviewedBy}` : ''}
+                </div>
+              </div>
+            )}
+
+            {/* ── SCREENING BREAKDOWN: MANDATORY, PREFERRED, MISSING SKILLS & RELEVANT EXPERIENCE ── */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-8">
+              <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                      Mandatory &amp; Preferred Skills Breakdown
+                    </h3>
+                    <p className="text-[11px] text-slate-500">Strict CV-evidence check separated by priority tier</p>
+                  </div>
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-emerald-800 block mb-1.5">
+                    Mandatory Matched ({(evaluation.mandatoryMatchedSkills || []).length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(evaluation.mandatoryMatchedSkills || []).length > 0 ? (
+                      (evaluation.mandatoryMatchedSkills || []).map((sk, idx) => (
+                        <span key={idx} className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                          ✓ {sk}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-slate-400">No mandatory skills explicitly matched.</span>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-rose-800 block mb-1.5">
+                    Missing Mandatory / Required Skills ({(evaluation.mandatoryMissingSkills?.length ? evaluation.mandatoryMissingSkills : evaluation.missingSkills || []).length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(evaluation.mandatoryMissingSkills?.length ? evaluation.mandatoryMissingSkills : evaluation.missingSkills || []).length > 0 ? (
+                      (evaluation.mandatoryMissingSkills?.length ? evaluation.mandatoryMissingSkills : evaluation.missingSkills || []).map((sk, idx) => (
+                        <span key={idx} className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                          ✕ {sk}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-emerald-700 font-semibold">All mandatory JD skills verified in CV.</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase text-blue-800 block mb-1.5">
+                      Preferred Matched ({(evaluation.preferredMatchedSkills || []).length})
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(evaluation.preferredMatchedSkills || []).length > 0 ? (
+                        (evaluation.preferredMatchedSkills || []).map((sk, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-semibold">
+                            ✓ {sk}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[11px] text-slate-400">None matched</span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-bold uppercase text-slate-500 block mb-1.5">
+                      Preferred Missing ({(evaluation.preferredMissingSkills || []).length})
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(evaluation.preferredMissingSkills || []).length > 0 ? (
+                        (evaluation.preferredMissingSkills || []).map((sk, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold">
+                            {sk}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[11px] text-slate-400">None missing</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Relevant Experience & Recruiter Screening Decision Panel */}
+              <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="border-b border-slate-100 pb-3">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                    Extracted Relevant Experience &amp; Screening Review
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Factual tenure from CV only. AI screening never auto-shortlists without approval.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700">Verified Relevant Experience</span>
+                    <span className="font-mono font-extrabold text-slate-900">
+                      {evaluation.relevantExperienceDetails
+                        ? `${evaluation.relevantExperienceDetails.relevantYears} yrs relevant / ${evaluation.relevantExperienceDetails.totalYears} yrs total`
+                        : evaluation.relevantExperience || 'Verified from CV'}
+                    </span>
+                  </div>
+                  {evaluation.relevantExperienceDetails?.summary && (
+                    <p className="text-[11px] text-slate-600">{evaluation.relevantExperienceDetails.summary}</p>
+                  )}
+                  {(evaluation.relevantExperienceDetails?.relevantRoles || []).length > 0 && (
+                    <div className="pt-1 flex flex-wrap gap-1.5">
+                      {(evaluation.relevantExperienceDetails?.relevantRoles || []).map((role, idx) => (
+                        <span key={idx} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-700">
+                          {role.title} @ {role.company} ({role.duration})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(evaluation.experienceGaps || []).length > 0 && (
+                    <div className="pt-1 text-[11px] text-amber-800 font-semibold">
+                      Experience Gaps: {(evaluation.experienceGaps || []).join(' • ')}
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleSubmitDecision} className="space-y-3 pt-1">
+                  {decisionNotice && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      {decisionNotice}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Recruiter Review Decision</label>
+                      <select
+                        value={reviewDecision}
+                        onChange={(e) => setReviewDecision(e.target.value as any)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900"
+                      >
+                        <option value="REVIEW">KEEP IN REVIEW (Screening)</option>
+                        <option value="SUBMIT">SUBMIT / RECOMMEND</option>
+                        <option value="DO NOT SUBMIT">DO NOT SUBMIT / REJECT</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Decision Reason</label>
+                      <input
+                        type="text"
+                        value={decisionReason}
+                        onChange={(e) => setDecisionReason(e.target.value)}
+                        placeholder="e.g. Verified CRM & B2B SaaS depth"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={recruiterNotes}
+                      onChange={(e) => setRecruiterNotes(e.target.value)}
+                      placeholder="Optional recruiter screening notes..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {isAdmin && reviewDecision === 'SUBMIT' ? (
+                      <label className="inline-flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={approveShortlist}
+                          onChange={(e) => setApproveShortlist(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>Approve &amp; move Application to Shortlisted stage</span>
+                      </label>
+                    ) : (
+                      <span className="text-[11px] text-slate-500">
+                        Shortlisting requires explicit Admin workflow approval.
+                      </span>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={isSavingDecision}
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {isSavingDecision ? 'Saving Decision...' : 'Save Recruiter Decision'}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
 
@@ -933,11 +1298,11 @@ function CandidateEvaluationDetailContent() {
                     <div className="grid grid-cols-2 gap-3 text-center">
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                         <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Initial Run</span>
-                        <span className="font-mono font-black text-base text-slate-900">{verificationResult.overall_score}%</span>
+                        <span className="font-mono font-black text-base text-slate-900">{verificationResult.score ?? verificationResult.overall_score ?? evaluation.overallMatch}%</span>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                         <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Re-Run Verification</span>
-                        <span className="font-mono font-black text-base text-emerald-700">{verificationResult.overall_score}%</span>
+                        <span className="font-mono font-black text-base text-emerald-700">{verificationResult.score ?? verificationResult.overall_score ?? evaluation.overallMatch}%</span>
                       </div>
                     </div>
 
@@ -946,7 +1311,7 @@ function CandidateEvaluationDetailContent() {
                         Cryptographic SHA-256 Audit Hash:
                       </span>
                       <div className="p-2.5 bg-slate-100 border border-slate-200 rounded-xl font-mono text-[10px] text-slate-700 break-all select-all">
-                        {verificationResult.audit_hash}
+                        {verificationResult.verificationHash || verificationResult.audit_hash}
                       </div>
                     </div>
 

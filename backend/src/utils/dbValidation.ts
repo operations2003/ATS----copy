@@ -49,33 +49,50 @@ export function buildCandidateCanonicalKey(params: {
  * Maps legacy/UI pipeline labels & DB strings into canonical ApplicationStage enum.
  */
 export function normalizeToApplicationStage(raw?: string | null): ApplicationStage {
-  const s = String(raw || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
-  if (!s) return ApplicationStage.SCREENING;
-  if (s.includes('ROUND_3') || s === 'R3' || s === 'FINAL_ROUND') return ApplicationStage.ROUND_3;
-  if (s.includes('ROUND_2') || s === 'R2' || s === 'ROUND_2_PHASE') return ApplicationStage.ROUND_2;
-  if (
-    s.includes('ROUND_1') ||
-    s === 'R1' ||
-    s === 'ROUND_1_PHASE' ||
-    s === 'INTERVIEWING' ||
-    s === 'INTERVIEW_SCHEDULED'
-  ) {
-    return ApplicationStage.ROUND_1;
+  const s = String(raw || '').trim().toUpperCase().replace(/[\s/-]+/g, '_');
+  if (!s) return ApplicationStage.NEW_CV;
+  if (s === 'NEW_CV' || s === 'SOURCED' || s === 'PARSED' || s === 'UPLOADED' || s === 'NEW') {
+    return ApplicationStage.NEW_CV;
   }
-  if (s === 'JOINED' || s === 'HIRED') return ApplicationStage.JOINED;
-  if (s === 'OFFERED' || s === 'OFFER' || s === 'SELECTED_/_OFFER') return ApplicationStage.OFFERED;
+  if (s === 'AI_SCREENING' || s === 'SCREENING' || s === 'SCREENED') {
+    return ApplicationStage.AI_SCREENING;
+  }
+  if (s === 'RECRUITER_REVIEW' || s === 'RECRUITER_SCREEN' || s === 'REVIEW') {
+    return ApplicationStage.RECRUITER_REVIEW;
+  }
+  if (s === 'SHORTLISTED' || s === 'SHORTLIST') {
+    return ApplicationStage.SHORTLISTED;
+  }
+  if (s === 'SUBMITTED_TO_CLIENT' || s === 'SUBMITTED' || s === 'CLIENT_SUBMISSION') {
+    return ApplicationStage.SUBMITTED_TO_CLIENT;
+  }
+  if (s === 'CLIENT_REVIEW' || s === 'CLIENT_SHORTLIST') {
+    return ApplicationStage.CLIENT_REVIEW;
+  }
+  if (
+    s === 'INTERVIEW_IN_PROGRESS' ||
+    s.includes('ROUND_1') ||
+    s.includes('ROUND_2') ||
+    s.includes('ROUND_3') ||
+    s === 'R1' ||
+    s === 'R2' ||
+    s === 'R3' ||
+    s === 'FINAL_ROUND' ||
+    s === 'INTERVIEWING' ||
+    s === 'INTERVIEW'
+  ) {
+    return ApplicationStage.INTERVIEW_IN_PROGRESS;
+  }
   if (s === 'SELECTED') return ApplicationStage.SELECTED;
-  if (s === 'SHORTLISTED' || s === 'RECRUITER_SCREEN') return ApplicationStage.SHORTLISTED;
   if (s === 'REJECTED' || s === 'NOT_A_FIT' || s === 'FAIL') return ApplicationStage.REJECTED;
+  if (s === 'OFFERED' || s === 'OFFER' || s === 'SELECTED_OFFER') return ApplicationStage.OFFERED;
+  if (s === 'JOINED' || s === 'HIRED') return ApplicationStage.JOINED;
+  if (s === 'DROPPED' || s === 'DROP') return ApplicationStage.DROPPED;
   if (s === 'ON_HOLD' || s === 'HOLD') return ApplicationStage.ON_HOLD;
   if (s === 'WITHDRAWN' || s === 'OFFER_DECLINED') return ApplicationStage.WITHDRAWN;
-  if (s === 'SOURCED' || s === 'PARSED' || s === 'UPLOADED') return ApplicationStage.SOURCED;
-  return ApplicationStage.SCREENING;
+  return ApplicationStage.NEW_CV;
 }
 
-/**
- * Derives canonical application outcome from ApplicationStage when outcome isn't explicitly specified.
- */
 export function deriveApplicationOutcomeFromStage(stage?: ApplicationStage | string | null): string {
   const st = normalizeToApplicationStage(stage ? String(stage) : null);
   switch (st) {
@@ -85,12 +102,15 @@ export function deriveApplicationOutcomeFromStage(stage?: ApplicationStage | str
       return 'OFFERED';
     case ApplicationStage.SELECTED:
       return 'SELECTED';
+    case ApplicationStage.SUBMITTED_TO_CLIENT:
+    case ApplicationStage.CLIENT_REVIEW:
+      return 'SUBMITTED';
+    case ApplicationStage.INTERVIEW_IN_PROGRESS:
+      return 'INTERVIEWING';
     case ApplicationStage.SHORTLISTED:
-    case ApplicationStage.ROUND_1:
-    case ApplicationStage.ROUND_2:
-    case ApplicationStage.ROUND_3:
       return 'SHORTLISTED';
     case ApplicationStage.REJECTED:
+    case ApplicationStage.DROPPED:
       return 'REJECTED';
     case ApplicationStage.ON_HOLD:
       return 'ON_HOLD';

@@ -453,16 +453,41 @@ ${candidate.rawText.slice(0, 12000)}`;
 
         const assessments = Array.isArray(parsed.requirementAssessments)
           ? parsed.requirementAssessments.map((ra: any) => {
+              const reqLabel = String(ra?.requirement || '').trim();
+              const rawEvidence = String(ra?.evidence || '').trim();
               const st = String(ra?.status || 'NOT_MATCHED').toUpperCase();
-              const normalizedStatus: 'MATCHED' | 'PARTIAL' | 'NOT_MATCHED' =
+              let normalizedStatus: 'MATCHED' | 'PARTIAL' | 'NOT_MATCHED' =
                 st === 'MATCHED' ? 'MATCHED' : st === 'PARTIAL' ? 'PARTIAL' : 'NOT_MATCHED';
+
+              // Zero-fabrication guard: verify claimed matched skill/evidence actually exists in CV
+              const isGenericClaim =
+                !rawEvidence ||
+                rawEvidence.length < 4 ||
+                /^(?:mentioned|present|found|yes|not found in cv)/i.test(rawEvidence);
+              if (
+                normalizedStatus === 'MATCHED' &&
+                String(ra?.category || '').toLowerCase().includes('skill') &&
+                isGenericClaim &&
+                !isSkillSupportedByCvEvidence(reqLabel, candidate)
+              ) {
+                normalizedStatus = 'NOT_MATCHED';
+              }
+
               return {
-                requirement: String(ra?.requirement || ''),
+                requirement: reqLabel,
                 category: String(ra?.category || 'General'),
                 mandatory: Boolean(ra?.mandatory),
                 status: normalizedStatus,
-                evidence: String(ra?.evidence || (normalizedStatus === 'NOT_MATCHED' ? 'Not found in CV' : '')),
-                failureReason: ra?.failureReason ? String(ra.failureReason) : undefined,
+                evidence:
+                  normalizedStatus === 'NOT_MATCHED'
+                    ? 'Not found in CV'
+                    : rawEvidence || 'Supported in CV',
+                failureReason:
+                  normalizedStatus === 'NOT_MATCHED'
+                    ? String(ra?.failureReason || 'No verified supporting evidence found in CV.')
+                    : ra?.failureReason
+                    ? String(ra.failureReason)
+                    : undefined,
               };
             })
           : [];

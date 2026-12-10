@@ -124,8 +124,20 @@ export interface CentralizedATSScoringResult {
   profileRelevance: number;
   matchedSkills: string[];
   missingSkills: string[];
+  mandatoryMatchedSkills: string[];
+  mandatoryMissingSkills: string[];
+  preferredMatchedSkills: string[];
+  preferredMissingSkills: string[];
+  mandatorySkillCompliance: { matched: number; total: number; pct: number };
+  preferredSkillCompliance: { matched: number; total: number; pct: number };
   experienceGaps: string[];
   relevantExperience: string;
+  relevantExperienceDetails: {
+    totalYears: number;
+    relevantYears: number;
+    relevantRoles: Array<{ title: string; company: string; duration: string }>;
+    summary: string;
+  };
   parameterExplanations: {
     skillsMatch: string;
     experienceMatch: string;
@@ -362,7 +374,28 @@ export function calculateCentralizedATSScore(
 
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
+  const mandatoryMatchedSkills: string[] = [];
+  const mandatoryMissingSkills: string[] = [];
+  const preferredMatchedSkills: string[] = [];
+  const preferredMissingSkills: string[] = [];
   const experienceGaps: string[] = [];
+
+  const findCvQuote = (cand: CandidateRecord, terms: string[]): string | null => {
+    const rawLines = `${cand.rawText || ""}\n${(cand.experience || [])
+      .map((e) => `${e.title || ""} @ ${e.company || ""}: ${e.description || ""}`)
+      .join("\n")}`
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 6 && l.length <= 240);
+
+    for (const term of terms) {
+      const clean = String(term || "").trim().toLowerCase();
+      if (clean.length < 2) continue;
+      const lineHit = rawLines.find((line) => line.toLowerCase().includes(clean));
+      if (lineHit) return lineHit;
+    }
+    return null;
+  };
 
   // Process and evaluate each individual requirement
   for (let idx = 0; idx < effectiveReqs.length; idx++) {
@@ -524,9 +557,17 @@ export function calculateCentralizedATSScore(
       }
 
       if (evalResult.status === "MATCHED" || evalResult.status === "PARTIAL") {
+        const quote = findCvQuote(normalizedCandidate, [reqText, ...(req.aliases || [])]);
+        if (quote && !evalResult.evidence.includes(quote)) {
+          evalResult.evidence = `${evalResult.evidence} | CV excerpt: "${quote}"`;
+        }
         matchedSkills.push(reqText);
+        if (isMandatory) mandatoryMatchedSkills.push(reqText);
+        else preferredMatchedSkills.push(reqText);
       } else {
         missingSkills.push(reqText);
+        if (isMandatory) mandatoryMissingSkills.push(reqText);
+        else preferredMissingSkills.push(reqText);
       }
 
       skillWeightTotal += weight;
@@ -727,6 +768,51 @@ export function calculateCentralizedATSScore(
     ? Math.min(100, Math.max(0, Math.round((mandatoryWeightEarned / mandatoryWeightTotal) * 100)))
     : Math.round((skillsMatch + experienceMatch) / 2);
 
+  const preferredScore = preferredCount > 0
+    ? Math.min(100, Math.max(0, Math.round((preferredWeightEarned / preferredWeightTotal) * 100)))
+    : 100;
+
+  // Relevant Experience Extraction strictly from non-fabricated CV employment entries
+  const jdExpRoleTokens = `${jobPosition} ${job.jd_text || ""}`
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((t) => t.length > 2 && !GENERIC_STOP_WORDS.has(t));
+  const relevantRoleEntries = expEntries.filter((ex) => {
+    const roleText = `${ex.title || ""} ${ex.description || ""}`.toLowerCase();
+    return jdExpRoleTokens.some((tok) => roleText.includes(tok));
+  });
+  const relevantExpCalc = relevantRoleEntries.length > 0
+    ? calculateNonOverlappingExperienceMonths(
+        relevantRoleEntries.map((e) => ({
+          title: e.title || "",
+          company: e.company || "",
+          startDate: e.startDate,
+          endDate: e.endDate,
+          duration: e.duration || "",
+        }))
+      )
+    : { totalMonths: 0 };
+  const relevantYearsNumeric = relevantRoleEntries.length > 0 && relevantExpCalc.totalMonths > 0
+    ? parseFloat((relevantExpCalc.totalMonths / 12).toFixed(1))
+    : hasDomainMismatch
+    ? 0
+    : relevantRoleEntries.length > 0
+    ? verifiedCareerYears
+    : 0;
+  const relevantExperienceDetails = {
+    totalYears: verifiedCareerYears,
+    relevantYears: relevantYearsNumeric,
+    relevantRoles: relevantRoleEntries.slice(0, 6).map((e) => ({
+      title: e.title || "Role",
+      company: e.company || "Company",
+      duration: e.duration || [e.startDate, e.endDate].filter(Boolean).join(" - ") || "Period verified",
+    })),
+    summary:
+      relevantRoleEntries.length > 0
+        ? `${relevantYearsNumeric} yrs relevant across ${relevantRoleEntries.length} matching role(s) out of ${verifiedCareerYears} yrs total verified experience.`
+        : `${verifiedCareerYears} yrs total verified experience (no direct title match extracted for ${jobPosition}).`,
+  };
+
   const coreSkillsScore = skillsMatch;
   const experienceScore = experienceMatch;
   const educationScore = educationMatch;
@@ -848,6 +934,15 @@ export function calculateCentralizedATSScore(
       label: `Job Description Match (${configuredWeights.jobDescriptionMatch}%)`,
     },
     preferred: {
+      score: preferredScore,
+      max: 100,
+      pct: preferredScore,
+      label:
+        preferredCount > 0
+          ? `Preferred Criteria (${preferredMatchedSkills.length}/${preferredMatchedSkills.length + preferredMissingSkills.length})`
+          : "Preferred Criteria",
+    },
+    education: {
       score: educationMatch,
       max: 100,
       pct: educationMatch,
@@ -884,8 +979,29 @@ export function calculateCentralizedATSScore(
     profileRelevance,
     matchedSkills: Array.from(new Set(matchedSkills)),
     missingSkills: Array.from(new Set(missingSkills)),
+    mandatoryMatchedSkills: Array.from(new Set(mandatoryMatchedSkills)),
+    mandatoryMissingSkills: Array.from(new Set(mandatoryMissingSkills)),
+    preferredMatchedSkills: Array.from(new Set(preferredMatchedSkills)),
+    preferredMissingSkills: Array.from(new Set(preferredMissingSkills)),
+    mandatorySkillCompliance: {
+      matched: Array.from(new Set(mandatoryMatchedSkills)).length,
+      total: Array.from(new Set([...mandatoryMatchedSkills, ...mandatoryMissingSkills])).length,
+      pct:
+        mandatoryMatchedSkills.length + mandatoryMissingSkills.length > 0
+          ? Math.round((mandatoryMatchedSkills.length / (mandatoryMatchedSkills.length + mandatoryMissingSkills.length)) * 100)
+          : 100,
+    },
+    preferredSkillCompliance: {
+      matched: Array.from(new Set(preferredMatchedSkills)).length,
+      total: Array.from(new Set([...preferredMatchedSkills, ...preferredMissingSkills])).length,
+      pct:
+        preferredMatchedSkills.length + preferredMissingSkills.length > 0
+          ? Math.round((preferredMatchedSkills.length / (preferredMatchedSkills.length + preferredMissingSkills.length)) * 100)
+          : 100,
+    },
     experienceGaps: Array.from(new Set(experienceGaps)),
     relevantExperience: `${verifiedCareerYears} yrs`,
+    relevantExperienceDetails,
     parameterExplanations,
     summary: summaryText,
     status: "completed",

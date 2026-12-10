@@ -23,6 +23,7 @@ export interface EvaluationItem {
   mandatory: string;
   mandatoryFailed: boolean;
   decision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT';
+  currentVersion?: number;
   by: string;
 }
 
@@ -253,7 +254,14 @@ export default function EvaluationsPage() {
                             <Link href={`/jobs/${e.jobId}/candidates`} className="font-bold text-[#1E293B] group-hover:text-brand-orange transition-colors">
                               {e.candidate}
                             </Link>
-                            <div className="text-xs text-slate-500">{e.job} • {e.company}</div>
+                            <div className="text-xs text-slate-500">
+                              {e.job} • {e.company}
+                              {e.currentVersion && e.currentVersion > 1 ? (
+                                <span className="ml-1.5 inline-flex px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 font-bold text-[10px]">
+                                  v{e.currentVersion}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
                         </div>
                       </td>

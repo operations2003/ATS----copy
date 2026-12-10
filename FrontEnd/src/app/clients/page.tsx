@@ -7,6 +7,7 @@ import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
 
 type WorkflowStatus =
   | 'PENDING_REVIEW'
@@ -187,6 +188,9 @@ export default function ClientsPage() {
   const [uploaderFilter, setUploaderFilter] = useState<'ALL' | 'MINE' | string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFullJdText, setShowFullJdText] = useState(false);
+  const [downloadingActiveJd, setDownloadingActiveJd] = useState(false);
+  const [missingActiveJdBinary, setMissingActiveJdBinary] = useState(false);
+  const [uploadingMissingActiveJd, setUploadingMissingActiveJd] = useState(false);
 
   // Toast notifications
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
@@ -1641,6 +1645,47 @@ export default function ClientsPage() {
     }
   };
 
+  const handleDownloadActiveJd = async (jd: ClientJd) => {
+    const targetId = jd.jobId || jd.id;
+    if (!targetId) return;
+    setDownloadingActiveJd(true);
+    setMissingActiveJdBinary(false);
+    try {
+      const res = await downloadOriginalJd(targetId, {
+        fallbackFileName: jd.fileName || jd.title,
+        token,
+      });
+      showToast(`Downloaded original JD: ${res.fileName}`);
+    } catch (err: any) {
+      if (err instanceof MissingOriginalJdError) {
+        setMissingActiveJdBinary(true);
+      }
+      showToast(err?.message || 'Original uploaded JD file is not available for this job yet.', 'error');
+    } finally {
+      setDownloadingActiveJd(false);
+    }
+  };
+
+  const handleAttachMissingActiveJd = async (
+    jd: ClientJd,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const targetId = jd.jobId || jd.id;
+    if (!file || !targetId) return;
+    setUploadingMissingActiveJd(true);
+    try {
+      const res = await uploadOriginalJd(targetId, file, token);
+      setMissingActiveJdBinary(false);
+      showToast(`Original JD attached: ${res.fileName}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not attach original JD file.', 'error');
+    } finally {
+      setUploadingMissingActiveJd(false);
+    }
+  };
+
   // ── ADMIN: SEND FOR INTERVIEW / NOT SENT / SELECTED / REJECTED ─────────────
   const openDecisionModal = (candidate: SubmittedCandidate, targetStatus: WorkflowStatus) => {
     if (!isAdmin) return;
@@ -2024,7 +2069,7 @@ export default function ClientsPage() {
                           }}
                           className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer whitespace-nowrap"
                         >
-                          View Vacancies →
+                          Client Details &amp; Vacancies →
                         </button>
 
                         {canUploadJd && (
@@ -2071,6 +2116,7 @@ export default function ClientsPage() {
                                   setStatusFilter('ALL');
                                   setUploaderFilter('ALL');
                                   setShowFullJdText(false);
+                                  setMissingActiveJdBinary(false);
                                 }}
                                 className="flex items-center gap-2 text-xs font-bold cursor-pointer text-left"
                               >
@@ -2134,7 +2180,29 @@ export default function ClientsPage() {
                             </div>
                           </div>
 
-                          <div className="shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={downloadingActiveJd}
+                              onClick={() => handleDownloadActiveJd(activeJd)}
+                              className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold shadow-2xs transition-all whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                              title="Download Original Uploaded JD"
+                            >
+                              <span>↓</span>
+                              <span>{downloadingActiveJd ? 'Downloading...' : 'Download JD'}</span>
+                            </button>
+                            {missingActiveJdBinary && canUploadJd && (
+                              <label className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-extrabold shadow-2xs transition-all whitespace-nowrap cursor-pointer">
+                                <input
+                                  type="file"
+                                  accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                                  className="hidden"
+                                  disabled={uploadingMissingActiveJd}
+                                  onChange={(ev) => handleAttachMissingActiveJd(activeJd, ev)}
+                                />
+                                <span>{uploadingMissingActiveJd ? 'Uploading...' : 'Attach Original JD'}</span>
+                              </label>
+                            )}
                             <Link
                               href={`/jobs/${encodeURIComponent(activeJd.jobId || activeJd.id)}/candidates`}
                               className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-extrabold shadow-xs transition-all whitespace-nowrap"

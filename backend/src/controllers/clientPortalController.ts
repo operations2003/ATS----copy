@@ -888,6 +888,39 @@ export const saveClientPortal = async (req: AuthRequest, res: Response): Promise
     savePortals(portalCache);
     await persistPortalToDb(savedRecord);
 
+    const normClientName = savedRecord.clientName.toLowerCase().replace(/\s+/g, ' ').trim();
+    const existingClientRow = await prisma.client
+      .findFirst({
+        where: {
+          organizationId: targetOrg,
+          OR: [{ portalId: savedRecord.id }, { normalizedName: normClientName }],
+        },
+      })
+      .catch(() => null);
+    if (!existingClientRow) {
+      await prisma.client
+        .create({
+          data: {
+            organizationId: targetOrg,
+            name: savedRecord.clientName,
+            normalizedName: normClientName,
+            contactName: savedRecord.contactName || null,
+            email: savedRecord.clientEmail || null,
+            phone: savedRecord.clientPhone || null,
+            portalId: savedRecord.id,
+            status: 'active',
+          },
+        })
+        .catch(() => null);
+    } else if (!existingClientRow.portalId) {
+      await prisma.client
+        .update({
+          where: { id: existingClientRow.id },
+          data: { portalId: savedRecord.id },
+        })
+        .catch(() => null);
+    }
+
     res.status(201).json({ success: true, clientPortal: savedRecord });
   } catch (err: any) {
     console.error('[Save Client Portal Error]', err);
@@ -1081,6 +1114,28 @@ export const updateClientPortal = async (req: AuthRequest, res: Response): Promi
 
     savePortals(portalCache);
     await persistPortalToDb(portalCache[idx]);
+
+    // Sync updates to unified Client profile if linked
+    const updatedPortal = portalCache[idx];
+    const normUpdatedName = updatedPortal.clientName.toLowerCase().replace(/\s+/g, ' ').trim();
+    await prisma.client
+      .updateMany({
+        where: {
+          OR: [
+            { portalId: existing.id },
+            { organizationId: existing.organizationId || 'org-tasknera', normalizedName: existing.clientName.toLowerCase().replace(/\s+/g, ' ').trim() },
+          ],
+        },
+        data: {
+          name: updatedPortal.clientName,
+          normalizedName: normUpdatedName,
+          ...(updatedPortal.contactName !== undefined ? { contactName: updatedPortal.contactName || null } : {}),
+          ...(updatedPortal.clientEmail !== undefined ? { email: updatedPortal.clientEmail || null } : {}),
+          ...(updatedPortal.clientPhone !== undefined ? { phone: updatedPortal.clientPhone || null } : {}),
+          portalId: existing.id,
+        },
+      })
+      .catch(() => null);
 
     res.status(200).json({ success: true, clientPortal: portalCache[idx] });
   } catch (err: any) {

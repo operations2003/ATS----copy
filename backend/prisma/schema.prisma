@@ -30,18 +30,25 @@ enum OrgStatus {
 }
 
 enum ApplicationStage {
+  NEW_CV
+  AI_SCREENING
+  RECRUITER_REVIEW
+  SHORTLISTED
+  SUBMITTED_TO_CLIENT
+  CLIENT_REVIEW
+  INTERVIEW_IN_PROGRESS
+  SELECTED
+  REJECTED
+  OFFERED
+  JOINED
+  DROPPED
+  ON_HOLD
+  WITHDRAWN
   SOURCED
   SCREENING
-  SHORTLISTED
   ROUND_1
   ROUND_2
   ROUND_3
-  SELECTED
-  OFFERED
-  JOINED
-  REJECTED
-  ON_HOLD
-  WITHDRAWN
 }
 
 enum TaskStatus {
@@ -117,6 +124,8 @@ model User {
   createdEvaluations   Evaluation[]           @relation("CreatedEvaluations")
   assignedEvaluations  Evaluation[]           @relation("AssignedEvaluations")
   evaluatedEvaluations Evaluation[]           @relation("EvaluatedEvaluations")
+  reviewedEvaluations  Evaluation[]           @relation("ReviewedEvaluations")
+  evaluationVersions   EvaluationVersion[]    @relation("CreatedEvaluationVersions")
   auditLogs            AuditLog[]
   bulkBatches          BulkUploadBatch[]
   clientShares         ClientCandidateShare[]
@@ -144,23 +153,43 @@ model User {
 }
 
 model Client {
-  id             String        @id @default(uuid()) @map("_id")
-  organizationId String        @default("org-tasknera") @map("organization_id")
-  name           String
-  normalizedName String        @map("normalized_name")
-  contactName    String?       @map("contact_name")
-  email          String?
-  phone          String?
-  status         String        @default("active")
-  portalId       String?       @map("portal_id")
-  createdAt      DateTime      @default(now()) @map("created_at")
-  updatedAt      DateTime      @updatedAt @map("updated_at")
+  id                    String           @id @default(uuid()) @map("_id")
+  organizationId        String           @default("org-tasknera") @map("organization_id")
+  clientCode            String?          @map("client_code")
+  name                  String
+  normalizedName        String           @map("normalized_name")
+  industry              String?
+  website               String?
+  location              String?
+  address               String?
+  companySize           String?          @map("company_size")
+  gstNumber             String?          @map("gst_number")
+  contactName           String?          @map("contact_name")
+  contactDesignation    String?          @map("contact_designation")
+  email                 String?
+  phone                 String?
+  contacts              Json?
+  agreementStatus       String?          @default("ACTIVE") @map("agreement_status")
+  agreementStartDate    DateTime?        @map("agreement_start_date")
+  agreementEndDate      DateTime?        @map("agreement_end_date")
+  paymentTerms          String?          @map("payment_terms")
+  commercialTerms       String?          @map("commercial_terms")
+  replacementPeriodDays Int?             @default(90) @map("replacement_period_days")
+  replacementTerms      String?          @map("replacement_terms")
+  notes                 String?
+  status                String           @default("active")
+  portalId              String?          @map("portal_id")
+  createdAt             DateTime         @default(now()) @map("created_at")
+  updatedAt             DateTime         @updatedAt @map("updated_at")
 
-  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  jobs           Job[]
+  organization          Organization?    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  jobs                  Job[]
+  submissions           Submission[]
+  feedbacks             ClientFeedback[]
 
   @@unique([organizationId, normalizedName], map: "uniq_clients_org_norm_name")
   @@index([organizationId, status], map: "idx_clients_org_status")
+  @@index([organizationId, portalId], map: "idx_clients_org_portal")
   @@map("clients")
 }
 
@@ -210,6 +239,7 @@ model Job {
   candidates            Candidate[]
   applications          CandidateApplication[]
   evaluations           Evaluation[]
+  evaluationVersions    EvaluationVersion[]
   submissions           Submission[]
   clientFeedbacks       ClientFeedback[]
   tasks                 Task[]
@@ -324,6 +354,7 @@ model Candidate {
   user                User                       @relation(fields: [created_by], references: [id], onDelete: Restrict)
   applications        CandidateApplication[]
   evaluations         Evaluation[]
+  evaluationVersions  EvaluationVersion[]
   submissions         Submission[]
   clientFeedbacks     ClientFeedback[]
   tasks               Task[]
@@ -389,6 +420,7 @@ model CandidateApplication {
   candidate           Candidate          @relation(fields: [candidate_id], references: [id], onDelete: Cascade)
   assignedRecruiter   User?              @relation("ApplicationAssignedRecruiter", fields: [assignedRecruiterId], references: [id], onDelete: SetNull)
   evaluations         Evaluation[]
+  evaluationVersions  EvaluationVersion[]
   submissions         Submission[]
   clientFeedbacks     ClientFeedback[]
   tasks               Task[]
@@ -519,6 +551,11 @@ model Evaluation {
   scoringVersion      String?               @map("scoring_version")
   aiModel             String?               @map("ai_model")
   isDeterministic     Boolean               @default(false) @map("is_deterministic")
+  currentVersion      Int                   @default(1) @map("current_version")
+  decisionReason      String?               @map("decision_reason")
+  recruiterNotes      String?               @map("recruiter_notes")
+  reviewedByUserId    String?               @map("reviewed_by_user_id")
+  reviewedAt          DateTime?             @map("reviewed_at")
   auditData           Json?                 @map("audit_data")
   createdAt           DateTime              @default(now()) @map("created_at")
   updatedAt           DateTime              @updatedAt @map("updated_at")
@@ -530,6 +567,8 @@ model Evaluation {
   creator             User                  @relation("CreatedEvaluations", fields: [createdByUserId], references: [id], onDelete: Restrict)
   evaluator           User?                 @relation("EvaluatedEvaluations", fields: [evaluatedBy], references: [id], onDelete: SetNull)
   assignee            User?                 @relation("AssignedEvaluations", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  reviewer            User?                 @relation("ReviewedEvaluations", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  versions            EvaluationVersion[]
 
   @@unique([candidateId, jobId], map: "uniq_eval_candidate_job")
   @@index([organizationId], map: "idx_evaluations_org_id")
@@ -546,10 +585,48 @@ model Evaluation {
   @@map("evaluations")
 }
 
+model EvaluationVersion {
+  id                  String                @id @default(uuid()) @map("_id")
+  organizationId      String                @default("org-tasknera") @map("organization_id")
+  evaluationId        String                @map("evaluation_id")
+  applicationId       String?               @map("application_id")
+  candidateId         String                @map("candidate_id")
+  jobId               String                @map("job_id")
+  createdByUserId     String?               @map("created_by_user_id")
+  versionNumber       Int                   @default(1) @map("version_number")
+  triggerType         String                @default("AI_EVALUATION") @map("trigger_type")
+  score               Float
+  atsScore            Float?                @map("ats_score")
+  matchLevel          String?               @map("match_level")
+  mandatoryCompliance String?               @map("mandatory_compliance")
+  mandatoryFailed     Boolean               @default(false) @map("mandatory_failed")
+  decision            String                @default("REVIEW")
+  decisionReason      String?               @map("decision_reason")
+  aiModel             String?               @map("ai_model")
+  scoringVersion      String?               @map("scoring_version")
+  auditData           Json?                 @map("audit_data")
+  createdAt           DateTime              @default(now()) @map("created_at")
+
+  organization        Organization?         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  evaluation          Evaluation            @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+  application         CandidateApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  candidate           Candidate             @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  job                 Job                   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  creator             User?                 @relation("CreatedEvaluationVersions", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([evaluationId, versionNumber], map: "uniq_eval_version_number")
+  @@index([evaluationId, createdAt], map: "idx_eval_versions_eval_created")
+  @@index([applicationId, createdAt], map: "idx_eval_versions_app_created")
+  @@index([candidateId, jobId, createdAt], map: "idx_eval_versions_cand_job_created")
+  @@index([organizationId, createdAt], map: "idx_eval_versions_org_created")
+  @@map("evaluation_versions")
+}
+
 model Submission {
   id                 String                @id @default(uuid()) @map("_id")
   organizationId     String                @default("org-tasknera") @map("organization_id")
   applicationId      String?               @map("application_id")
+  clientId           String?               @map("client_id")
   candidateId        String                @map("candidate_id")
   jobId              String?               @map("job_id")
   submittedById      String?               @map("submitted_by_id")
@@ -584,6 +661,7 @@ model Submission {
 
   organization       Organization?         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   application        CandidateApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  clientRecord       Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
   candidate          Candidate             @relation(fields: [candidateId], references: [id], onDelete: Cascade)
   job                Job?                  @relation(fields: [jobId], references: [id], onDelete: SetNull)
   submittedBy        User?                 @relation("SubmittedByUser", fields: [submittedById], references: [id], onDelete: SetNull)
@@ -592,6 +670,7 @@ model Submission {
 
   @@unique([organizationId, submissionKey], map: "uniq_submission_org_key")
   @@index([applicationId], map: "idx_submissions_application_id")
+  @@index([clientId], map: "idx_submissions_client_id")
   @@index([candidateId], map: "idx_submissions_candidate_id")
   @@index([jobId], map: "idx_submissions_job_id")
   @@index([submittedById], map: "idx_submissions_submitted_by")
@@ -605,6 +684,7 @@ model ClientFeedback {
   id               String                @id @default(uuid()) @map("_id")
   organizationId   String                @default("org-tasknera") @map("organization_id")
   applicationId    String?               @map("application_id")
+  clientId         String?               @map("client_id")
   candidateId      String                @map("candidate_id")
   jobId            String                @map("job_id")
   submissionId     String?               @map("submission_id")
@@ -625,6 +705,7 @@ model ClientFeedback {
 
   organization     Organization?         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   application      CandidateApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  clientRecord     Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
   candidate        Candidate             @relation(fields: [candidateId], references: [id], onDelete: Cascade)
   job              Job                   @relation(fields: [jobId], references: [id], onDelete: Cascade)
   submission       Submission?           @relation(fields: [submissionId], references: [id], onDelete: SetNull)
@@ -633,6 +714,7 @@ model ClientFeedback {
 
   @@unique([organizationId, feedbackKey], map: "uniq_client_feedback_org_key")
   @@index([applicationId], map: "idx_client_feedback_app_id")
+  @@index([clientId, createdAt], map: "idx_client_feedback_client_created")
   @@index([candidateId, jobId], map: "idx_client_feedback_cand_job")
   @@index([jobId, createdAt], map: "idx_client_feedback_job_created")
   @@index([submissionId], map: "idx_client_feedback_sub_id")
@@ -800,6 +882,7 @@ model Organization {
   applications       CandidateApplication[]
   jobRecruiters      JobRecruiter[]
   evaluations        Evaluation[]
+  evaluationVersions EvaluationVersion[]
   submissions        Submission[]
   clientFeedbacks    ClientFeedback[]
   tasks              Task[]

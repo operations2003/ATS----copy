@@ -8,6 +8,7 @@ import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
 import EditJobModal from '@/components/jobs/EditJobModal';
 import AssignRecruitersModal from '@/components/jobs/AssignRecruitersModal';
@@ -133,6 +134,7 @@ export default function JobDetailPage() {
   const [appSearch, setAppSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('ALL');
   const [jdExpanded, setJdExpanded] = useState(false);
+  const [missingJdBinary, setMissingJdBinary] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -217,6 +219,43 @@ export default function JobDetailPage() {
       }
     } catch (err: any) {
       showToast(err?.message || 'Could not duplicate job');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadOriginalJd = async () => {
+    if (!job) return;
+    setBusyAction('download_jd');
+    setMissingJdBinary(false);
+    try {
+      const result = await downloadOriginalJd(job.id, {
+        fallbackFileName: job.jd_file_url || job.position,
+        token,
+      });
+      showToast(`Downloaded original JD: ${result.fileName}`);
+    } catch (err: any) {
+      if (err instanceof MissingOriginalJdError) {
+        setMissingJdBinary(true);
+      }
+      showToast(err?.message || 'Original uploaded JD file is not available yet.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAttachOriginalJd = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !job) return;
+    setBusyAction('upload_jd');
+    try {
+      const res = await uploadOriginalJd(job.id, file, token);
+      setMissingJdBinary(false);
+      showToast(`Attached original JD: ${res.fileName}`);
+      await fetchJob();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload original JD file.');
     } finally {
       setBusyAction(null);
     }
@@ -321,6 +360,28 @@ export default function JobDetailPage() {
 
           {job && (
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyAction === 'download_jd'}
+                onClick={handleDownloadOriginalJd}
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold rounded-xl border border-slate-200 shadow-2xs disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+                title="Download Original Uploaded JD"
+              >
+                <span>↓</span>
+                <span>{busyAction === 'download_jd' ? 'Downloading...' : 'Download JD'}</span>
+              </button>
+              {missingJdBinary && (
+                <label className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold rounded-xl cursor-pointer inline-flex items-center gap-1.5">
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                    className="hidden"
+                    disabled={busyAction === 'upload_jd'}
+                    onChange={handleAttachOriginalJd}
+                  />
+                  <span>{busyAction === 'upload_jd' ? 'Uploading...' : 'Attach Original JD'}</span>
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() => setIsEditOpen(true)}

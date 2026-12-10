@@ -18,6 +18,10 @@ import { deduplicateRequirements } from '../utils/requirementUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
 import { recordApplicationEvent } from '../services/activityHistoryService';
 import { ApplicationStage } from '@prisma/client';
+import {
+  saveEvaluationWithVersion,
+  getEvaluationVersionHistory,
+} from '../services/evaluationHistoryService';
 
 /**
  * Standard requirement helper for fallback jobs or unseeded requisitions across multiple domains
@@ -149,6 +153,7 @@ async function getJobAndRequirements(jobId: string, fallbackPosition?: string, f
       if (dbJob) {
         jobData = {
           id: dbJob.id,
+          jobCode: dbJob.jobCode,
           position: dbJob.position,
           title: dbJob.position,
           client: dbJob.client,
@@ -156,13 +161,74 @@ async function getJobAndRequirements(jobId: string, fallbackPosition?: string, f
           jd_text: dbJob.jd_text || dbJob.original_jd || undefined,
           original_jd: dbJob.original_jd || dbJob.jd_text || undefined,
           normalized_jd: dbJob.normalized_jd,
+          mandatorySkills: dbJob.mandatorySkills || [],
+          preferredSkills: dbJob.preferredSkills || [],
+          skillsRequired: dbJob.skillsRequired || [],
+          minExperience: dbJob.minExperience,
+          maxExperience: dbJob.maxExperience,
           created_by: dbJob.created_by,
           organizationId: dbJob.organizationId,
           creatorRole: dbJob.user?.role,
           creatorEmail: dbJob.user?.email,
         };
         if (dbJob.requirements && dbJob.requirements.length > 0) {
-          requirements = dbJob.requirements;
+          requirements = [...dbJob.requirements];
+        }
+        // Merge explicitly configured mandatorySkills & preferredSkills from Job record
+        const existingNorm = new Set(requirements.map((r: any) => String(r.requirement || '').toLowerCase().trim()));
+        (dbJob.mandatorySkills || []).forEach((sk, idx) => {
+          const clean = String(sk || '').trim();
+          if (clean && !existingNorm.has(clean.toLowerCase())) {
+            existingNorm.add(clean.toLowerCase());
+            requirements.push({
+              id: `job-mand-skill-${idx + 1}`,
+              requirement: clean,
+              category: 'Technical Skill',
+              weight: 2.0,
+              is_mandatory: true,
+              isMandatory: true,
+              mandatory: true,
+              evidence_required: true,
+              source_evidence: clean,
+            });
+          }
+        });
+        (dbJob.preferredSkills || []).forEach((sk, idx) => {
+          const clean = String(sk || '').trim();
+          if (clean && !existingNorm.has(clean.toLowerCase())) {
+            existingNorm.add(clean.toLowerCase());
+            requirements.push({
+              id: `job-pref-skill-${idx + 1}`,
+              requirement: clean,
+              category: 'Technical Skill',
+              weight: 1.0,
+              is_mandatory: false,
+              isMandatory: false,
+              mandatory: false,
+              evidence_required: false,
+              source_evidence: clean,
+            });
+          }
+        });
+        if (
+          typeof dbJob.minExperience === 'number' &&
+          dbJob.minExperience > 0 &&
+          !requirements.some((r: any) => String(r.category || '').toLowerCase().includes('experience'))
+        ) {
+          const expReq = dbJob.maxExperience
+            ? `${dbJob.minExperience}-${dbJob.maxExperience} years relevant experience`
+            : `${dbJob.minExperience}+ years relevant experience`;
+          requirements.unshift({
+            id: 'job-min-experience',
+            requirement: expReq,
+            category: 'Experience',
+            weight: 2.0,
+            is_mandatory: true,
+            isMandatory: true,
+            mandatory: true,
+            evidence_required: true,
+            source_evidence: expReq,
+          });
         }
       }
     } catch (e) {
@@ -361,6 +427,18 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
           user: true,
         }
       },
+      application: {
+        select: {
+          id: true,
+          applicationCode: true,
+          currentStage: true,
+          stage: true,
+          outcome: true,
+        }
+      },
+      reviewer: {
+        select: { id: true, name: true, email: true, role: true }
+      },
       creator: true
     };
 
@@ -413,7 +491,18 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
         return;
       }
 
-      const audit = (evalRecord.auditData as any) || {};
+      const requestedVersionNum = req.query.version ? Number(req.query.version) : null;
+      const versions = await getEvaluationVersionHistory(evalRecord.id, evalRecord);
+      const selectedSnapshot =
+        requestedVersionNum && Number.isFinite(requestedVersionNum)
+          ? versions.find((v) => v.versionNumber === requestedVersionNum) || null
+          : null;
+
+      const audit = (selectedSnapshot?.auditData as any) || (evalRecord.auditData as any) || {};
+      const displayedScore = selectedSnapshot ? selectedSnapshot.score : evalRecord.score;
+      const displayedAtsScore = selectedSnapshot ? selectedSnapshot.atsScore : (evalRecord.atsScore ?? evalRecord.score);
+      const displayedDecision = selectedSnapshot ? selectedSnapshot.decision : evalRecord.decision;
+      const displayedMandatoryFailed = selectedSnapshot ? selectedSnapshot.mandatoryFailed : evalRecord.mandatoryFailed;
 
       const candName = !isInvalidCandidateName(evalRecord.candidate?.name)
         ? evalRecord.candidate!.name!.trim()
@@ -459,15 +548,29 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
       res.status(200).json({
         success: true,
         evaluationId: evalRecord.id,
+        applicationId: evalRecord.applicationId || evalRecord.application?.id || null,
+        application: evalRecord.application || null,
         candidateId: evalRecord.candidateId,
         jobId: evalRecord.jobId,
-        overallScore: evalRecord.score,
-        matchLevel: evalRecord.matchLevel,
-        mandatoryRequirementFailed: evalRecord.mandatoryFailed,
-        decision: evalRecord.decision,
+        currentVersion: evalRecord.currentVersion || versions[0]?.versionNumber || 1,
+        selectedVersion: selectedSnapshot?.versionNumber || evalRecord.currentVersion || versions[0]?.versionNumber || 1,
+        versions,
+        overallScore: displayedScore,
+        matchLevel: selectedSnapshot?.matchLevel || evalRecord.matchLevel,
+        mandatoryRequirementFailed: displayedMandatoryFailed,
+        decision: displayedDecision,
+        decisionReason: selectedSnapshot?.decisionReason || evalRecord.decisionReason || null,
+        recruiterNotes: evalRecord.recruiterNotes || null,
+        reviewedAt: evalRecord.reviewedAt ? evalRecord.reviewedAt.toISOString() : null,
+        reviewedBy: evalRecord.reviewer?.name || evalRecord.reviewer?.email || null,
         evaluation: {
           ...audit,
           evaluationId: evalRecord.id,
+          applicationId: evalRecord.applicationId || evalRecord.application?.id || null,
+          application: evalRecord.application || null,
+          currentVersion: evalRecord.currentVersion || versions[0]?.versionNumber || 1,
+          selectedVersion: selectedSnapshot?.versionNumber || evalRecord.currentVersion || versions[0]?.versionNumber || 1,
+          versions,
           candidateId: evalRecord.candidateId,
           candidateName: candName,
           candidateRole: candRole,
@@ -478,44 +581,60 @@ export const getCandidateEvaluation = async (req: AuthRequest, res: Response): P
           jobId: evalRecord.jobId,
           jobTitle,
           jobClient,
-          overallScore: evalRecord.score,
-          overallMatch: evalRecord.score,
-          atsScore: Math.round(evalRecord.atsScore ?? evalRecord.score),
-          matchLevel: evalRecord.matchLevel || (evalRecord.score >= 80 ? 'STRONG MATCH' : 'GOOD MATCH'),
-          mandatoryRequirementFailed: evalRecord.mandatoryFailed,
+          overallScore: displayedScore,
+          overallMatch: displayedScore,
+          atsScore: Math.round(displayedAtsScore),
+          matchLevel: selectedSnapshot?.matchLevel || evalRecord.matchLevel || (displayedScore >= 80 ? 'STRONG MATCH' : 'GOOD MATCH'),
+          mandatoryRequirementFailed: displayedMandatoryFailed,
           mandatoryCompliance: audit.mandatoryCompliance || {
             total: 1,
-            met: evalRecord.mandatoryFailed ? 0 : 1,
-            failed: evalRecord.mandatoryFailed ? 1 : 0,
-            passed: !evalRecord.mandatoryFailed
+            met: displayedMandatoryFailed ? 0 : 1,
+            failed: displayedMandatoryFailed ? 1 : 0,
+            passed: !displayedMandatoryFailed
           },
-          recommendation: evalRecord.decision || 'REVIEW',
-          recommendationReason: audit.recommendationReason || `Candidate evaluation complete with match score of ${evalRecord.score}%.`,
+          matchedSkills: audit.matchedSkills || [],
+          missingSkills: audit.missingSkills || [],
+          mandatoryMatchedSkills: audit.mandatoryMatchedSkills || [],
+          mandatoryMissingSkills: audit.mandatoryMissingSkills || [],
+          preferredMatchedSkills: audit.preferredMatchedSkills || [],
+          preferredMissingSkills: audit.preferredMissingSkills || [],
+          mandatorySkillCompliance: audit.mandatorySkillCompliance || null,
+          preferredSkillCompliance: audit.preferredSkillCompliance || null,
+          relevantExperience: audit.relevantExperience || evalRecord.candidate?.relevant_experience || evalRecord.candidate?.total_experience || '',
+          relevantExperienceDetails: audit.relevantExperienceDetails || null,
+          experienceGaps: audit.experienceGaps || [],
+          recommendation: audit.recommendation || displayedDecision || 'REVIEW',
+          decision: displayedDecision || 'REVIEW',
+          decisionReason: selectedSnapshot?.decisionReason || evalRecord.decisionReason || null,
+          recruiterNotes: evalRecord.recruiterNotes || null,
+          reviewedAt: evalRecord.reviewedAt ? evalRecord.reviewedAt.toISOString() : null,
+          reviewedBy: evalRecord.reviewer?.name || evalRecord.reviewer?.email || null,
+          recommendationReason: audit.recommendationReason || `Candidate evaluation complete with match score of ${displayedScore}%.`,
           requirements,
           requirementResults: requirements,
           explanation: audit.explanation || {
             summary: `Automated ATS evaluation against ${jobTitle} requirements.`,
             strengths: audit.strengths || ['Relevant professional experience aligned with requisition'],
             gaps: audit.gaps || [],
-            mandatoryStatus: evalRecord.mandatoryFailed ? 'Failed mandatory requirement' : 'Met all mandatory requirements'
+            mandatoryStatus: displayedMandatoryFailed ? 'Failed mandatory requirement' : 'Met all mandatory requirements'
           },
           scoreBreakdown: audit.scoreBreakdown || {
             mandatory: { score: 10, max: 10, pct: 100, label: 'Mandatory Compliance' },
-            skills: { score: Math.round(evalRecord.score * 0.4), max: 40, pct: evalRecord.score, label: 'Technical Skills' },
-            experience: { score: Math.round(evalRecord.score * 0.3), max: 30, pct: evalRecord.score, label: 'Experience History' },
-            responsibilities: { score: Math.round(evalRecord.score * 0.2), max: 20, pct: evalRecord.score, label: 'Responsibilities' },
-            preferred: { score: Math.round(evalRecord.score * 0.1), max: 10, pct: evalRecord.score, label: 'Preferred Fit' }
+            skills: { score: Math.round(displayedScore * 0.4), max: 40, pct: displayedScore, label: 'Technical Skills' },
+            experience: { score: Math.round(displayedScore * 0.3), max: 30, pct: displayedScore, label: 'Experience History' },
+            responsibilities: { score: Math.round(displayedScore * 0.2), max: 20, pct: displayedScore, label: 'Responsibilities' },
+            preferred: { score: Math.round(displayedScore * 0.1), max: 10, pct: displayedScore, label: 'Preferred Fit' }
           },
           summaryCounts: audit.summaryCounts || {
             mandatoryTotal: 1,
             preferredTotal: 0,
-            fullyMet: evalRecord.mandatoryFailed ? 0 : 1,
+            fullyMet: displayedMandatoryFailed ? 0 : 1,
             partiallyMet: 0,
-            notMet: evalRecord.mandatoryFailed ? 1 : 0,
+            notMet: displayedMandatoryFailed ? 1 : 0,
             needsVerification: 0,
             notFound: 0
           },
-          evaluatedAt: evalRecord.createdAt ? evalRecord.createdAt.toISOString() : new Date().toISOString(),
+          evaluatedAt: selectedSnapshot?.createdAt || (evalRecord.createdAt ? evalRecord.createdAt.toISOString() : new Date().toISOString()),
           evaluator: evalRecord.creator?.name ? `Evaluated by ${evalRecord.creator.name}` : 'ATS Evaluation Engine'
         },
         pillarScores: audit.pillarScores,
@@ -745,101 +864,68 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
       if (matchingJob) dbJobId = matchingJob.id;
     }
 
-    // Permanently save/upsert Evaluation to database (single Evaluation per candidateId + jobId)
+    let savedEvalId = evaluation.evaluationId;
+    let savedApplicationId: string | null = null;
+    let savedVersionNumber = 1;
+    let savedVersions: any[] = [];
+
+    // Permanently save Evaluation + immutable EvaluationVersion linked to Application
     if (dbCandidateId && dbJobId) {
       const evaluatedAt = new Date();
       const finalScore = evaluation.overallScore ?? evaluation.overallMatch ?? 0;
       const complianceStr = evaluation.mandatoryCompliance
         ? `${evaluation.mandatoryCompliance.met}/${evaluation.mandatoryCompliance.total}`
         : 'N/A';
-      const existingEval = await prisma.evaluation.findFirst({
-        where: {
-          candidateId: dbCandidateId,
-          jobId: dbJobId,
-        },
-        orderBy: { updatedAt: 'desc' }
-      });
 
-      // Preserve an explicit human Submit/Reject decision if already made; otherwise keep undecided ('REVIEW')
-      const preservedDecision =
-        existingEval?.decision === 'SUBMIT' || existingEval?.decision === 'REJECT'
-          ? existingEval.decision
-          : 'REVIEW';
+      const existingBefore = await prisma.evaluation.findFirst({
+        where: { candidateId: dbCandidateId, jobId: dbJobId },
+        select: { id: true },
+      }).catch(() => null);
 
-      if (existingEval) {
-        await prisma.evaluation.update({
-          where: { id: existingEval.id },
-          data: {
-            score: finalScore,
-            atsScore: evaluation.atsScore ?? finalScore,
-            matchLevel: evaluation.matchLevel,
-            mandatoryCompliance: complianceStr,
-            mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-            decision: preservedDecision,
-            status: 'COMPLETED',
-            auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
-            evaluatedBy: user.userId,
-            updatedAt: evaluatedAt
-          }
-        }).catch(() => null);
-      } else {
-        await prisma.evaluation.create({
-          data: {
-            candidateId: dbCandidateId,
-            jobId: dbJobId,
-            candidateJobId: jobId,
-            createdByUserId: user.userId,
-            evaluatedBy: user.userId,
-            organizationId: orgId,
-            score: finalScore,
-            atsScore: evaluation.atsScore ?? finalScore,
-            matchLevel: evaluation.matchLevel,
-            mandatoryCompliance: complianceStr,
-            mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-            decision: 'REVIEW',
-            status: 'COMPLETED',
-            auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any
-          }
-        }).catch(() => null);
-      }
+      const saved = await saveEvaluationWithVersion({
+        organizationId: orgId,
+        candidateId: dbCandidateId,
+        jobId: dbJobId,
+        candidateJobId: jobId,
+        actorUserId: user.userId,
+        actorRole: user.role,
+        actorName: user.email,
+        score: finalScore,
+        atsScore: evaluation.atsScore ?? finalScore,
+        matchLevel: evaluation.matchLevel,
+        mandatoryCompliance: complianceStr,
+        mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
+        aiModel: evaluation.evaluator,
+        scoringVersion: evaluation.scoringConfigVersion,
+        isDeterministic: !evaluation.aiAssistanceEnabled,
+        triggerType: existingBefore ? 'RE_EVALUATION' : 'AI_EVALUATION',
+        auditData: evaluation as any,
+        evaluatedAt,
+      }).catch(() => null);
 
-      // Update application record match score and link evaluation -> application cleanly
-      try {
-        const linkedApp = await prisma.candidateApplication.upsert({
-          where: {
-            job_id_candidate_id: {
-              job_id: dbJobId,
-              candidate_id: dbCandidateId
-            }
-          },
-          update: {
-            organizationId: orgId,
-            match_score: evaluation.overallScore
-          },
-          create: {
-            organizationId: orgId,
-            job_id: dbJobId,
-            candidate_id: dbCandidateId,
-            match_score: evaluation.overallScore,
-            stage: 'SOURCED'
-          }
-        });
-        if (linkedApp?.id) {
-          await prisma.evaluation.updateMany({
-            where: { candidateId: dbCandidateId, jobId: dbJobId, applicationId: null },
-            data: { applicationId: linkedApp.id },
-          }).catch(() => null);
-        }
-      } catch {
-        // Application fallback
+      if (saved?.evaluation) {
+        savedEvalId = saved.evaluation.id;
+        savedApplicationId = saved.applicationId;
+        savedVersionNumber = saved.evaluation.currentVersion || 1;
+        savedVersions = await getEvaluationVersionHistory(saved.evaluation.id, saved.evaluation);
+        EVALUATION_CACHE.delete(`${candidateId}___${jobId}`);
       }
     }
 
     res.status(200).json({
       success: true,
       message: 'Candidate re-evaluated successfully',
-      evaluation,
-      evaluationId: evaluation.evaluationId,
+      evaluation: {
+        ...evaluation,
+        evaluationId: savedEvalId,
+        applicationId: savedApplicationId,
+        currentVersion: savedVersionNumber,
+        versions: savedVersions,
+      },
+      evaluationId: savedEvalId,
+      applicationId: savedApplicationId,
+      currentVersion: savedVersionNumber,
+      versions: savedVersions,
       candidateId: evaluation.candidateId,
       jobId: evaluation.jobId,
       overallScore: evaluation.overallScore,
@@ -943,6 +1029,7 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
         decision: true,
         status: true,
         mandatoryFailed: true,
+        currentVersion: true,
         auditData: true,
         createdAt: true,
         updatedAt: true,
@@ -1023,6 +1110,7 @@ export const getAllEvaluations = async (req: AuthRequest, res: Response): Promis
         mandatory: ev.mandatoryCompliance || 'N/A',
         mandatoryFailed: ev.mandatoryFailed,
         decision: ev.decision || 'REVIEW',
+        currentVersion: ev.currentVersion || 1,
         by: ev.creator?.name ? `Evaluated by ${ev.creator.name}` : 'Deterministic ATS Engine (v2.0)'
       };
     });
@@ -1239,113 +1327,44 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
       }).catch(() => null);
     }
 
-    // Keep human decision undecided ('REVIEW') on automated match unless already Submit/Reject
-    const preservedMatchDecision =
-      existingEvalRecord?.decision === 'SUBMIT' || existingEvalRecord?.decision === 'REJECT'
-        ? existingEvalRecord.decision
-        : 'REVIEW';
+    // 5. Store Evaluation + immutable EvaluationVersion & link Application (NEVER auto-shortlists!)
+    const { evaluation: savedEvalRecord, applicationId: linkedAppId } = await saveEvaluationWithVersion({
+      organizationId,
+      candidateId,
+      jobId,
+      candidateJobId: jobId,
+      actorUserId: createdByUserId,
+      actorRole: req.user?.role,
+      actorName: req.user?.email,
+      score: finalScore,
+      atsScore: evaluation.atsScore ?? finalScore,
+      matchLevel: evaluation.matchLevel,
+      mandatoryCompliance: complianceStr,
+      mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
+      aiModel: evaluation.evaluator,
+      scoringVersion: evaluation.scoringConfigVersion,
+      isDeterministic: !evaluation.aiAssistanceEnabled,
+      triggerType: existingEvalRecord ? 'RE_EVALUATION' : 'AI_EVALUATION',
+      auditData: evaluation as any,
+      evaluatedAt,
+    });
 
-    // 5. Store / Upsert in Database Evaluation Table
-    let savedEvalRecord;
-    if (existingEvalRecord) {
-      savedEvalRecord = await prisma.evaluation.update({
-        where: { id: existingEvalRecord.id },
-        data: {
-          score: finalScore,
-          atsScore: evaluation.atsScore ?? finalScore,
-          matchLevel: evaluation.matchLevel,
-          mandatoryCompliance: complianceStr,
-          mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-          decision: preservedMatchDecision,
-          status: 'COMPLETED',
-          evaluatedBy: createdByUserId,
-          auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
-          updatedAt: evaluatedAt
-        }
-      });
-    } else {
-      savedEvalRecord = await prisma.evaluation.create({
-        data: {
-          candidateId,
-          jobId,
-          createdByUserId,
-          evaluatedBy: createdByUserId,
-          organizationId,
-          score: finalScore,
-          atsScore: evaluation.atsScore ?? finalScore,
-          matchLevel: evaluation.matchLevel,
-          mandatoryCompliance: complianceStr,
-          mandatoryFailed: Boolean(evaluation.mandatoryRequirementFailed),
-          decision: 'REVIEW',
-          status: 'COMPLETED',
-          auditData: { ...evaluation, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any
-        }
-      });
-    }
+    const versions = await getEvaluationVersionHistory(savedEvalRecord.id, savedEvalRecord);
 
     // Also update fast cache
     const cacheKey = `${candidateId}___${jobId}`;
-    EVALUATION_CACHE.set(cacheKey, evaluation);
-
-    // 6. Record/Upsert Candidate + Job association in database without duplicating Candidate
-    if (isUuid(jobId) && isUuid(candidateId)) {
-      const stage = 'SCREENING';
-      const existingAppPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: jobId, candidate_id: candidateId } }, select: { applicationCode: true } }).catch(() => null);
-      const appCode = existingAppPair?.applicationCode || await import('../services/applicationService').then((m) => m.generateNextApplicationCode(organizationId));
-      const upsertedApp = await prisma.candidateApplication.upsert({
-        where: {
-          job_id_candidate_id: {
-            job_id: jobId,
-            candidate_id: candidateId
-          }
-        },
-        update: {
-          organizationId,
-          match_score: finalScore,
-          ...(!existingAppPair?.applicationCode ? { applicationCode: appCode } : {}),
-          updated_at: new Date()
-        },
-        create: {
-          applicationCode: appCode,
-          organizationId,
-          job_id: jobId,
-          candidate_id: candidateId,
-          match_score: finalScore,
-          stage,
-          currentStage: ApplicationStage.SCREENING,
-          assignedRecruiterId: isUuid(createdByUserId) ? createdByUserId : null,
-          status: 'active'
-        }
-      }).catch(err => {
-        console.warn('[Candidate Application Upsert Notice]:', err);
-        return null;
-      });
-
-      if (upsertedApp && savedEvalRecord?.id) {
-        await prisma.evaluation.update({
-          where: { id: savedEvalRecord.id },
-          data: { applicationId: upsertedApp.id },
-        }).catch(() => null);
-
-        await recordApplicationEvent({
-          organizationId,
-          applicationId: upsertedApp.id,
-          candidateId,
-          jobId,
-          eventType: 'EVALUATION_COMPLETED',
-          toStage: upsertedApp.currentStage,
-          title: `AI evaluation completed (${finalScore}%)`,
-          description: evaluation.matchLevel || undefined,
-          actorId: isUuid(createdByUserId) ? createdByUserId : null,
-          actorRole: req.user?.role || null,
-        });
-      }
-    }
+    EVALUATION_CACHE.set(cacheKey, {
+      ...evaluation,
+      evaluationId: savedEvalRecord.id,
+    });
 
     // 7. Successful Response
     res.status(200).json({
       success: true,
       evaluationId: savedEvalRecord.id,
+      applicationId: linkedAppId,
+      currentVersion: savedEvalRecord.currentVersion || 1,
+      versions,
       candidateId: candidateId,
       jobId: jobId,
       status: 'COMPLETED',
@@ -1354,7 +1373,13 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
       matchLevel: savedEvalRecord.matchLevel,
       mandatoryRequirementFailed: savedEvalRecord.mandatoryFailed,
       decision: savedEvalRecord.decision,
-      evaluation: evaluation
+      evaluation: {
+        ...evaluation,
+        evaluationId: savedEvalRecord.id,
+        applicationId: linkedAppId,
+        currentVersion: savedEvalRecord.currentVersion || 1,
+        versions,
+      }
     });
   } catch (error: any) {
     console.error('Error matching candidate with job:', error);
@@ -1679,13 +1704,20 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
       return;
     }
     const rawDecision = String(req.body.decision || '').trim().toUpperCase();
+    const reasonText = String(req.body.reason || req.body.decisionReason || req.body.notes || req.body.recruiterNotes || '').trim();
+    const approveShortlist = Boolean(req.body.approveShortlist === true);
 
-    if (!rawDecision || !['SUBMIT', 'REVIEW', 'DO NOT SUBMIT', 'REJECT'].includes(rawDecision)) {
-      res.status(400).json({ error: 'Invalid decision. Must be SUBMIT, REVIEW, or DO NOT SUBMIT' });
+    if (!rawDecision || !['SUBMIT', 'APPROVE_SHORTLIST', 'REVIEW', 'HOLD', 'DO NOT SUBMIT', 'REJECT'].includes(rawDecision)) {
+      res.status(400).json({ error: 'Invalid decision. Must be SUBMIT, REVIEW, HOLD, REJECT, or DO NOT SUBMIT' });
       return;
     }
 
-    const standardDecision = rawDecision === 'REJECT' ? 'DO NOT SUBMIT' : rawDecision;
+    const standardDecision: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT' =
+      rawDecision === 'REJECT' || rawDecision === 'DO NOT SUBMIT'
+        ? 'DO NOT SUBMIT'
+        : rawDecision === 'REVIEW' || rawDecision === 'HOLD'
+        ? 'REVIEW'
+        : 'SUBMIT';
 
     const evaluation = await prisma.evaluation.findUnique({
       where: { id },
@@ -1719,13 +1751,67 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
       return;
     }
 
-    const updated = await prisma.evaluation.update({
-      where: { id },
-      data: {
-        decision: standardDecision,
-        updatedAt: new Date()
-      }
+    if (approveShortlist && !isSuperAdmin && !isCompanyAdmin) {
+      res.status(403).json({
+        error: 'Workflow approval required: Only Administrators can move a candidate directly to the Shortlisted stage. You may save your screening recommendation as SUBMIT / REVIEW / DO NOT SUBMIT without auto-shortlisting.',
+        code: 'SHORTLIST_APPROVAL_REQUIRED',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const { evaluation: updated, version, applicationId } = await saveEvaluationWithVersion({
+      organizationId: evalOrgId,
+      candidateId: evaluation.candidateId,
+      jobId: evaluation.jobId,
+      candidateJobId: evaluation.candidateJobId,
+      actorUserId: user.userId,
+      actorRole: user.role,
+      actorName: user.email,
+      score: evaluation.score,
+      atsScore: evaluation.atsScore ?? evaluation.score,
+      matchLevel: evaluation.matchLevel,
+      mandatoryCompliance: evaluation.mandatoryCompliance,
+      mandatoryFailed: evaluation.mandatoryFailed,
+      explicitDecision: standardDecision,
+      decisionReason: reasonText || evaluation.decisionReason || null,
+      recruiterNotes: req.body.notes !== undefined ? String(req.body.notes).trim() : (evaluation.recruiterNotes || null),
+      aiModel: evaluation.aiModel,
+      scoringVersion: evaluation.scoringVersion,
+      isDeterministic: evaluation.isDeterministic,
+      triggerType: 'RECRUITER_DECISION',
+      auditData: ((evaluation.auditData as any) || {}),
+      evaluatedAt: now,
     });
+
+    // Only move CandidateApplication stage -> SHORTLISTED if explicitly workflow-approved by Admin!
+    if (approveShortlist && standardDecision === 'SUBMIT' && applicationId) {
+      await prisma.candidateApplication.update({
+        where: { id: applicationId },
+        data: {
+          stage: 'Shortlisted',
+          currentStage: ApplicationStage.SHORTLISTED,
+          outcome: 'SHORTLISTED',
+          stageEnteredAt: now,
+          shortlistedAt: now,
+        },
+      }).catch(() => null);
+
+      await recordApplicationEvent({
+        organizationId: evalOrgId,
+        applicationId,
+        candidateId: evaluation.candidateId,
+        jobId: evaluation.jobId,
+        eventType: 'STAGE_CHANGE',
+        fromStage: 'SCREENING',
+        toStage: ApplicationStage.SHORTLISTED,
+        title: 'Approved & moved to SHORTLISTED',
+        description: reasonText || 'Workflow shortlist approval granted from screening review.',
+        actorId: user.userId,
+        actorName: user.email,
+        actorRole: user.role,
+      }).catch(() => null);
+    }
 
     if (evaluation.candidateId) {
       await syncCandidateToPipeline({
@@ -1743,10 +1829,17 @@ export const updateEvaluationDecisionController = async (req: AuthRequest, res: 
       }).catch(() => null);
     }
 
+    const versions = await getEvaluationVersionHistory(updated.id, updated);
+
     res.status(200).json({
       success: true,
-      message: `Evaluation decision updated to ${standardDecision}`,
-      evaluation: updated
+      message: `Evaluation decision updated to ${standardDecision}${approveShortlist && standardDecision === 'SUBMIT' ? ' and approved for Shortlist' : ''}`,
+      evaluation: updated,
+      currentVersion: updated.currentVersion || 1,
+      versions,
+      shortlisted: Boolean(approveShortlist && standardDecision === 'SUBMIT'),
+      applicationId,
+      versionId: version?.id || null,
     });
   } catch (error: any) {
     console.error('Error updating evaluation decision:', error);
@@ -1985,16 +2078,23 @@ export const recruiterOverrideController = async (req: AuthRequest, res: Respons
       return;
     }
 
-    const rawId = String(req.params.id || req.body?.evaluationId || req.body?.candidateId || '').trim();
-    const { requirementId, status, reason, jobId } = req.body || {};
+    const rawId = String(
+      req.params.id || req.body?.evaluationId || req.body?.evaluation_id || req.body?.candidateId || ''
+    ).trim();
+    const body = req.body || {};
+    const requirementId = body.requirementId || body.criterion_id;
+    const status = body.status || body.override_status;
+    const reason = body.reason || body.recruiter_notes || '';
+    const jobId = body.jobId;
 
     if (!requirementId || !status) {
-      res.status(400).json({ error: 'requirementId and status are required for override.' });
+      res.status(400).json({ error: 'requirementId (or criterion_id) and status (or override_status) are required for override.' });
       return;
     }
 
     let overrideEntry: any = null;
     let updatedEvalId = rawId;
+    let updatedAuditResult: any = null;
     const lockKey = `eval:${rawId}:${jobId || 'any'}`;
 
     const lockResult = await withIdentityLock([lockKey], async () => {
@@ -2007,10 +2107,7 @@ export const recruiterOverrideController = async (req: AuthRequest, res: Respons
               ...(jobId && isUuid(String(jobId)) ? [{ candidateId: rawId, jobId: String(jobId) }] : [{ candidateId: rawId }]),
             ],
           },
-          select: {
-            id: true,
-            organizationId: true,
-            auditData: true,
+          include: {
             job: { select: { organizationId: true } },
             candidate: { select: { organizationId: true } },
           },
@@ -2029,11 +2126,12 @@ export const recruiterOverrideController = async (req: AuthRequest, res: Respons
         return { errorStatus: 403, errorMsg: 'Forbidden: Unauthorized access to evaluation record.' };
       }
 
+      const normalizedStatus = String(status).toUpperCase().trim();
       const currentAudit: any = (evaluation.auditData && typeof evaluation.auditData === 'object') ? { ...evaluation.auditData } : {};
       const existingOverrides = Array.isArray(currentAudit.recruiterOverrides) ? [...currentAudit.recruiterOverrides] : [];
       overrideEntry = {
         requirementId: String(requirementId),
-        status: String(status).toUpperCase().trim(),
+        status: normalizedStatus,
         reason: String(reason || '').trim(),
         overriddenBy: user.email || user.userId,
         overriddenAt: new Date().toISOString(),
@@ -2043,13 +2141,61 @@ export const recruiterOverrideController = async (req: AuthRequest, res: Respons
         ...existingOverrides.filter((o: any) => String(o.requirementId) !== String(requirementId)),
       ];
 
-      await prisma.evaluation.update({
-        where: { id: evaluation.id },
-        data: { auditData: currentAudit, updatedAt: new Date() },
+      // Reflect override cleanly in requirements array & recompute mandatory compliance
+      const reqList: any[] = Array.isArray(currentAudit.requirements) ? [...currentAudit.requirements] : [];
+      const updatedReqs = reqList.map((r: any) =>
+        String(r.id) === String(requirementId)
+          ? {
+              ...r,
+              status: normalizedStatus,
+              verificationNote: `Recruiter Override (${user.email || user.userId}): ${overrideEntry.reason}`,
+            }
+          : r
+      );
+      if (updatedReqs.length > 0) {
+        currentAudit.requirements = updatedReqs;
+        currentAudit.requirementResults = updatedReqs;
+        const mandReqs = updatedReqs.filter((r: any) => Boolean(r.isMandatory ?? r.mandatory));
+        const isMet = (s: string) => s === 'FULLY MET' || s === 'PARTIALLY MET' || s === 'MATCHED' || s === 'PARTIAL';
+        const mandMet = mandReqs.filter((r: any) => isMet(String(r.status || '').toUpperCase())).length;
+        const mandFailed = mandMet < mandReqs.length;
+        currentAudit.mandatoryCompliance = {
+          total: mandReqs.length,
+          met: mandMet,
+          failed: mandReqs.length - mandMet,
+          passed: !mandFailed,
+        };
+        currentAudit.mandatoryRequirementFailed = mandFailed;
+      }
+
+      const saved = await saveEvaluationWithVersion({
+        organizationId: evalOrg,
+        candidateId: evaluation.candidateId,
+        jobId: evaluation.jobId,
+        candidateJobId: evaluation.candidateJobId,
+        actorUserId: user.userId,
+        actorRole: user.role,
+        actorName: user.email,
+        score: evaluation.score,
+        atsScore: evaluation.atsScore ?? evaluation.score,
+        matchLevel: evaluation.matchLevel,
+        mandatoryCompliance: currentAudit.mandatoryCompliance
+          ? `${currentAudit.mandatoryCompliance.met}/${currentAudit.mandatoryCompliance.total}`
+          : evaluation.mandatoryCompliance,
+        mandatoryFailed: Boolean(currentAudit.mandatoryRequirementFailed ?? evaluation.mandatoryFailed),
+        decisionReason: overrideEntry.reason ? `Override: ${overrideEntry.reason}` : evaluation.decisionReason,
+        aiModel: evaluation.aiModel,
+        scoringVersion: evaluation.scoringVersion,
+        isDeterministic: evaluation.isDeterministic,
+        triggerType: 'RECRUITER_OVERRIDE',
+        auditData: currentAudit,
       });
-      updatedEvalId = evaluation.id;
+
+      updatedEvalId = saved.evaluation.id;
+      updatedAuditResult = currentAudit;
       EVALUATION_CACHE.delete(`${rawId}___${jobId || ''}`);
-      return { errorStatus: 0 };
+      EVALUATION_CACHE.delete(`${evaluation.candidateId}___${evaluation.jobId}`);
+      return { errorStatus: 0, evaluation: saved.evaluation };
     });
 
     if (lockResult.errorStatus) {
@@ -2057,10 +2203,15 @@ export const recruiterOverrideController = async (req: AuthRequest, res: Respons
       return;
     }
 
+    const versions = await getEvaluationVersionHistory(updatedEvalId);
+
     res.status(200).json({
       success: true,
       override: overrideEntry,
       evaluationId: updatedEvalId,
+      currentVersion: lockResult.evaluation?.currentVersion || versions[0]?.versionNumber || 1,
+      versions,
+      auditData: updatedAuditResult,
     });
   } catch (error: any) {
     console.error('[Recruiter Override Error]', error);

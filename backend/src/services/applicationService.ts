@@ -125,7 +125,7 @@ export async function recordAppStageOrMutationEvents(params: {
 
 export function deriveAppStatusFromStage(stage: ApplicationStage): string {
   if (stage === ApplicationStage.JOINED) return 'hired';
-  if (stage === ApplicationStage.REJECTED) return 'rejected';
+  if (stage === ApplicationStage.REJECTED || stage === ApplicationStage.DROPPED) return 'rejected';
   if (stage === ApplicationStage.WITHDRAWN) return 'withdrawn';
   if (stage === ApplicationStage.ON_HOLD) return 'on_hold';
   return 'active';

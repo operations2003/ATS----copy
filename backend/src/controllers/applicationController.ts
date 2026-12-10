@@ -17,6 +17,7 @@ import {
 import { recordApplicationEvent } from '../services/activityHistoryService';
 import { evaluateCandidateAgainstRequirements } from '../services/evaluationService';
 import { calculateCentralizedATSScore } from '../services/centralizedATSScoringService';
+import { saveEvaluationWithVersion, getEvaluationVersionHistory } from '../services/evaluationHistoryService';
 
 /**
  * GET /api/applications
@@ -268,7 +269,7 @@ export const createApplication = async (req: AuthRequest, res: Response): Promis
     // Optional immediate AI evaluation linkage if requested
     if (body.runEvaluation === true && (candidate.raw_text || candidate.skills?.length)) {
       try {
-        const mappedReqs = (job.requirements || []).map((r: any) => ({
+        const baseReqs = (job.requirements || []).map((r: any) => ({
           id: r.id,
           requirement: r.requirement,
           category: r.category || 'General',
@@ -277,11 +278,31 @@ export const createApplication = async (req: AuthRequest, res: Response): Promis
           weight: typeof r.weight === 'number' ? r.weight : r.is_mandatory ? 2 : 1,
           aliases: Array.isArray(r.aliases) ? r.aliases : [],
         }));
+        const existingNormSet = new Set(baseReqs.map((r: any) => String(r.requirement || '').toLowerCase().trim()));
+        const extraReqs: any[] = [];
+        ((job as any).mandatorySkills || []).forEach((sk: string, idx: number) => {
+          const clean = String(sk || '').trim();
+          if (clean && !existingNormSet.has(clean.toLowerCase())) {
+            existingNormSet.add(clean.toLowerCase());
+            extraReqs.push({ id: `job-mand-${idx + 1}`, requirement: clean, category: 'Technical Skill', is_mandatory: true, isMandatory: true, weight: 2 });
+          }
+        });
+        ((job as any).preferredSkills || []).forEach((sk: string, idx: number) => {
+          const clean = String(sk || '').trim();
+          if (clean && !existingNormSet.has(clean.toLowerCase())) {
+            existingNormSet.add(clean.toLowerCase());
+            extraReqs.push({ id: `job-pref-${idx + 1}`, requirement: clean, category: 'Technical Skill', is_mandatory: false, isMandatory: false, weight: 1 });
+          }
+        });
+        const mappedReqs = [...baseReqs, ...extraReqs];
         const parsedCand = {
+          id: candidate.id,
           name: candidate.name || 'Candidate',
           email: candidate.email || '',
           phone: candidate.phone || '',
           location: candidate.location || '',
+          currentTitle: candidate.current_title || '',
+          currentCompany: candidate.current_company || '',
           totalExperience: candidate.total_experience || '',
           skills: (candidate.skills || []).map((s: any) => s.skill),
           experience: (candidate.experiences || []).map((ex: any) => ({
@@ -307,50 +328,29 @@ export const createApplication = async (req: AuthRequest, res: Response): Promis
             : calculateCentralizedATSScore({ candidate: parsedCand as any, job: evalJobObj, requirements: mappedReqs });
 
         const finalScore = Math.round(Number((evalRes as any).overallScore ?? (evalRes as any).atsScore ?? 0));
-        await prisma.evaluation.upsert({
-          where: { candidateId_jobId: { candidateId, jobId } },
-          update: {
-            applicationId: createdApp.id,
-            score: finalScore,
-            atsScore: finalScore,
-            matchLevel: (evalRes as any).matchLevel || null,
-            mandatoryFailed: Boolean((evalRes as any).mandatoryRequirementFailed),
-            evaluatedBy: req.user.userId,
-            auditData: evalRes as any,
-          },
-          create: {
-            organizationId: orgId,
-            applicationId: createdApp.id,
-            candidateId,
-            jobId,
-            createdByUserId: req.user.userId,
-            evaluatedBy: req.user.userId,
-            score: finalScore,
-            atsScore: finalScore,
-            matchLevel: (evalRes as any).matchLevel || null,
-            mandatoryFailed: Boolean((evalRes as any).mandatoryRequirementFailed),
-            decision: 'REVIEW',
-            status: 'COMPLETED',
-            auditData: evalRes as any,
-          },
-        });
-        await prisma.candidateApplication.update({
-          where: { id: createdApp.id },
-          data: { match_score: finalScore },
-        });
-        createdApp.match_score = finalScore;
-        await recordApplicationEvent({
+        const complianceStr = (evalRes as any).mandatoryCompliance
+          ? `${(evalRes as any).mandatoryCompliance.met}/${(evalRes as any).mandatoryCompliance.total}`
+          : 'N/A';
+
+        await saveEvaluationWithVersion({
           organizationId: orgId,
-          applicationId: createdApp.id,
           candidateId,
           jobId,
-          eventType: 'EVALUATION_COMPLETED',
-          toStage: createdApp.currentStage,
-          title: `AI evaluation completed (${finalScore}%)`,
-          actorId: req.user.userId,
-          actorName: req.user.email,
+          actorUserId: req.user.userId,
           actorRole: req.user.role,
+          actorName: req.user.email,
+          score: finalScore,
+          atsScore: finalScore,
+          matchLevel: (evalRes as any).matchLevel || null,
+          mandatoryCompliance: complianceStr,
+          mandatoryFailed: Boolean((evalRes as any).mandatoryRequirementFailed),
+          aiModel: (evalRes as any).evaluator || null,
+          scoringVersion: (evalRes as any).scoringConfigVersion || null,
+          isDeterministic: !(evalRes as any).aiAssistanceEnabled,
+          triggerType: 'AI_EVALUATION',
+          auditData: evalRes as any,
         });
+        createdApp.match_score = finalScore;
       } catch (evalErr: any) {
         console.warn('[Create Application AI Evaluation Notice]:', evalErr?.message || evalErr);
       }
@@ -364,6 +364,167 @@ export const createApplication = async (req: AuthRequest, res: Response): Promis
   } catch (err: any) {
     console.error('[Create Application Error]:', err);
     res.status(500).json({ error: err?.message || 'Failed to create application' });
+  }
+};
+
+/**
+ * POST /api/applications/:id/evaluate
+ * Runs or re-runs JD-based evaluation against the application's specific job description and creates a new EvaluationVersion.
+ */
+export const evaluateApplication = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const idOrCode = String(req.params.id || '').trim();
+    const callerOrg = req.user.organizationId || 'org-tasknera';
+    const superAdmin = isSuperAdminUser(req.user);
+
+    const { app: baseApp, forbidden } = await resolveAuthorizedApplication(idOrCode, callerOrg, superAdmin);
+    if (forbidden) {
+      res.status(403).json({ error: 'Forbidden: Application belongs to another organization.' });
+      return;
+    }
+    if (!baseApp) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+
+    const fullApp = await prisma.candidateApplication.findUnique({
+      where: { id: baseApp.id },
+      include: {
+        candidate: {
+          include: {
+            skills: { select: { skill: true } },
+            experiences: true,
+            education: true,
+            certifications: true,
+          },
+        },
+        job: {
+          include: { requirements: true },
+        },
+      },
+    });
+    if (!fullApp || !fullApp.candidate || !fullApp.job) {
+      res.status(404).json({ error: 'Application candidate or job record missing.' });
+      return;
+    }
+
+    const cand = fullApp.candidate;
+    const job = fullApp.job;
+    const baseReqs = (job.requirements || []).map((r: any) => ({
+      id: r.id,
+      requirement: r.requirement,
+      category: r.category || 'General',
+      is_mandatory: Boolean(r.is_mandatory),
+      isMandatory: Boolean(r.is_mandatory),
+      weight: typeof r.weight === 'number' ? r.weight : r.is_mandatory ? 2 : 1,
+      aliases: Array.isArray(r.aliases) ? r.aliases : [],
+    }));
+    const seen = new Set(baseReqs.map((r: any) => String(r.requirement || '').toLowerCase().trim()));
+    (job.mandatorySkills || []).forEach((sk: string, idx: number) => {
+      const clean = String(sk || '').trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        baseReqs.push({ id: `job-mand-${idx + 1}`, requirement: clean, category: 'Technical Skill', is_mandatory: true, isMandatory: true, weight: 2, aliases: [] });
+      }
+    });
+    (job.preferredSkills || []).forEach((sk: string, idx: number) => {
+      const clean = String(sk || '').trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        baseReqs.push({ id: `job-pref-${idx + 1}`, requirement: clean, category: 'Technical Skill', is_mandatory: false, isMandatory: false, weight: 1, aliases: [] });
+      }
+    });
+
+    const parsedCand = {
+      id: cand.id,
+      name: cand.name || 'Candidate',
+      email: cand.email || '',
+      phone: cand.phone || '',
+      location: cand.location || '',
+      currentTitle: cand.current_title || '',
+      currentCompany: cand.current_company || '',
+      totalExperience: cand.total_experience || '',
+      relevantExperience: cand.relevant_experience || cand.total_experience || '',
+      skills: (cand.skills || []).map((s: any) => s.skill),
+      experience: (cand.experiences || []).map((ex: any) => ({
+        company: ex.company,
+        title: ex.title,
+        duration: ex.duration,
+        description: ex.description,
+      })),
+      education: cand.education || [],
+      certifications: (cand.certifications || []).map((c: any) => c.certification),
+      summary: cand.summary || '',
+      rawText: cand.raw_text || '',
+    };
+    const evalJobObj = {
+      id: job.id,
+      position: job.position,
+      client: job.client,
+      jd_text: job.jd_text || job.original_jd || undefined,
+      normalized_jd: job.normalized_jd,
+    };
+
+    const evalRes =
+      baseReqs.length > 0 && cand.raw_text && cand.raw_text.trim().length >= 20
+        ? await evaluateCandidateAgainstRequirements(parsedCand as any, evalJobObj, baseReqs)
+        : calculateCentralizedATSScore({ candidate: parsedCand as any, job: evalJobObj, requirements: baseReqs });
+
+    const finalScore = Math.round(Number((evalRes as any).overallScore ?? (evalRes as any).atsScore ?? 0));
+    const complianceStr = (evalRes as any).mandatoryCompliance
+      ? `${(evalRes as any).mandatoryCompliance.met}/${(evalRes as any).mandatoryCompliance.total}`
+      : 'N/A';
+
+    const existingBefore = await prisma.evaluation.findFirst({
+      where: { candidateId: cand.id, jobId: job.id },
+      select: { id: true },
+    }).catch(() => null);
+
+    const saved = await saveEvaluationWithVersion({
+      organizationId: fullApp.organizationId || callerOrg,
+      candidateId: cand.id,
+      jobId: job.id,
+      actorUserId: req.user.userId,
+      actorRole: req.user.role,
+      actorName: req.user.email,
+      score: finalScore,
+      atsScore: finalScore,
+      matchLevel: (evalRes as any).matchLevel || null,
+      mandatoryCompliance: complianceStr,
+      mandatoryFailed: Boolean((evalRes as any).mandatoryRequirementFailed),
+      aiModel: (evalRes as any).evaluator || null,
+      scoringVersion: (evalRes as any).scoringConfigVersion || null,
+      isDeterministic: !(evalRes as any).aiAssistanceEnabled,
+      triggerType: existingBefore ? 'RE_EVALUATION' : 'AI_EVALUATION',
+      auditData: evalRes as any,
+    });
+
+    const versions = await getEvaluationVersionHistory(saved.evaluation.id, saved.evaluation);
+
+    res.status(200).json({
+      success: true,
+      applicationId: saved.applicationId || fullApp.id,
+      evaluationId: saved.evaluation.id,
+      currentVersion: saved.evaluation.currentVersion || 1,
+      versions,
+      overallScore: finalScore,
+      matchLevel: saved.evaluation.matchLevel,
+      decision: saved.evaluation.decision,
+      evaluation: {
+        ...evalRes,
+        evaluationId: saved.evaluation.id,
+        applicationId: saved.applicationId || fullApp.id,
+        currentVersion: saved.evaluation.currentVersion || 1,
+        versions,
+      },
+    });
+  } catch (err: any) {
+    console.error('[Evaluate Application Error]:', err);
+    res.status(err?.retryable !== undefined ? 502 : 500).json({ error: err?.message || 'Failed to evaluate application' });
   }
 };
 
@@ -418,6 +579,11 @@ export const getApplicationById = async (req: AuthRequest, res: Response): Promi
             select: { id: true, name: true, email: true, role: true, customRole: true },
           },
           evaluations: {
+            include: {
+              versions: {
+                orderBy: { versionNumber: 'desc' },
+              },
+            },
             orderBy: { createdAt: 'desc' },
           },
           submissions: {

@@ -90,8 +90,20 @@ export interface CandidateEvaluationPayload {
   profileRelevance: number;
   matchedSkills: string[];
   missingSkills: string[];
+  mandatoryMatchedSkills?: string[];
+  mandatoryMissingSkills?: string[];
+  preferredMatchedSkills?: string[];
+  preferredMissingSkills?: string[];
+  mandatorySkillCompliance?: { matched: number; total: number; pct: number };
+  preferredSkillCompliance?: { matched: number; total: number; pct: number };
   experienceGaps: string[];
   relevantExperience?: string;
+  relevantExperienceDetails?: {
+    totalYears: number;
+    relevantYears: number;
+    relevantRoles: Array<{ title: string; company: string; duration: string }>;
+    summary: string;
+  };
   parameterExplanations?: Record<string, string>;
   summary?: string;
   status: 'completed' | 'failed';
@@ -115,6 +127,7 @@ export interface CandidateEvaluationPayload {
     experience: { score: number; max: number; pct: number; label: string };
     responsibilities: { score: number; max: number; pct: number; label: string };
     preferred: { score: number; max: number; pct: number; label: string };
+    education?: { score: number; max: number; pct: number; label: string };
     workHistory?: { score: number; max: number; pct: number; label: string };
     profileRelevance?: { score: number; max: number; pct: number; label: string };
   };
@@ -423,6 +436,22 @@ export async function evaluateCandidateAgainstRequirements(
     evidenceType: r.evidenceType
   }));
 
+  const reqSkillItems = mappedReqs.filter((r) => {
+    const cat = String(r.category || '').toLowerCase();
+    return !cat.includes('experience') && !cat.includes('education') && !cat.includes('location') && !cat.includes('notice');
+  });
+  const reqMandMatched = reqSkillItems.filter((r) => r.mandatory && (r.status === 'MATCHED' || r.status === 'PARTIAL')).map((r) => r.requirement);
+  const reqMandMissing = reqSkillItems.filter((r) => r.mandatory && r.status !== 'MATCHED' && r.status !== 'PARTIAL').map((r) => r.requirement);
+  const reqPrefMatched = reqSkillItems.filter((r) => !r.mandatory && (r.status === 'MATCHED' || r.status === 'PARTIAL')).map((r) => r.requirement);
+  const reqPrefMissing = reqSkillItems.filter((r) => !r.mandatory && r.status !== 'MATCHED' && r.status !== 'PARTIAL').map((r) => r.requirement);
+
+  const mandatoryMatchedSkills = Array.from(new Set([...(centralResult.mandatoryMatchedSkills || []), ...reqMandMatched]));
+  const mandatoryMissingSkills = Array.from(new Set([...(centralResult.mandatoryMissingSkills || []), ...reqMandMissing]))
+    .filter((s) => !mandatoryMatchedSkills.some((m) => m.toLowerCase() === s.toLowerCase()));
+  const preferredMatchedSkills = Array.from(new Set([...(centralResult.preferredMatchedSkills || []), ...reqPrefMatched]));
+  const preferredMissingSkills = Array.from(new Set([...(centralResult.preferredMissingSkills || []), ...reqPrefMissing]))
+    .filter((s) => !preferredMatchedSkills.some((m) => m.toLowerCase() === s.toLowerCase()));
+
   return {
     evaluationId: centralResult.evaluationId,
     candidateId: candidate.id,
@@ -451,8 +480,40 @@ export async function evaluateCandidateAgainstRequirements(
     profileRelevance,
     matchedSkills,
     missingSkills,
+    mandatoryMatchedSkills,
+    mandatoryMissingSkills,
+    preferredMatchedSkills,
+    preferredMissingSkills,
+    mandatorySkillCompliance: {
+      matched: mandatoryMatchedSkills.length,
+      total: mandatoryMatchedSkills.length + mandatoryMissingSkills.length,
+      pct:
+        mandatoryMatchedSkills.length + mandatoryMissingSkills.length > 0
+          ? Math.round((mandatoryMatchedSkills.length / (mandatoryMatchedSkills.length + mandatoryMissingSkills.length)) * 100)
+          : 100,
+    },
+    preferredSkillCompliance: {
+      matched: preferredMatchedSkills.length,
+      total: preferredMatchedSkills.length + preferredMissingSkills.length,
+      pct:
+        preferredMatchedSkills.length + preferredMissingSkills.length > 0
+          ? Math.round((preferredMatchedSkills.length / (preferredMatchedSkills.length + preferredMissingSkills.length)) * 100)
+          : 100,
+    },
     experienceGaps,
     relevantExperience: aiEval.relevantExperienceSummary || centralResult.relevantExperience,
+    relevantExperienceDetails: {
+      ...(centralResult.relevantExperienceDetails || {
+        totalYears: 0,
+        relevantYears: 0,
+        relevantRoles: [],
+        summary: '',
+      }),
+      summary:
+        (useAiScores && aiEval.relevantExperienceSummary) ||
+        centralResult.relevantExperienceDetails?.summary ||
+        centralResult.relevantExperience,
+    },
     parameterExplanations,
     summary: summaryText,
     status: 'completed',
@@ -490,7 +551,8 @@ export async function evaluateCandidateAgainstRequirements(
       skills: { score: skillsMatch, max: 100, pct: skillsMatch, label: `Technical Skills Match (${configuredWeights.technicalSkills}%)` },
       experience: { score: experienceMatch, max: 100, pct: experienceMatch, label: `Relevant Experience (${configuredWeights.relevantExperience}%)` },
       responsibilities: { score: jobDescriptionMatch, max: 100, pct: jobDescriptionMatch, label: `Job Description Match (${configuredWeights.jobDescriptionMatch}%)` },
-      preferred: { score: educationMatch, max: 100, pct: educationMatch, label: `Education & Certifications (${configuredWeights.educationAndCertifications}%)` },
+      preferred: centralResult.scoreBreakdown.preferred,
+      education: { score: educationMatch, max: 100, pct: educationMatch, label: `Education & Certifications (${configuredWeights.educationAndCertifications}%)` },
       workHistory: { score: workExperienceMatch, max: 100, pct: workExperienceMatch, label: `Previous Work Experience (${configuredWeights.previousWorkExperience}%)` },
       profileRelevance: { score: profileRelevance, max: 100, pct: profileRelevance, label: `Overall Profile Relevance (${configuredWeights.overallProfileRelevance}%)` },
     },

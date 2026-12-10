@@ -8,6 +8,7 @@ import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
 
 type JobPipelineStage =
   | 'Screened'
@@ -151,6 +152,9 @@ export default function ClientJobPipelinePage() {
   const [draggedCandidateId, setDraggedCandidateId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<JobPipelineStage | null>(null);
   const [busyCvId, setBusyCvId] = useState<string | null>(null);
+  const [busyJdDownload, setBusyJdDownload] = useState(false);
+  const [missingJdDoc, setMissingJdDoc] = useState(false);
+  const [uploadingJdDoc, setUploadingJdDoc] = useState(false);
 
   // Same JD vs Different JD Shortlist modal
   const [shortlistTarget, setShortlistTarget] = useState<BoardCandidate | null>(null);
@@ -530,6 +534,44 @@ export default function ClientJobPipelinePage() {
     }
   };
 
+  const handleDownloadJd = async () => {
+    const targetId = resolvedJobId || jdId;
+    if (!targetId) return;
+    setBusyJdDownload(true);
+    setMissingJdDoc(false);
+    try {
+      const result = await downloadOriginalJd(targetId, {
+        fallbackFileName: jobTitle,
+        token,
+      });
+      notify(`Downloaded original JD: ${result.fileName}`);
+    } catch (err: any) {
+      if (err instanceof MissingOriginalJdError) {
+        setMissingJdDoc(true);
+      }
+      notify(err?.message || 'Original uploaded JD file is not available yet.');
+    } finally {
+      setBusyJdDownload(false);
+    }
+  };
+
+  const handleAttachMissingJd = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const targetId = resolvedJobId || jdId;
+    if (!file || !targetId) return;
+    setUploadingJdDoc(true);
+    try {
+      const uploaded = await uploadOriginalJd(targetId, file, token);
+      setMissingJdDoc(false);
+      notify(`Original JD attached: ${uploaded.fileName}`);
+    } catch (err: any) {
+      notify(err?.message || 'Could not attach original JD file.');
+    } finally {
+      setUploadingJdDoc(false);
+    }
+  };
+
   const handleDownloadCv = async (candidate: BoardCandidate) => {
     const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     if (!activeToken) return;
@@ -629,6 +671,28 @@ export default function ClientJobPipelinePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyJdDownload}
+              onClick={handleDownloadJd}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 shadow-2xs disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+              title="Download Original Uploaded JD"
+            >
+              <span>↓</span>
+              <span>{busyJdDownload ? 'Downloading JD...' : 'Download JD'}</span>
+            </button>
+            {missingJdDoc && (
+              <label className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-800 shadow-2xs cursor-pointer inline-flex items-center gap-1.5">
+                <input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                  className="hidden"
+                  disabled={uploadingJdDoc}
+                  onChange={handleAttachMissingJd}
+                />
+                <span>{uploadingJdDoc ? 'Uploading JD...' : 'Attach Original JD'}</span>
+              </label>
+            )}
             <Link
               href={`/jobs/${encodeURIComponent(resolvedJobId)}/candidates`}
               className="px-3.5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold shadow-2xs"

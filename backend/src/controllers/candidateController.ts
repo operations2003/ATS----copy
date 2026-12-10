@@ -40,6 +40,7 @@ import {
   scanAndCleanupDuplicateCandidates,
 } from '../services/candidateLifecycleService';
 import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluationController';
+import { saveEvaluationWithVersion } from '../services/evaluationHistoryService';
 import { getJobFromStoreOrDb, GLOBAL_JOB_STORE } from './jobController';
 import { getEffectiveSkills, deduplicateRequirements } from '../utils/requirementUtils';
 import { isSameOrg, buildOrgFilter, isUuid } from '../utils/orgUtils';
@@ -1685,53 +1686,25 @@ export async function evaluateAndEnrichCandidateRecord(
         }
 
         if (dbJobRecord?.id && candUuid) {
-          const existingCandidateEval = await prisma.evaluation.findFirst({
-            where: {
-              candidateId: candUuid,
-              OR: [
-                { jobId: dbJobRecord.id },
-                { candidateJobId: jobId }
-              ]
-            },
-            orderBy: { createdAt: 'desc' }
+          await saveEvaluationWithVersion({
+            organizationId: orgId,
+            candidateId: candUuid,
+            jobId: dbJobRecord.id,
+            candidateJobId: jobId,
+            actorUserId: evalOwner,
+            actorRole: (req as any).user?.role,
+            actorName: (req as any).user?.email,
+            score: finalScore,
+            atsScore: evalPayload.atsScore ?? finalScore,
+            matchLevel: evalPayload.matchLevel,
+            mandatoryCompliance: complianceStr,
+            mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+            aiModel: (evalPayload as any).evaluator || null,
+            scoringVersion: (evalPayload as any).scoringConfigVersion || null,
+            isDeterministic: !(evalPayload as any).aiAssistanceEnabled,
+            triggerType: 'AI_EVALUATION',
+            auditData: evalPayload as any,
           });
-
-          if (existingCandidateEval) {
-            await prisma.evaluation.update({
-              where: { id: existingCandidateEval.id },
-              data: {
-                score: finalScore,
-                atsScore: evalPayload.atsScore ?? finalScore,
-                matchLevel: evalPayload.matchLevel,
-                mandatoryCompliance: complianceStr,
-                mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                decision,
-                status: 'COMPLETED',
-                evaluatedBy: evalOwner,
-                auditData: evalPayload as any,
-                updatedAt: new Date()
-              }
-            });
-          } else {
-            await prisma.evaluation.create({
-              data: {
-                candidateId: candUuid,
-                jobId: dbJobRecord.id,
-                candidateJobId: jobId,
-                createdByUserId: evalOwner,
-                evaluatedBy: evalOwner,
-                organizationId: orgId,
-                score: finalScore,
-                atsScore: evalPayload.atsScore ?? finalScore,
-                matchLevel: evalPayload.matchLevel,
-                mandatoryCompliance: complianceStr,
-                mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                decision,
-                status: 'COMPLETED',
-                auditData: evalPayload as any
-              }
-            });
-          }
         }
       }
 

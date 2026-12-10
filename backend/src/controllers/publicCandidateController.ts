@@ -22,6 +22,7 @@ import {
   formatNumericExperience,
 } from '../services/cvParsingService';
 import { evaluateCandidateAgainstRequirements, AiScoringFailedError } from '../services/evaluationService';
+import { saveEvaluationWithVersion } from '../services/evaluationHistoryService';
 import { extractCvWithGemini, extractCvFromPdfWithGemini } from '../services/geminiCvService';
 import { isUuid } from '../utils/orgUtils';
 import {
@@ -815,75 +816,34 @@ export const applyPublicCandidate = async (req: Request, res: Response): Promise
         }).catch(() => null);
 
         if (isUuid(job.id)) {
-          const stage = 'PARSED';
-          await prisma.candidateApplication.upsert({
-            where: {
-              job_id_candidate_id: {
-                job_id: job.id,
-                candidate_id: dbCand.id,
-              },
-            },
-            update: {
-              match_score: finalScore,
-              stage,
-              status: 'active',
-            },
-            create: {
-              job_id: job.id,
-              candidate_id: dbCand.id,
-              match_score: finalScore,
-              stage,
-              status: 'active',
-            },
-          }).catch(() => null);
-
-          if (finalScore !== null && evalPayload) {
+          if (finalScore !== null && evalPayload && jobOwnerId) {
             const evaluatedAt = new Date();
-            const existingEval = await prisma.evaluation.findFirst({
-              where: { candidateId: dbCand.id, jobId: job.id },
-              orderBy: { updatedAt: 'desc' },
-            });
-            if (existingEval) {
-              await prisma.evaluation.update({
-                where: { id: existingEval.id },
-                data: {
-                  score: finalScore,
-                  atsScore: atsScore ?? finalScore,
-                  matchLevel,
-                  mandatoryCompliance: complianceStr,
-                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                  decision,
-                  status: 'COMPLETED',
-                  evaluatedBy: jobOwnerId,
-                  organizationId: targetOrgId,
-                  auditData: { ...evalPayload, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
-                  updatedAt: evaluatedAt,
-                },
-              }).catch(() => null);
-            } else {
-              await prisma.evaluation.create({
-                data: {
-                  candidateId: dbCand.id,
-                  jobId: job.id,
-                  candidateJobId: job.id,
-                  score: finalScore,
-                  atsScore: atsScore ?? finalScore,
-                  matchLevel,
-                  mandatoryCompliance: complianceStr,
-                  mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
-                  decision,
-                  status: 'COMPLETED',
-                  createdByUserId: jobOwnerId,
-                  evaluatedBy: jobOwnerId,
-                  organizationId: targetOrgId,
-                  auditData: { ...evalPayload, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' } as any,
-                },
-              }).catch((err) => console.warn('[Evaluation DB Save Notice]:', err));
-            }
+            await saveEvaluationWithVersion({
+              organizationId: targetOrgId,
+              candidateId: dbCand.id,
+              jobId: job.id,
+              candidateJobId: job.id,
+              actorUserId: jobOwnerId,
+              score: finalScore,
+              atsScore: atsScore ?? finalScore,
+              matchLevel,
+              mandatoryCompliance: complianceStr,
+              mandatoryFailed: Boolean(evalPayload.mandatoryRequirementFailed),
+              triggerType: 'AI_EVALUATION',
+              auditData: evalPayload as any,
+              evaluatedAt,
+            }).catch((err) => console.warn('[Evaluation DB Save Notice]:', err));
+
             await updateCandidateProcessingStage(dbCand.id, 'completed', {
               errorMessage: null,
               preserveParsingStatusIfParsed: true,
               evaluatedAt,
+            }).catch(() => null);
+          } else {
+            await prisma.candidateApplication.upsert({
+              where: { job_id_candidate_id: { job_id: job.id, candidate_id: dbCand.id } },
+              update: { match_score: finalScore, status: 'active' },
+              create: { job_id: job.id, candidate_id: dbCand.id, match_score: finalScore, stage: 'PARSED', status: 'active' },
             }).catch(() => null);
           }
         }

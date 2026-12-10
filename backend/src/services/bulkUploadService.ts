@@ -42,6 +42,7 @@ import {
   evaluateCandidateAgainstRequirements,
   AiScoringFailedError,
 } from './evaluationService';
+import { saveEvaluationWithVersion } from '../services/evaluationHistoryService';
 import {
   withIdentityLock,
   resolveOrCreateCandidateInDb,
@@ -783,78 +784,37 @@ export class BulkUploadService {
         certifications: structuredProfile.certifications || [],
       }).catch(() => null);
 
-      // Link application and Evaluation if associated with a valid DB job
+      // Link application and EvaluationVersion if associated with a valid DB job (NEVER auto-shortlists!)
       if (jobId && jobId !== 'pool' && isUuid(jobId)) {
         const evaluatedAt = new Date();
-        await prisma.candidateApplication.upsert({
-          where: {
-            job_id_candidate_id: {
-              job_id: jobId,
-              candidate_id: dbCandidate.id,
-            },
-          },
-          update: {
-            match_score: finalAtsScore,
-            stage: 'PARSED',
-            status: 'active',
-          },
-          create: {
-            job_id: jobId,
-            candidate_id: dbCandidate.id,
-            match_score: finalAtsScore,
-            stage: 'PARSED',
-            status: 'active',
-          },
-        }).catch(() => null);
-
-        // Upsert Evaluation record (single Evaluation per candidateId + jobId)
         if (finalAtsScore !== null) {
-          const existingEval = await prisma.evaluation.findFirst({
-            where: { candidateId: dbCandidate.id, jobId },
-            orderBy: { updatedAt: 'desc' },
+          await saveEvaluationWithVersion({
+            organizationId: userOrgId,
+            candidateId: dbCandidate.id,
+            jobId,
+            actorUserId: defaultUserId,
+            score: finalAtsScore,
+            atsScore: finalAtsScore,
+            matchLevel,
+            mandatoryCompliance,
+            mandatoryFailed: mandatoryCompliance === 'NOT MET',
+            triggerType: 'AI_EVALUATION',
+            auditData: evaluationAudit as any,
+            evaluatedAt,
+          }).catch((evalErr) => {
+            console.warn('[Bulk Pipeline] Evaluation version save notice:', evalErr?.message || evalErr);
           });
-          if (existingEval) {
-            await prisma.evaluation.update({
-              where: { id: existingEval.id },
-              data: {
-                score: finalAtsScore,
-                atsScore: finalAtsScore,
-                matchLevel,
-                mandatoryCompliance,
-                mandatoryFailed: mandatoryCompliance === 'NOT MET',
-                decision,
-                status: 'COMPLETED',
-                evaluatedBy: defaultUserId,
-                auditData: { ...evaluationAudit, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' },
-                updatedAt: evaluatedAt,
-              },
-            }).catch(() => null);
-          } else {
-            await prisma.evaluation.create({
-              data: {
-                organizationId: userOrgId,
-                candidateId: dbCandidate.id,
-                jobId,
-                createdByUserId: defaultUserId,
-                evaluatedBy: defaultUserId,
-                score: finalAtsScore,
-                atsScore: finalAtsScore,
-                matchLevel,
-                mandatoryCompliance,
-                mandatoryFailed: mandatoryCompliance === 'NOT MET',
-                decision,
-                status: 'COMPLETED',
-                auditData: { ...evaluationAudit, evaluatedAt: evaluatedAt.toISOString(), status: 'completed' },
-              },
-            }).catch((evalErr) => {
-              console.warn('[Bulk Pipeline] Evaluation record creation notice:', evalErr?.message || evalErr);
-            });
-          }
 
           await updateCandidateProcessingStage(dbCandidate.id, 'completed', {
             errorMessage: null,
             preserveParsingStatusIfParsed: true,
             evaluatedAt,
+          }).catch(() => null);
+        } else {
+          await prisma.candidateApplication.upsert({
+            where: { job_id_candidate_id: { job_id: jobId, candidate_id: dbCandidate.id } },
+            update: { match_score: finalAtsScore, status: 'active' },
+            create: { job_id: jobId, candidate_id: dbCandidate.id, match_score: finalAtsScore, stage: 'PARSED', status: 'active' },
           }).catch(() => null);
         }
       }

@@ -2629,7 +2629,7 @@ async function resolveJobDocumentContext(
     dbJob = await prisma.job
       .findUnique({
         where: { id: rawJobId },
-        select: { id: true, organizationId: true, created_by: true, jd_file_url: true, jd_text: true, original_jd: true },
+        select: { id: true, organizationId: true, created_by: true, client: true, position: true, jd_file_url: true, jd_text: true, original_jd: true },
       })
       .catch(() => null);
     if (dbJob?.organizationId) organizationId = dbJob.organizationId;
@@ -2645,7 +2645,14 @@ async function resolveJobDocumentContext(
   try {
     const portals = await getClientPortalsSnapshot(user?.organizationId, isSuperAdmin);
     for (const portal of portals) {
-      const matchedJd = (portal.jds || []).find((j) => j.id === rawJobId || j.jobId === rawJobId);
+      const matchedJd = (portal.jds || []).find(
+        (j) =>
+          j.id === rawJobId ||
+          j.jobId === rawJobId ||
+          (dbJob &&
+            String(portal.clientName || "").toLowerCase().trim() === String(dbJob.client || "").toLowerCase().trim() &&
+            String(j.title || "").toLowerCase().trim() === String(dbJob.position || "").toLowerCase().trim())
+      );
       if (!matchedJd) continue;
       if (matchedJd.id) targetIds.add(matchedJd.id);
       if (matchedJd.jobId) targetIds.add(matchedJd.jobId);
@@ -2665,7 +2672,7 @@ async function resolveJobDocumentContext(
         dbJob = await prisma.job
           .findUnique({
             where: { id: primaryId },
-            select: { id: true, organizationId: true, created_by: true, jd_file_url: true, jd_text: true, original_jd: true },
+            select: { id: true, organizationId: true, created_by: true, client: true, position: true, jd_file_url: true, jd_text: true, original_jd: true },
           })
           .catch(() => null);
       }

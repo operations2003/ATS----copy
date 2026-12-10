@@ -11,6 +11,7 @@ import dashboardRoutes from './routes/dashboardRoutes';
 import clientShareRoutes from './routes/clientShareRoutes';
 import publicClientShareRoutes from './routes/publicClientShareRoutes';
 import clientPortalRoutes from './routes/clientPortalRoutes';
+import clientRoutes from './routes/clientRoutes';
 import workspaceRoutes from './routes/workspaceRoutes';
 import applicationRoutes from './routes/applicationRoutes';
 import {
@@ -121,6 +122,8 @@ app.use('/jobs', clientShareRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/client-portals', clientPortalRoutes);
 app.use('/client-portals', clientPortalRoutes);
+app.use('/api/clients', clientRoutes);
+app.use('/clients', clientRoutes);
 app.use('/api', workspaceRoutes);
 
 // Evaluation Endpoints (Secured by database-level ownership)
