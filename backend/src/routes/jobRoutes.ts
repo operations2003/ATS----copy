@@ -18,7 +18,12 @@ import {
   getAvailableJobsForEvaluation,
   normalizeJobWithAiController,
   uploadJobDocumentController,
-  getJobDocumentController
+  getJobDocumentController,
+  listClientsForJobsController,
+  patchJobStatusController,
+  duplicateJobController,
+  getJobRecruitersController,
+  assignJobRecruitersController
 } from '../controllers/jobController';
 import { protect, optionalProtect, authorize, checkJdUploadPermission } from '../middleware/authMiddleware';
 
@@ -47,8 +52,9 @@ import {
   downloadCandidateCv
 } from '../controllers/candidateController';
 
-// Available Jobs for Candidate Evaluation & Matching (Entry Point 2)
+// Available Jobs & Clients Lookup (must stay BEFORE /:id)
 router.get('/available-for-evaluation', protect, getAvailableJobsForEvaluation);
+router.get('/clients-list', protect, listClientsForJobsController);
 
 import {
   getOrCreateJobPublicLink,
@@ -76,6 +82,10 @@ router.post('/:id/normalize-ai', protect, normalizeJobWithAiController);
 router.post('/:id/document', protect, checkJdUploadPermission, upload.single('file'), uploadJobDocumentController);
 router.get('/:id/document', protect, getJobDocumentController);
 router.put('/:id', protect, updateJob);
+router.patch('/:id/status', protect, patchJobStatusController);
+router.post('/:id/duplicate', protect, duplicateJobController);
+router.get('/:id/recruiters', protect, getJobRecruitersController);
+router.put('/:id/recruiters', protect, assignJobRecruitersController);
 router.delete('/:id', protect, deleteJob);
 
 // Requirement CRUD & Confirmation API Routes

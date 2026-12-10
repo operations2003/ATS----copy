@@ -57,17 +57,55 @@ function CreateJobContent() {
   }
 
   // Form State
+  const [clientOptions, setClientOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const [useCustomClient, setUseCustomClient] = useState(false);
+  const [teamOptions, setTeamOptions] = useState<Array<{ id: string; name: string; email?: string; role?: string }>>([]);
   const [client, setClient] = useState(clientParam || '');
+  const [clientId, setClientId] = useState('');
 
   React.useEffect(() => {
     if (clientParam && !client) {
       setClient(clientParam);
     }
   }, [clientParam]);
+
+  React.useEffect(() => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken) return;
+    const backendUrl = getResolvedBackendUrl();
+    fetch(`${backendUrl}/jobs/clients-list`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then((r) => (r.ok ? r.json() : fetch('/api/jobs/clients-list', { headers: { Authorization: `Bearer ${authToken}` } }).then((x) => (x.ok ? x.json() : null))))
+      .then((data) => {
+        const list = Array.isArray(data?.clients) ? data.clients : [];
+        setClientOptions(list);
+      })
+      .catch(() => null);
+
+    fetch(`${backendUrl}/users`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then((r) => (r.ok ? r.json() : fetch('/api/users', { headers: { Authorization: `Bearer ${authToken}` } }).then((x) => (x.ok ? x.json() : null))))
+      .then((data) => {
+        const users = (Array.isArray(data?.users) ? data.users : [])
+          .filter((u: any) => u?.id && u?.email)
+          .map((u: any) => ({ id: String(u.id), name: String(u.name || u.email.split('@')[0]), email: u.email, role: u.role }));
+        setTeamOptions(users);
+      })
+      .catch(() => null);
+  }, [token]);
+
   const [position, setPosition] = useState('');
+  const [department, setDepartment] = useState('');
   const [location, setLocation] = useState('');
   const [workMode, setWorkMode] = useState<'Remote' | 'Hybrid' | 'Onsite'>('Hybrid');
   const [salary, setSalary] = useState('');
+  const [minExperience, setMinExperience] = useState('');
+  const [maxExperience, setMaxExperience] = useState('');
+  const [openingsCount, setOpeningsCount] = useState('1');
+  const [targetClosureDate, setTargetClosureDate] = useState('');
+  const [priority, setPriority] = useState('MEDIUM');
+  const [jobStatus, setJobStatus] = useState<'active' | 'draft' | 'paused'>('active');
+  const [mandatorySkillsText, setMandatorySkillsText] = useState('');
+  const [preferredSkillsText, setPreferredSkillsText] = useState('');
+  const [selectedRecruiterIds, setSelectedRecruiterIds] = useState<string[]>([]);
   const [jdText, setJdText] = useState('');
 
   // Debug & Metrics State
@@ -382,6 +420,18 @@ function CreateJobContent() {
       const backendUrl = getResolvedBackendUrl();
       const authToken = token || localStorage.getItem('tasknera_token');
 
+      const parseSkills = (raw: string) =>
+        Array.from(
+          new Set(
+            raw
+              .split(/[,;\n]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
+        );
+      const mandSkills = parseSkills(mandatorySkillsText);
+      const prefSkills = parseSkills(preferredSkillsText);
+
       const response = await fetch(`${backendUrl}/jobs`, {
         method: 'POST',
         headers: {
@@ -391,13 +441,23 @@ function CreateJobContent() {
         body: JSON.stringify({
           organizationId: (isSuperAdmin && orgParam) ? orgParam : undefined,
           client: client.trim(),
+          ...(clientId ? { clientId } : {}),
           position: position.trim(),
+          department: department.trim() || undefined,
           location: location.trim() || undefined,
           work_mode: workMode,
           salary: salary.trim() || undefined,
+          minExperience: minExperience.trim() ? Number(minExperience) : undefined,
+          maxExperience: maxExperience.trim() ? Number(maxExperience) : undefined,
+          openingsCount: Math.max(1, Math.round(Number(openingsCount) || 1)),
+          targetClosureDate: targetClosureDate || undefined,
+          priority,
+          mandatorySkills: mandSkills,
+          preferredSkills: prefSkills,
+          assignedRecruiterIds: selectedRecruiterIds,
           jd_text: jdText.trim() || undefined,
           jd_file_url: uploadedFile ? uploadedFile.name : undefined,
-          status: 'active',
+          status: jobStatus,
           requirements: requirements.map(r => ({
             requirement: r.requirement,
             category: r.category,
@@ -866,20 +926,51 @@ function CreateJobContent() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Client */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
-                  Company / Client Name <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={client}
-                  onChange={(e) => {
-                    setClient(e.target.value);
-                    if (fieldErrors.client) setFieldErrors(prev => ({ ...prev, client: undefined }));
-                  }}
-                  placeholder="e.g. BlueOrbit Technologies (or Not specified in JD)"
-                  className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${fieldErrors.client ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
-                    }`}
-                />
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Company / Client Name <span className="text-rose-500">*</span>
+                  </label>
+                  {clientOptions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setUseCustomClient(!useCustomClient)}
+                      className="text-[11px] font-bold text-brand-orange hover:underline cursor-pointer"
+                    >
+                      {useCustomClient ? 'Choose existing client' : '+ Custom / New client'}
+                    </button>
+                  )}
+                </div>
+                {!useCustomClient && clientOptions.length > 0 ? (
+                  <select
+                    value={client}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setClient(val);
+                      const matched = clientOptions.find((c) => c.name === val);
+                      setClientId(matched?.id || '');
+                      if (fieldErrors.client) setFieldErrors(prev => ({ ...prev, client: undefined }));
+                    }}
+                    className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm focus:bg-white focus:outline-none transition-all cursor-pointer ${fieldErrors.client ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'}`}
+                  >
+                    <option value="">-- Select Linked Client --</option>
+                    {clientOptions.map((c) => (
+                      <option key={c.id} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={client}
+                    onChange={(e) => {
+                      setClient(e.target.value);
+                      setClientId('');
+                      if (fieldErrors.client) setFieldErrors(prev => ({ ...prev, client: undefined }));
+                    }}
+                    placeholder="e.g. BlueOrbit Technologies (or Not specified in JD)"
+                    className={`w-full px-4 py-3 rounded-xl bg-slate-50/70 border text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none transition-all ${fieldErrors.client ? 'border-rose-500 focus:ring-2 focus:ring-rose-200' : 'border-slate-200 focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20'
+                      }`}
+                  />
+                )}
                 {fieldErrors.client && <p className="text-rose-500 text-xs mt-1 font-semibold">{fieldErrors.client}</p>}
               </div>
 
@@ -932,8 +1023,70 @@ function CreateJobContent() {
                 </select>
               </div>
 
+              {/* Experience Range */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    Min Exp (Years)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="0.5"
+                    value={minExperience}
+                    onChange={(e) => setMinExperience(e.target.value)}
+                    placeholder="e.g. 1"
+                    className="w-full px-4 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    Max Exp (Years)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="0.5"
+                    value={maxExperience}
+                    onChange={(e) => setMaxExperience(e.target.value)}
+                    placeholder="e.g. 5"
+                    className="w-full px-4 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 transition-all"
+                  />
+                </div>
+              </div>
+
+              {/* Vacancies & Target Closure Date */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    Vacancy Count <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="1000"
+                    value={openingsCount}
+                    onChange={(e) => setOpeningsCount(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-sm focus:bg-white focus:outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    Target Closure Date
+                  </label>
+                  <input
+                    type="date"
+                    value={targetClosureDate}
+                    onChange={(e) => setTargetClosureDate(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-sm focus:bg-white focus:outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 transition-all"
+                  />
+                </div>
+              </div>
+
               {/* Salary */}
-              <div className="md:col-span-2">
+              <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
                   Compensation Range
                 </label>
@@ -941,10 +1094,109 @@ function CreateJobContent() {
                   type="text"
                   value={salary}
                   onChange={(e) => setSalary(e.target.value)}
-                  placeholder="e.g. $130,000 – $170,000 / year (Leave empty if not specified)"
+                  placeholder="e.g. $130,000 – $170,000 / year"
                   className="w-full px-4 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-sm placeholder-slate-400 focus:bg-white focus:outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 transition-all"
                 />
               </div>
+
+              {/* Department, Priority & Initial Status */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Department</label>
+                  <input
+                    type="text"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    placeholder="e.g. Support"
+                    className="w-full px-3 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-xs focus:bg-white focus:border-brand-orange outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Priority</label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value)}
+                    className="w-full px-2.5 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-xs focus:bg-white focus:border-brand-orange outline-none cursor-pointer"
+                  >
+                    <option value="LOW">Low</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HIGH">High</option>
+                    <option value="URGENT">Urgent</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Status</label>
+                  <select
+                    value={jobStatus}
+                    onChange={(e) => setJobStatus(e.target.value as 'active' | 'draft' | 'paused')}
+                    className="w-full px-2.5 py-3 rounded-xl bg-slate-50/70 border border-slate-200 text-[#1E293B] text-xs focus:bg-white focus:border-brand-orange outline-none cursor-pointer"
+                  >
+                    <option value="active">Active</option>
+                    <option value="draft">Draft</option>
+                    <option value="paused">Paused</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Mandatory vs Preferred Skills */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-rose-700 mb-2">
+                  Mandatory Skills (comma-separated)
+                </label>
+                <textarea
+                  rows={2}
+                  value={mandatorySkillsText}
+                  onChange={(e) => setMandatorySkillsText(e.target.value)}
+                  placeholder="e.g. Customer Support, CRM, Spoken English"
+                  className="w-full px-4 py-2.5 rounded-xl bg-rose-50/30 border border-rose-200 text-[#1E293B] text-xs placeholder-slate-400 focus:bg-white focus:outline-none focus:border-rose-400 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-blue-700 mb-2">
+                  Preferred Skills (comma-separated)
+                </label>
+                <textarea
+                  rows={2}
+                  value={preferredSkillsText}
+                  onChange={(e) => setPreferredSkillsText(e.target.value)}
+                  placeholder="e.g. Zendesk, Salesforce, Escalation Management"
+                  className="w-full px-4 py-2.5 rounded-xl bg-blue-50/30 border border-blue-200 text-[#1E293B] text-xs placeholder-slate-400 focus:bg-white focus:outline-none focus:border-blue-400 resize-none"
+                />
+              </div>
+
+              {/* Assign Multiple Recruiters */}
+              {teamOptions.length > 0 && (
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    Assign Recruiters ({selectedRecruiterIds.length} selected)
+                  </label>
+                  <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-50/80 border border-slate-200 max-h-32 overflow-y-auto">
+                    {teamOptions.map((tm) => {
+                      const active = selectedRecruiterIds.includes(tm.id);
+                      return (
+                        <button
+                          key={tm.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedRecruiterIds((prev) =>
+                              prev.includes(tm.id) ? prev.filter((id) => id !== tm.id) : [...prev, tm.id]
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-brand-orange text-white border-brand-orange shadow-2xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-brand-orange/50'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {tm.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

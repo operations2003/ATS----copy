@@ -126,13 +126,24 @@ export default function ClientJobsGridPage() {
         const jobClient = String(job.client || '').toLowerCase().trim();
         if (!clientKey || jobClient !== clientKey) continue;
         const jobKey = String(job.id || '').toLowerCase();
-        const titleDup = Array.from(mergedMap.values()).find(
-          (existing) =>
+        const titleDup = Array.from(mergedMap.entries()).find(
+          ([, existing]) =>
             existing.id === job.id ||
             existing.jobId === job.id ||
             existing.title.toLowerCase().trim() === String(job.position || job.title || '').toLowerCase().trim()
         );
-        if (!titleDup && job.id) {
+        if (titleDup) {
+          const [dupKey, dupVal] = titleDup;
+          mergedMap.set(dupKey, {
+            ...dupVal,
+            jobId: job.id,
+            title: job.position || dupVal.title,
+            location: job.location ?? dupVal.location,
+            workMode: job.work_mode || job.workMode || dupVal.workMode,
+            salary: job.salary ?? dupVal.salary,
+            status: job.status || dupVal.status,
+          });
+        } else if (job.id) {
           mergedMap.set(jobKey, {
             id: job.id,
             jobId: job.id,

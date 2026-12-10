@@ -16,6 +16,8 @@ import { getJobFromStoreOrDb } from './jobController';
 import { markJdAsConsumed } from '../services/organizationService';
 import { deduplicateRequirements } from '../utils/requirementUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
+import { recordApplicationEvent } from '../services/activityHistoryService';
+import { ApplicationStage } from '@prisma/client';
 
 /**
  * Standard requirement helper for fallback jobs or unseeded requisitions across multiple domains
@@ -801,9 +803,9 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
         }).catch(() => null);
       }
 
-      // Update application record match score if application exists in DB
+      // Update application record match score and link evaluation -> application cleanly
       try {
-        await prisma.candidateApplication.upsert({
+        const linkedApp = await prisma.candidateApplication.upsert({
           where: {
             job_id_candidate_id: {
               job_id: dbJobId,
@@ -811,15 +813,23 @@ export const evaluateCandidateController = async (req: AuthRequest, res: Respons
             }
           },
           update: {
+            organizationId: orgId,
             match_score: evaluation.overallScore
           },
           create: {
+            organizationId: orgId,
             job_id: dbJobId,
             candidate_id: dbCandidateId,
             match_score: evaluation.overallScore,
             stage: 'SOURCED'
           }
         });
+        if (linkedApp?.id) {
+          await prisma.evaluation.updateMany({
+            where: { candidateId: dbCandidateId, jobId: dbJobId, applicationId: null },
+            data: { applicationId: linkedApp.id },
+          }).catch(() => null);
+        }
       } catch {
         // Application fallback
       }
@@ -1279,8 +1289,10 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
 
     // 6. Record/Upsert Candidate + Job association in database without duplicating Candidate
     if (isUuid(jobId) && isUuid(candidateId)) {
-      const stage = 'REVIEW';
-      await prisma.candidateApplication.upsert({
+      const stage = 'SCREENING';
+      const existingAppPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: jobId, candidate_id: candidateId } }, select: { applicationCode: true } }).catch(() => null);
+      const appCode = existingAppPair?.applicationCode || await import('../services/applicationService').then((m) => m.generateNextApplicationCode(organizationId));
+      const upsertedApp = await prisma.candidateApplication.upsert({
         where: {
           job_id_candidate_id: {
             job_id: jobId,
@@ -1288,20 +1300,46 @@ export const matchCandidateWithJobController = async (req: AuthRequest, res: Res
           }
         },
         update: {
+          organizationId,
           match_score: finalScore,
-          stage,
+          ...(!existingAppPair?.applicationCode ? { applicationCode: appCode } : {}),
           updated_at: new Date()
         },
         create: {
+          applicationCode: appCode,
+          organizationId,
           job_id: jobId,
           candidate_id: candidateId,
           match_score: finalScore,
           stage,
+          currentStage: ApplicationStage.SCREENING,
+          assignedRecruiterId: isUuid(createdByUserId) ? createdByUserId : null,
           status: 'active'
         }
       }).catch(err => {
         console.warn('[Candidate Application Upsert Notice]:', err);
+        return null;
       });
+
+      if (upsertedApp && savedEvalRecord?.id) {
+        await prisma.evaluation.update({
+          where: { id: savedEvalRecord.id },
+          data: { applicationId: upsertedApp.id },
+        }).catch(() => null);
+
+        await recordApplicationEvent({
+          organizationId,
+          applicationId: upsertedApp.id,
+          candidateId,
+          jobId,
+          eventType: 'EVALUATION_COMPLETED',
+          toStage: upsertedApp.currentStage,
+          title: `AI evaluation completed (${finalScore}%)`,
+          description: evaluation.matchLevel || undefined,
+          actorId: isUuid(createdByUserId) ? createdByUserId : null,
+          actorRole: req.user?.role || null,
+        });
+      }
     }
 
     // 7. Successful Response

@@ -8,9 +8,10 @@ import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { atsStore } from '@/lib/atsStore';
 import CandidateLinkModal from '@/components/CandidateLinkModal';
+import EditJobModal from '@/components/jobs/EditJobModal';
+import AssignRecruitersModal from '@/components/jobs/AssignRecruitersModal';
 import {
   getJobAssignment,
-  setJobAssignment,
   CLIENT_SHARES_STORAGE_KEY,
   LEGACY_CLIENT_SHARES_KEY,
   isExcludedRecruiterName
@@ -27,11 +28,29 @@ interface JobWorker {
 
 interface JobItem {
   id: string;
+  jobCode?: string | null;
+  clientId?: string | null;
+  ownerId?: string | null;
   title: string;
+  position?: string;
   client: string;
   location: string;
   mode: string;
+  work_mode?: string;
   salary: string;
+  department?: string | null;
+  minExperience?: number | null;
+  maxExperience?: number | null;
+  openingsCount: number;
+  joinedCount: number;
+  submittedCount: number;
+  selectedCount: number;
+  closureProgress: number;
+  targetClosureDate?: string | null;
+  priority?: string;
+  mandatorySkills?: string[];
+  preferredSkills?: string[];
+  jd_text?: string | null;
   candidates: number;
   topScore: number | null;
   status: string;
@@ -216,22 +235,18 @@ export default function JobsPage() {
   const canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
   const [allJobs, setAllJobs] = useState<JobItem[]>([]);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'All' | 'MyJobs' | 'Active' | 'Draft' | 'Closed'>('All');
+  const [filter, setFilter] = useState<'All' | 'MyJobs' | 'Active' | 'Paused' | 'Draft' | 'Closed'>('All');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [isLoading, setIsLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [selectedJobForLink, setSelectedJobForLink] = useState<JobItem | null>(null);
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
+  const [editJobItem, setEditJobItem] = useState<JobItem | null>(null);
 
-  // Reassign TA Modal State
+  // Multi-Recruiter Allocation Modal State
   const [reassignModalOpen, setReassignModalOpen] = useState(false);
   const [reassignJobItem, setReassignJobItem] = useState<JobItem | null>(null);
-  const [selectedTaMember, setSelectedTaMember] = useState('');
-  const [selectedTaRole, setSelectedTaRole] = useState('Technical Recruiter');
-  const [isCustomTa, setIsCustomTa] = useState(false);
-  const [customTaName, setCustomTaName] = useState('');
-  const [customTaRole, setCustomTaRole] = useState('Technical Recruiter');
-  const [teamMembers, setTeamMembers] = useState<{ id: string; name: string; role: string; email?: string }[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -754,6 +769,8 @@ export default function JobsPage() {
         let normalizedStatus = 'Active';
         if (rawStatus === 'draft') {
           normalizedStatus = 'Draft';
+        } else if (rawStatus === 'paused') {
+          normalizedStatus = 'Paused';
         } else if (rawStatus === 'closed' || rawStatus === 'archived') {
           normalizedStatus = 'Closed';
         } else {
@@ -851,13 +868,40 @@ export default function JobsPage() {
         const apiCandCount = typeof j.candidatesCount === 'number' ? j.candidatesCount : (Array.isArray(j.candidates) ? j.candidates.length : (typeof j.candidates === 'number' ? j.candidates : 0));
         const finalCandidateCount = Math.max(apiCandCount, localCandCount);
 
+        const openingsCount = Math.max(1, Number(j.openingsCount || 1));
+        const joinedCount = Number(j.joinedCount || 0);
+        const submittedCount = Number(j.submittedCount || 0);
+        const selectedCount = Number(j.selectedCount || 0);
+        const closureProgress =
+          typeof j.closureProgress === 'number'
+            ? j.closureProgress
+            : Math.min(100, Math.round((joinedCount / openingsCount) * 100));
+
         return {
           id: String(j.id),
+          jobCode: j.jobCode || null,
+          clientId: j.clientId || null,
+          ownerId: j.ownerId || j.created_by || null,
           title: formatCleanPositionTitle(j.position || j.title),
+          position: j.position || j.title,
           client: j.client || j.company || 'Client Not Specified',
           location: j.location || 'Location Not Specified',
           mode: ['Remote', 'Hybrid', 'Onsite'].includes(normalizedMode) ? normalizedMode : 'Remote',
+          work_mode: j.work_mode || normalizedMode,
           salary: j.salary || 'Competitive',
+          department: j.department || null,
+          minExperience: j.minExperience ?? null,
+          maxExperience: j.maxExperience ?? null,
+          openingsCount,
+          joinedCount,
+          submittedCount,
+          selectedCount,
+          closureProgress,
+          targetClosureDate: j.targetClosureDate || null,
+          priority: j.priority || 'MEDIUM',
+          mandatorySkills: Array.isArray(j.mandatorySkills) ? j.mandatorySkills : [],
+          preferredSkills: Array.isArray(j.preferredSkills) ? j.preferredSkills : [],
+          jd_text: j.jd_text || j.description || null,
           candidates: finalCandidateCount,
           topScore: typeof j.topScore === 'number' ? j.topScore : (normalizedStatus === 'Active' ? 92 : null),
           status: normalizedStatus,
@@ -902,129 +946,45 @@ export default function JobsPage() {
     };
   }, [authLoading, user?.id, authToken]);
 
-  // Load genuine organization team members from backend and atsStore
-  useEffect(() => {
-    const fetchMembers = async () => {
-      const backendUrl = getResolvedBackendUrl();
-      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-
-      const memberMap = new Map<string, { id: string; name: string; role: string; email?: string }>();
-
-      // AtsStore recruiters
-      try {
-        atsStore.getRecruiters().forEach(r => {
-          if (!isExcludedRecruiterName(r.name) && r.name?.trim()) {
-            memberMap.set(r.name.toLowerCase().trim(), {
-              id: r.id,
-              name: r.name.trim(),
-              role: r.customRole || r.displayRole || 'Technical Recruiter',
-              email: r.email
-            });
-          }
-        });
-      } catch {}
-
-      try {
-        const res = await fetch(`${backendUrl}/users`, { headers });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.users)) {
-            data.users.forEach((u: any) => {
-              if (u.name && !isExcludedRecruiterName(u.name)) {
-                memberMap.set(u.name.toLowerCase().trim(), {
-                  id: u.id,
-                  name: u.name.trim(),
-                  role: u.customRole || u.role || 'Technical Recruiter',
-                  email: u.email
-                });
-              }
-            });
-          }
-        }
-      } catch {}
-
-      try {
-        const res = await fetch(`${backendUrl}/users/ta-members`, { headers });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.members)) {
-            data.members.forEach((m: any) => {
-              if (m.name && !isExcludedRecruiterName(m.name)) {
-                memberMap.set(m.name.toLowerCase().trim(), {
-                  id: m.id,
-                  name: m.name.trim(),
-                  role: m.role || 'Talent Acquisition',
-                  email: m.email
-                });
-              }
-            });
-          }
-        }
-      } catch {}
-
-      // Ensure current user is in team members list
-      const curName = user?.name || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_name') : null);
-      const curEmail = user?.email || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_email') : null);
-      if (curName && !isExcludedRecruiterName(curName)) {
-        memberMap.set(curName.toLowerCase().trim(), {
-          id: user?.id || 'current-user',
-          name: curName.trim(),
-          role: user?.role || 'Technical Recruiter',
-          email: curEmail || undefined
-        });
-      }
-
-      setTeamMembers(Array.from(memberMap.values()));
-    };
-
-    fetchMembers();
-  }, [user]);
-
   const handleOpenReassignModal = (job: JobItem) => {
     setReassignJobItem(job);
-    const currentName = job.assignedRecruiter || job.workedBy?.[0]?.name || '';
-    if (currentName && !isExcludedRecruiterName(currentName)) {
-      const match = teamMembers.find(m => m.name.toLowerCase().trim() === currentName.toLowerCase().trim());
-      if (match) {
-        setIsCustomTa(false);
-        setSelectedTaMember(match.name);
-        setSelectedTaRole(match.role);
-      } else {
-        setIsCustomTa(true);
-        setCustomTaName(currentName);
-        setCustomTaRole(job.workedBy?.[0]?.role || 'Technical Recruiter');
-      }
-    } else {
-      setIsCustomTa(false);
-      setSelectedTaMember(teamMembers[0]?.name || '');
-      setSelectedTaRole(teamMembers[0]?.role || 'Technical Recruiter');
-    }
     setReassignModalOpen(true);
   };
 
-  const handleConfirmReassign = () => {
-    if (!reassignJobItem) return;
-    const targetName = isCustomTa ? customTaName.trim() : selectedTaMember.trim();
-    const targetRole = isCustomTa ? (customTaRole.trim() || 'Technical Recruiter') : (selectedTaRole.trim() || 'Talent Acquisition Lead');
-    if (!targetName) return;
-
-    setJobAssignment({
-      jobId: reassignJobItem.id,
-      client: reassignJobItem.client,
-      title: reassignJobItem.title,
-      assignedRecruiter: targetName,
-      role: targetRole,
-      assignedBy: user?.name || 'Administrator'
-    });
-
+  const handleDuplicateJob = async (id: string, title: string) => {
     try {
-      atsStore.reassignJob(reassignJobItem.id, targetName, user?.name || 'Administrator', targetRole);
-    } catch {}
-
-    setReassignModalOpen(false);
-    showToast(`✓ Assigned ${reassignJobItem.title} to ${targetName}`);
-    fetchJobs();
+      setDuplicatingId(id);
+      const backendUrl = getResolvedBackendUrl();
+      const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      let res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(id)}/duplicate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ status: 'draft' }),
+      }).catch(() => null);
+      if (backendUrl !== '/api' && (!res || !res.ok)) {
+        res = await fetch(`/api/jobs/${encodeURIComponent(id)}/duplicate`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ status: 'draft' }),
+        }).catch(() => null);
+      }
+      if (!res || !res.ok) {
+        throw new Error('Failed to duplicate job');
+      }
+      const data = await res.json().catch(() => ({}));
+      showToast(`Duplicated "${title}" as ${data?.job?.jobCode || 'Draft Copy'}`);
+      await fetchJobs();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not duplicate job');
+    } finally {
+      setDuplicatingId(null);
+    }
   };
 
   const handleDeleteJob = async (id: string, title: string) => {
@@ -1067,7 +1027,7 @@ export default function JobsPage() {
     }
   };
 
-  const handleStatusChange = async (id: string, newStatus: 'Active' | 'Draft' | 'Closed') => {
+  const handleStatusChange = async (id: string, newStatus: 'Active' | 'Paused' | 'Draft' | 'Closed') => {
     // 1. Optimistic UI update
     setAllJobs(prev => prev.map(j => j.id === id ? { ...j, status: newStatus } : j));
 
@@ -1084,23 +1044,38 @@ export default function JobsPage() {
       } catch (e) {}
     }
 
-    // 3. atsStore sync
+    // 3. atsStore sync (supports Active | Draft | Closed cleanly)
     try {
-      atsStore.updateJobStatus(id, newStatus, 'Recruiter Member', 'MEMBER');
+      const storeStatus = newStatus === 'Paused' ? 'Draft' : newStatus;
+      atsStore.updateJobStatus(id, storeStatus, 'Recruiter Member', 'MEMBER');
     } catch (e) {}
 
-    // 4. Backend PUT sync
+    // 4. Backend PATCH /status sync with /api fallback
     try {
       const backendUrl = getResolvedBackendUrl();
       const token = authToken || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
-      await fetch(`${backendUrl}/jobs/${id}`, {
-        method: 'PUT',
+      const res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ status: newStatus.toLowerCase() })
-      });
+      }).catch(() => null);
+      if (backendUrl !== '/api' && (!res || !res.ok)) {
+        await fetch(`/api/jobs/${encodeURIComponent(id)}/status`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({ status: newStatus.toLowerCase() })
+        }).catch(() => null);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('tasknera_portal_sync'));
+      }
+      showToast(`Job status changed to ${newStatus}`);
     } catch (e) {
       console.warn('Backend status update warning:', e);
     }
@@ -1131,6 +1106,7 @@ export default function JobsPage() {
       j.title.toLowerCase().includes(q) ||
       j.client.toLowerCase().includes(q) ||
       j.location.toLowerCase().includes(q) ||
+      (j.jobCode && j.jobCode.toLowerCase().includes(q)) ||
       (j.workedBy && j.workedBy.some(w => w.name.toLowerCase().includes(q))) ||
       (j.assignedRecruiter && j.assignedRecruiter.toLowerCase().includes(q));
 
@@ -1149,6 +1125,7 @@ export default function JobsPage() {
     All: allJobs.length,
     MyJobs: myJobsCount,
     Active: allJobs.filter(j => j.status === 'Active').length,
+    Paused: allJobs.filter(j => j.status === 'Paused').length,
     Draft: allJobs.filter(j => j.status === 'Draft').length,
     Closed: allJobs.filter(j => j.status === 'Closed').length,
   };
@@ -1226,11 +1203,12 @@ export default function JobsPage() {
           </div>
 
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
-            <div className="flex items-center gap-1 bg-[#F8FAFC] p-1 rounded-xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-1 bg-[#F8FAFC] p-1 rounded-xl border border-slate-200">
               {([
                 { key: 'All', label: 'All Jobs' },
                 { key: 'MyJobs', label: 'Assigned to Me' },
                 { key: 'Active', label: 'Active' },
+                { key: 'Paused', label: 'Paused' },
                 { key: 'Draft', label: 'Draft' },
                 { key: 'Closed', label: 'Closed' },
               ] as const).map(tab => (
@@ -1285,10 +1263,10 @@ export default function JobsPage() {
               <table className="w-full text-left">
                 <thead>
                   <tr className="border-b border-slate-200 bg-[#F1F5F9] text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                    <th className="px-6 py-4">Position Title</th>
-                    <th className="px-4 py-4">Assigned TA</th>
+                    <th className="px-6 py-4">Job / Position</th>
+                    <th className="px-4 py-4">Assigned Recruiters</th>
                     <th className="px-4 py-4 hidden lg:table-cell">Compensation</th>
-                    <th className="px-4 py-4 text-center">Work Mode</th>
+                    <th className="px-4 py-4 text-center">Vacancies</th>
                     <th className="px-4 py-4 text-center">Applicants</th>
                     <th className="px-4 py-4 text-center">Status</th>
                     <th className="px-6 py-4 text-right">Actions</th>
@@ -1298,10 +1276,19 @@ export default function JobsPage() {
                   {filtered.map(j => (
                     <tr key={j.id} className="hover:bg-slate-50/50 transition-colors">
                       <td className="px-6 py-4">
-                        <Link href={`/jobs/${j.id}/requirements`} className="text-sm font-bold text-[#1E293B] group-hover:text-brand-orange transition-colors">
-                          {j.title}
-                        </Link>
-                        <div className="text-xs text-slate-500 mt-0.5">{j.client} • {j.location}</div>
+                        <div className="flex items-center gap-2">
+                          {j.jobCode && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono font-bold text-slate-600 shrink-0">
+                              {j.jobCode}
+                            </span>
+                          )}
+                          <Link href={`/jobs/${j.id}`} className="text-sm font-bold text-[#1E293B] hover:text-brand-orange transition-colors">
+                            {j.title}
+                          </Link>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {j.client} • {j.location} • <span className="font-semibold">{j.mode}</span>
+                        </div>
                       </td>
                       <td className="px-4 py-4">
                         <div className="flex items-center gap-2 group/ta">
@@ -1310,7 +1297,7 @@ export default function JobsPage() {
                             type="button"
                             onClick={() => handleOpenReassignModal(j)}
                             className="opacity-0 group-hover/ta:opacity-100 p-1 text-slate-400 hover:text-brand-orange hover:bg-orange-50 rounded-lg transition-all cursor-pointer shrink-0"
-                            title="Assign / Reassign TA"
+                            title="Assign Multiple Recruiters"
                           >
                             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -1320,17 +1307,12 @@ export default function JobsPage() {
                       </td>
                       <td className="px-4 py-4 hidden lg:table-cell">
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
-                          <svg className="w-3 h-3 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                           {j.salary}
                         </span>
                       </td>
                       <td className="px-4 py-4 text-center">
-                        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${modeColors[j.mode] || modeColors.Remote}`}>
-                          {j.mode === 'Remote' && <span className="w-1.5 h-1.5 rounded-full bg-blue-500 inline-block" />}
-                          {j.mode === 'Hybrid' && <span className="w-1.5 h-1.5 rounded-full bg-purple-500 inline-block" />}
-                          {j.mode === 'Onsite' && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block" />}
-                          {j.mode}
-                        </span>
+                        <div className="text-xs font-bold text-slate-800">{j.joinedCount}/{j.openingsCount}</div>
+                        <div className="text-[10px] text-slate-400">{j.closureProgress}% filled</div>
                       </td>
                       <td className="px-4 py-4 text-center">
                         <span className="font-bold text-[#1E293B]">{j.candidates}</span>
@@ -1339,16 +1321,19 @@ export default function JobsPage() {
                         <div className="relative inline-block">
                           <select
                             value={j.status}
-                            onChange={(e) => handleStatusChange(j.id, e.target.value as 'Active' | 'Draft' | 'Closed')}
+                            onChange={(e) => handleStatusChange(j.id, e.target.value as 'Active' | 'Paused' | 'Draft' | 'Closed')}
                             className={`text-xs font-bold px-2.5 py-1 rounded-full border cursor-pointer appearance-none pr-6 transition-all focus:outline-none focus:ring-2 focus:ring-brand-orange/30 shadow-2xs ${
                               j.status === 'Active'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                : j.status === 'Paused'
+                                ? 'bg-amber-50 text-amber-800 border-amber-300'
                                 : j.status === 'Draft'
-                                ? 'bg-amber-50 text-amber-700 border-amber-300'
-                                : 'bg-slate-100 text-slate-600 border-slate-300'
+                                ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                : 'bg-rose-50 text-rose-700 border-rose-300'
                             }`}
                           >
                             <option value="Active">● Active</option>
+                            <option value="Paused">● Paused</option>
                             <option value="Draft">● Draft</option>
                             <option value="Closed">● Closed</option>
                           </select>
@@ -1358,23 +1343,27 @@ export default function JobsPage() {
                         </div>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedJobForLink(j);
-                              setIsLinkModalOpen(true);
-                            }}
-                            className="p-1.5 text-slate-500 hover:text-brand-orange bg-slate-100 hover:bg-orange-50 rounded-xl transition-all"
-                            title="Candidate Application Link"
+                            onClick={() => setEditJobItem(j)}
+                            className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer"
+                            title="Edit Job"
                           >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-                            </svg>
+                            Edit
                           </button>
-                          <Link href={`/jobs/${j.id}/requirements`} className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Criteria</Link>
+                          <button
+                            type="button"
+                            disabled={duplicatingId === j.id}
+                            onClick={() => handleDuplicateJob(j.id, j.title)}
+                            className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer disabled:opacity-40"
+                            title="Duplicate Job"
+                          >
+                            {duplicatingId === j.id ? '...' : 'Copy'}
+                          </button>
+                          <Link href={`/jobs/${j.id}`} className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Details</Link>
                           <Link href={`/jobs/${j.id}/candidates`} className="px-3 py-1.5 text-xs font-bold text-white bg-brand-orange hover:bg-brand-orange-hover rounded-xl transition-all">Evaluate</Link>
-                          <button onClick={() => handleDeleteJob(j.id, j.title)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
+                          <button onClick={() => handleDeleteJob(j.id, j.title)} disabled={deletingId === j.id} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer">
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                           </button>
                         </div>
@@ -1391,30 +1380,44 @@ export default function JobsPage() {
               <div key={j.id} className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm hover:shadow-md transition-all flex flex-col relative group">
                 <div>
                   <div className="flex items-start justify-between gap-3 mb-3">
-                    <div className="relative inline-block">
-                      <select
-                        value={j.status}
-                        onChange={(e) => handleStatusChange(j.id, e.target.value as 'Active' | 'Draft' | 'Closed')}
-                        className={`text-xs font-bold px-2.5 py-1 rounded-full border cursor-pointer appearance-none pr-6 transition-all focus:outline-none focus:ring-2 focus:ring-brand-orange/30 shadow-2xs ${
-                          j.status === 'Active'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                            : j.status === 'Draft'
-                            ? 'bg-amber-50 text-amber-700 border-amber-300'
-                            : 'bg-slate-100 text-slate-600 border-slate-300'
-                        }`}
-                      >
-                        <option value="Active">● Active</option>
-                        <option value="Draft">● Draft</option>
-                        <option value="Closed">● Closed</option>
-                      </select>
-                      <svg className="w-3 h-3 text-current absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-                      </svg>
+                    <div className="flex items-center gap-2">
+                      {j.jobCode && (
+                        <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px] font-mono font-bold">
+                          {j.jobCode}
+                        </span>
+                      )}
+                      <div className="relative inline-block">
+                        <select
+                          value={j.status}
+                          onChange={(e) => handleStatusChange(j.id, e.target.value as 'Active' | 'Paused' | 'Draft' | 'Closed')}
+                          className={`text-xs font-bold px-2.5 py-1 rounded-full border cursor-pointer appearance-none pr-6 transition-all focus:outline-none focus:ring-2 focus:ring-brand-orange/30 shadow-2xs ${
+                            j.status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                              : j.status === 'Paused'
+                              ? 'bg-amber-50 text-amber-800 border-amber-300'
+                              : j.status === 'Draft'
+                              ? 'bg-slate-100 text-slate-700 border-slate-300'
+                              : 'bg-rose-50 text-rose-700 border-rose-300'
+                          }`}
+                        >
+                          <option value="Active">● Active</option>
+                          <option value="Paused">● Paused</option>
+                          <option value="Draft">● Draft</option>
+                          <option value="Closed">● Closed</option>
+                        </select>
+                        <svg className="w-3 h-3 text-current absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </div>
                     </div>
-                    <button onClick={() => handleDeleteJob(j.id, j.title)} className="p-1 text-slate-400 hover:text-rose-600 rounded-md transition-colors"><svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg></button>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => setEditJobItem(j)} className="px-2 py-1 text-[11px] font-bold text-slate-600 hover:text-brand-orange bg-slate-100 rounded-lg cursor-pointer">Edit</button>
+                      <button type="button" onClick={() => handleDuplicateJob(j.id, j.title)} className="px-2 py-1 text-[11px] font-bold text-slate-600 hover:text-brand-orange bg-slate-100 rounded-lg cursor-pointer">Copy</button>
+                      <button onClick={() => handleDeleteJob(j.id, j.title)} className="p-1 text-slate-400 hover:text-rose-600 rounded-md transition-colors cursor-pointer"><svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg></button>
+                    </div>
                   </div>
 
-                  <Link href={`/jobs/${j.id}/requirements`} className="text-base font-bold text-[#1E293B] hover:text-brand-orange transition-colors">
+                  <Link href={`/jobs/${j.id}`} className="text-base font-bold text-[#1E293B] hover:text-brand-orange transition-colors">
                     {j.title}
                   </Link>
                   <p className="text-xs text-slate-500 mt-1 mb-4">{j.client} • {j.location}</p>
@@ -1423,6 +1426,10 @@ export default function JobsPage() {
                     <div>
                       <div className="text-[10px] uppercase font-bold text-slate-500">Applicants</div>
                       <div className="text-sm font-extrabold text-[#1E293B]">{j.candidates}</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-[10px] uppercase font-bold text-slate-500">Vacancies</div>
+                      <div className="text-sm font-extrabold text-slate-800">{j.joinedCount}/{j.openingsCount}</div>
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] uppercase font-bold text-slate-500">Top Match</div>
@@ -1441,7 +1448,7 @@ export default function JobsPage() {
                         type="button"
                         onClick={() => handleOpenReassignModal(j)}
                         className="p-1 text-slate-400 hover:text-brand-orange hover:bg-orange-50 rounded-lg transition-all cursor-pointer"
-                        title="Assign / Reassign TA"
+                        title="Assign Multiple Recruiters"
                       >
                         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -1465,7 +1472,7 @@ export default function JobsPage() {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                     </svg>
                   </button>
-                  <Link href={`/jobs/${j.id}/requirements`} className="flex-1 text-center py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Criteria</Link>
+                  <Link href={`/jobs/${j.id}`} className="flex-1 text-center py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all">Details</Link>
                   <Link href={`/jobs/${j.id}/candidates`} className="flex-1 text-center py-2 text-xs font-bold text-white bg-brand-orange hover:bg-brand-orange-hover rounded-xl transition-all shadow-orange">Evaluate</Link>
                 </div>
               </div>
@@ -1498,129 +1505,30 @@ export default function JobsPage() {
           jobTitle={selectedJobForLink?.title || 'Job Requisition'}
         />
 
-        {/* Modal: Assign / Reassign TA */}
-        {reassignModalOpen && reassignJobItem && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs overflow-y-auto">
-            <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150">
-              {/* Header */}
-              <div className="px-6 py-5 border-b border-slate-100 bg-[#F8FAFC] flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-brand-orange">Requisition Assignment</div>
-                  <h3 className="text-base font-extrabold text-[#101828]">Assign Talent Acquisition Lead</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setReassignModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-white hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
+        <EditJobModal
+          isOpen={Boolean(editJobItem)}
+          onClose={() => setEditJobItem(null)}
+          job={editJobItem}
+          token={authToken}
+          onSaved={() => {
+            showToast('Job requisition updated successfully');
+            fetchJobs();
+          }}
+        />
 
-              {/* Body */}
-              <div className="p-6 space-y-4">
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-                  <div className="text-xs font-bold text-slate-800">{reassignJobItem.title}</div>
-                  <div className="text-[11px] text-slate-500">{reassignJobItem.client} • {reassignJobItem.location}</div>
-                  <div className="mt-2 text-[11px] text-slate-600 flex items-center gap-1.5">
-                    <span className="text-slate-400">Current Lead:</span>
-                    <span className="font-bold text-slate-800">{reassignJobItem.assignedRecruiter || 'Unassigned'}</span>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-800">
-                      Assign To Organization Member <span className="text-brand-orange">*</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomTa(!isCustomTa)}
-                      className="text-[11px] font-bold text-brand-orange hover:underline cursor-pointer"
-                    >
-                      {isCustomTa ? '← Choose from Organization List' : '+ Enter Custom Member Name'}
-                    </button>
-                  </div>
-
-                  {!isCustomTa ? (
-                    <select
-                      value={selectedTaMember}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setSelectedTaMember(val);
-                        const match = teamMembers.find(m => m.name === val);
-                        if (match) setSelectedTaRole(match.role);
-                      }}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 outline-none focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/20 cursor-pointer"
-                    >
-                      <option value="" disabled>-- Select Organization Member --</option>
-                      {teamMembers.map(m => (
-                        <option key={m.id || m.name} value={m.name}>
-                          {m.name} — {m.role} {m.email ? `(${m.email})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl border border-orange-200 bg-orange-50/40">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                          Member Full Name <span className="text-brand-orange">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={customTaName}
-                          onChange={e => setCustomTaName(e.target.value)}
-                          placeholder="e.g. Sarah Jenkins"
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-brand-orange"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                          Role / Title
-                        </label>
-                        <input
-                          type="text"
-                          value={customTaRole}
-                          onChange={e => setCustomTaRole(e.target.value)}
-                          placeholder="e.g. Technical Recruiter"
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-brand-orange"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-900 flex items-start gap-2">
-                  <svg className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  <span>
-                    Deterministic assignment: This member will be set as the Assigned TA across all portals, audit trails, and client delivery reports.
-                  </span>
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="px-6 py-4 border-t border-slate-100 bg-[#F8FAFC] flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setReassignModalOpen(false)}
-                  className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmReassign}
-                  disabled={isCustomTa ? !customTaName.trim() : !selectedTaMember.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-brand-orange px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-orange-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  Confirm Assignment
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <AssignRecruitersModal
+          isOpen={reassignModalOpen && Boolean(reassignJobItem)}
+          onClose={() => setReassignModalOpen(false)}
+          jobId={reassignJobItem?.id || ''}
+          jobTitle={reassignJobItem?.title || ''}
+          clientName={reassignJobItem?.client || ''}
+          initialOwnerId={reassignJobItem?.ownerId}
+          token={authToken}
+          onSaved={() => {
+            showToast(`Updated recruiter allocation for ${reassignJobItem?.title || 'job'}`);
+            fetchJobs();
+          }}
+        />
 
         {/* Global Toast Notification */}
         {toastMessage && (

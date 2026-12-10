@@ -5,6 +5,7 @@ import { AuthRequest, UserRole, invalidateAuthCache } from '../middleware/authMi
 import { checkUserQuota, getOrganizationQuota, changeSubscriptionPlan } from '../services/organizationService';
 import { getRecruiterPerformance, getAllRecruitersPerformance } from '../services/recruiterPerformanceService';
 import { buildOrgFilter, isSuperAdminUser } from '../utils/orgUtils';
+import { recordActivityLog } from '../services/activityHistoryService';
 
 const AUDIT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1050,11 +1051,55 @@ export const deleteUser = async (req: AuthRequest, res: Response): Promise<void>
       data: { assignedToUserId: null }
     }).catch(() => null);
 
+    // Reassign or clear remaining Restrict/Recruiter references before removing User
+    await prisma.task.updateMany({
+      where: { createdById: userId },
+      data: { createdById: fallbackOwnerId }
+    }).catch(() => null);
+
+    await prisma.task.updateMany({
+      where: { assignedToId: userId },
+      data: { assignedToId: null }
+    }).catch(() => null);
+
+    await prisma.bulkUploadBatch.updateMany({
+      where: { uploadedBy: userId },
+      data: { uploadedBy: fallbackOwnerId }
+    }).catch(() => null);
+
+    await prisma.clientCandidateShare.updateMany({
+      where: { createdBy: userId },
+      data: { createdBy: fallbackOwnerId }
+    }).catch(() => null);
+
+    await prisma.jobRecruiter.deleteMany({
+      where: { userId }
+    }).catch(() => null);
+
+    await prisma.jobRecruiter.updateMany({
+      where: { assignedById: userId },
+      data: { assignedById: null }
+    }).catch(() => null);
+
     // Nullify audit log user references if any
     await (prisma as any).auditLog?.updateMany({
       where: { userId },
       data: { userId: null }
     }).catch(() => null);
+
+    if (targetUser.organizationId) {
+      await recordActivityLog({
+        organizationId: targetUser.organizationId,
+        actorId: AUDIT_UUID_REGEX.test(String(req.user.userId || '')) ? req.user.userId : null,
+        actorEmail: req.user.email || null,
+        actorRole: req.user.role || null,
+        action: 'DELETE_USER',
+        entityType: 'User',
+        entityId: String(userId),
+        summary: `Removed member ${targetUser.name || targetUser.email} and preserved company records`,
+        changes: { deletedUserEmail: targetUser.email, role: targetUser.role, reassignedTo: fallbackOwnerId },
+      });
+    }
 
     if (AUDIT_UUID_REGEX.test(String(targetUser.organizationId || ''))) {
       await (prisma as any).auditLog?.create({

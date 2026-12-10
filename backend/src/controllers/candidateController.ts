@@ -49,9 +49,15 @@ import {
   isJdAlreadyEvaluated,
   markJdAsConsumed,
 } from '../services/organizationService';
+import {
+  extractCompensationAndNoticeFromText,
+  generateNextCandidateCode,
+  parseNoticePeriodDays,
+} from './candidateDatabaseController';
 
 export interface CandidateRecord extends CandidateParsedProfile {
   id: string;
+  candidateCode?: string;
   jobId: string;
   organizationId?: string;
   fileName: string;
@@ -64,6 +70,22 @@ export interface CandidateRecord extends CandidateParsedProfile {
   uploadedByName?: string;
   isDuplicate?: boolean;
   source?: string;
+  currentCtc?: string;
+  expectedCtc?: string;
+  noticePeriod?: string;
+  noticePeriodDays?: number | null;
+  linkedinUrl?: string;
+  isBlacklisted?: boolean;
+  applicationsCount?: number;
+  applicationsSummary?: Array<{
+    applicationId?: string;
+    jobId: string;
+    jobTitle?: string;
+    clientName?: string;
+    stage: string;
+    currentStage?: string;
+    matchScore?: number | null;
+  }>;
   matchScore?: number;
   atsScore?: number;
   processingStage?: ProcessingStage;
@@ -420,11 +442,30 @@ export function mapDbCandidateToRecord(c: any, defaultJobId?: string): Candidate
     : (effectiveYears !== undefined && effectiveYears > 0 ? `${effectiveYears} yrs` : (totalExp || (experience.length ? `${experience.length} yrs` : '0 yrs')));
   return {
     id: c.id,
+    candidateCode: c.candidateCode || undefined,
     jobId: associatedJobId,
     name: cleanName,
     email: c.email || '',
     phone: c.phone || '',
     location: location || '',
+    currentCtc: c.currentCtc || '',
+    expectedCtc: c.expectedCtc || '',
+    noticePeriod: c.noticePeriod || '',
+    noticePeriodDays: c.noticePeriodDays ?? null,
+    linkedinUrl: c.linkedinUrl || '',
+    isBlacklisted: Boolean(c.isBlacklisted),
+    applicationsCount: Array.isArray(c.applications) ? c.applications.length : 0,
+    applicationsSummary: Array.isArray(c.applications)
+      ? c.applications.map((a: any) => ({
+          applicationId: a.id,
+          jobId: a.job_id,
+          jobTitle: a.job?.position || undefined,
+          clientName: a.job?.client || undefined,
+          stage: a.currentStage || a.stage || 'SCREENING',
+          currentStage: a.currentStage || a.stage || 'SCREENING',
+          matchScore: typeof a.match_score === 'number' ? Math.round(a.match_score) : null,
+        }))
+      : [],
     totalExperience: finalExpString,
     totalExperienceMonths: effectiveMonths > 0 ? effectiveMonths : undefined,
     totalExperienceYears: effectiveYears,
@@ -518,36 +559,126 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       internalOrgIds.includes(orgId) ? { in: internalOrgIds } : orgId;
 
     const searchQuery = String(req.query.search || '').trim();
+    const nameFilter = String(req.query.name || '').trim();
+    const phoneFilter = String(req.query.phone || '').trim();
+    const emailFilter = String(req.query.email || '').trim();
+    const skillsFilter = String(req.query.skills || req.query.skill || '').trim();
+    const locationFilter = String(req.query.location || '').trim();
+    const jobIdFilter = String(req.query.jobId || '').trim();
+    const recruiterFilter = String(req.query.recruiterId || req.query.recruiter || '').trim();
+    const sourceFilter = String(req.query.source || '').trim();
+    const hasSpecificFilter = Boolean(
+      searchQuery ||
+      nameFilter ||
+      phoneFilter ||
+      emailFilter ||
+      skillsFilter ||
+      locationFilter ||
+      jobIdFilter ||
+      recruiterFilter ||
+      sourceFilter
+    );
+
     const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '250'), 10) || 250, 1), 500);
     const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
     let dbQueryFailed = false;
     let totalCount = 0;
 
     try {
+      const andConditions: any[] = [];
       const poolWhere: any = {};
       if (!isSuperAdmin) {
         poolWhere.organizationId = buildOrgFilter(userOrgId);
-        if (!isClientAdmin && currentUserId) {
-          poolWhere.created_by = currentUserId;
-        }
       } else if (req.query.organizationId) {
         poolWhere.organizationId = String(req.query.organizationId);
       }
+
       if (searchQuery) {
-        poolWhere.OR = [
-          { name: { contains: searchQuery, mode: 'insensitive' } },
-          { email: { contains: searchQuery, mode: 'insensitive' } },
-          { current_title: { contains: searchQuery, mode: 'insensitive' } },
-          { location: { contains: searchQuery, mode: 'insensitive' } },
-        ];
+        andConditions.push({
+          OR: [
+            { name: { contains: searchQuery, mode: 'insensitive' } },
+            { candidateCode: { contains: searchQuery, mode: 'insensitive' } },
+            { email: { contains: searchQuery, mode: 'insensitive' } },
+            { phone: { contains: searchQuery } },
+            { current_title: { contains: searchQuery, mode: 'insensitive' } },
+            { current_company: { contains: searchQuery, mode: 'insensitive' } },
+            { location: { contains: searchQuery, mode: 'insensitive' } },
+            { skills: { some: { skill: { contains: searchQuery, mode: 'insensitive' } } } },
+          ],
+        });
       }
-      poolWhere.NOT = [
-        ...(poolWhere.NOT || []),
-        { email: { contains: 'harsh', mode: 'insensitive' } },
-        { name: { contains: 'harsh', mode: 'insensitive' } },
-        { email: { contains: 'aditya', mode: 'insensitive' } },
-        { name: { contains: 'aditya', mode: 'insensitive' } }
-      ];
+      if (nameFilter) {
+        andConditions.push({
+          OR: [
+            { name: { contains: nameFilter, mode: 'insensitive' } },
+            { candidateCode: { contains: nameFilter, mode: 'insensitive' } },
+          ],
+        });
+      }
+      if (emailFilter) {
+        andConditions.push({
+          OR: [
+            { email: { contains: emailFilter, mode: 'insensitive' } },
+            { normalizedEmail: { contains: emailFilter.toLowerCase() } },
+          ],
+        });
+      }
+      if (phoneFilter) {
+        const phoneDigits = phoneFilter.replace(/[^0-9]/g, '');
+        andConditions.push({
+          OR: [
+            { phone: { contains: phoneFilter } },
+            ...(phoneDigits.length >= 3 ? [{ normalizedPhone: { contains: phoneDigits } }] : []),
+          ],
+        });
+      }
+      if (locationFilter) {
+        andConditions.push({ location: { contains: locationFilter, mode: 'insensitive' } });
+      }
+      if (skillsFilter) {
+        const skillTerms = skillsFilter.split(',').map((s) => s.trim()).filter(Boolean);
+        for (const term of skillTerms) {
+          andConditions.push({
+            OR: [
+              { skills: { some: { skill: { contains: term, mode: 'insensitive' } } } },
+              { raw_text: { contains: term, mode: 'insensitive' } },
+            ],
+          });
+        }
+      }
+      if (jobIdFilter && jobIdFilter !== 'all') {
+        andConditions.push({
+          OR: [
+            { job_id: jobIdFilter },
+            { applications: { some: { job_id: jobIdFilter, status: { not: 'archived_orphan' } } } },
+          ],
+        });
+      }
+      if (recruiterFilter && recruiterFilter !== 'all') {
+        if (isUuid(recruiterFilter)) {
+          andConditions.push({
+            OR: [
+              { created_by: recruiterFilter },
+              { applications: { some: { assignedRecruiterId: recruiterFilter } } },
+            ],
+          });
+        } else {
+          andConditions.push({
+            OR: [
+              { user: { name: { contains: recruiterFilter, mode: 'insensitive' } } },
+              { user: { email: { contains: recruiterFilter, mode: 'insensitive' } } },
+            ],
+          });
+        }
+      }
+      if (sourceFilter && sourceFilter !== 'all') {
+        andConditions.push({ source: { equals: sourceFilter, mode: 'insensitive' } });
+      }
+
+      if (andConditions.length > 0) {
+        poolWhere.AND = andConditions;
+      }
+
       const [candidatesFromDb, dbTotal] = await Promise.all([
         prisma.candidate.findMany({
           where: poolWhere,
@@ -555,14 +686,22 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           skip: (pageParam - 1) * limitParam,
           select: {
             id: true,
+            candidateCode: true,
             job_id: true,
             name: true,
             email: true,
             phone: true,
             location: true,
             total_experience: true,
+            relevant_experience: true,
             current_title: true,
             current_company: true,
+            currentCtc: true,
+            expectedCtc: true,
+            noticePeriod: true,
+            noticePeriodDays: true,
+            linkedinUrl: true,
+            isBlacklisted: true,
             summary: true,
             resume_file_url: true,
             file_hash: true,
@@ -609,12 +748,19 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
               }
             },
             applications: {
+              where: { status: { not: 'archived_orphan' } },
               orderBy: { updated_at: 'desc' as const },
-              take: 1,
+              take: 10,
               select: {
+                id: true,
+                job_id: true,
                 match_score: true,
                 stage: true,
-                status: true
+                currentStage: true,
+                status: true,
+                job: {
+                  select: { id: true, position: true, client: true }
+                }
               }
             }
           } as any,
@@ -632,7 +778,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       console.warn('[Talent Pool Candidates] Database query fallback to memory/persistent store:', dbErr);
     }
 
-    // Combine candidates across DB and memory stores (only read legacy JSON file if DB query failed)
+    // Combine candidates across DB and memory stores (only read legacy/memory stores if DB failed or unfiltered page 1)
     const combinedMap = new Map<string, CandidateRecord>();
     for (const c of dbCandidates) {
       combinedMap.set(c.id, c);
@@ -649,27 +795,23 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       }
     }
 
-    // Include in-memory CANDIDATE_STORE candidates across all jobs and pool
-    for (const [jId, list] of CANDIDATE_STORE.entries()) {
-      for (const c of list) {
-        if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-        if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
-        if (!combinedMap.has(c.id)) {
-          combinedMap.set(c.id, c);
-        }
-      }
-    }
-
-      // Skip in-memory extras if paginated search is already returned from DB cleanly
-      if (!searchQuery && pageParam === 1) {
-        for (const c of GLOBAL_CANDIDATES.values()) {
-          if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-          if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
+    if (!hasSpecificFilter && pageParam === 1) {
+      for (const [, list] of CANDIDATE_STORE.entries()) {
+        for (const c of list) {
+          if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
           if (!combinedMap.has(c.id)) {
             combinedMap.set(c.id, c);
           }
         }
       }
+
+      for (const c of GLOBAL_CANDIDATES.values()) {
+        if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
+        if (!combinedMap.has(c.id)) {
+          combinedMap.set(c.id, c);
+        }
+      }
+    }
 
     const rawList = Array.from(combinedMap.values());
     const seenKeys = new Set<string>();
@@ -1602,16 +1744,30 @@ export async function evaluateAndEnrichCandidateRecord(
 
       const targetId = candidateRecord.id;
       if (targetJob?.id && targetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
-        await prisma.candidateApplication.upsert({
+        const jobOrg = targetJob.organizationId || (req as any).user?.organizationId || 'org-tasknera';
+        const upsertedApp = await prisma.candidateApplication.upsert({
           where: {
             job_id_candidate_id: {
               job_id: targetJob.id,
               candidate_id: targetId
             }
           },
-          update: { match_score: finalScore, status: 'active' },
-          create: { job_id: targetJob.id, candidate_id: targetId, stage: 'SCREENING', match_score: finalScore, status: 'active' }
+          update: { organizationId: jobOrg, match_score: finalScore, status: 'active' },
+          create: {
+            organizationId: jobOrg,
+            job_id: targetJob.id,
+            candidate_id: targetId,
+            stage: 'SCREENING',
+            match_score: finalScore,
+            status: 'active'
+          }
         }).catch(() => null);
+        if (upsertedApp && candUuid) {
+          await prisma.evaluation.updateMany({
+            where: { candidateId: candUuid, jobId: targetJob.id, applicationId: null },
+            data: { applicationId: upsertedApp.id },
+          }).catch(() => null);
+        }
       }
 
       // Record JD consumption in audit log (at least 1 CV evaluated against this JD)
@@ -2475,6 +2631,14 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           : cleanFileNameForDisplay(fileName);
 
         let finalDbId = dbCandidateId || candidateId;
+        let assignedCode: string | undefined;
+        const uploadSource = String(req.body?.source || (jobId === 'pool' ? 'resume_upload' : 'bulk_upload')).trim();
+        const extractedComp = extractCompensationAndNoticeFromText(rawText);
+        const curCtc = String(req.body?.currentCtc || '').trim() || extractedComp.currentCtc;
+        const expCtc = String(req.body?.expectedCtc || '').trim() || extractedComp.expectedCtc;
+        const nPeriod = String(req.body?.noticePeriod || '').trim() || extractedComp.noticePeriod;
+        const nDays = parseNoticePeriodDays(nPeriod) ?? extractedComp.noticePeriodDays;
+
         if (defaultUserId) {
           const resolution = await resolveOrCreateCandidateInDb({
             organizationId: userOrgId,
@@ -2484,13 +2648,29 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
             fileHash,
             fileMd5,
             fileName,
-            source: 'bulk_upload',
+            source: uploadSource,
             profile: structuredProfile,
             rawText,
             processingStage: 'extracted',
           });
 
           finalDbId = resolution.candidate.id;
+          assignedCode = resolution.candidate.candidateCode || undefined;
+
+          if (!assignedCode || curCtc || expCtc || nPeriod) {
+            if (!assignedCode) {
+              assignedCode = await generateNextCandidateCode(userOrgId);
+            }
+            await prisma.candidate.update({
+              where: { id: finalDbId },
+              data: {
+                ...(resolution.candidate.candidateCode ? {} : { candidateCode: assignedCode }),
+                ...(curCtc && !resolution.candidate.currentCtc ? { currentCtc: curCtc } : {}),
+                ...(expCtc && !resolution.candidate.expectedCtc ? { expectedCtc: expCtc } : {}),
+                ...(nPeriod && !resolution.candidate.noticePeriod ? { noticePeriod: nPeriod, noticePeriodDays: nDays } : {}),
+              },
+            }).catch(() => null);
+          }
 
           if (resolution.isDuplicateInTargetJob) {
             const dupRecord: CandidateRecord = {
@@ -2528,10 +2708,15 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         const uploaderId = actualUser || defaultUserId || undefined;
         const newRecord: CandidateRecord = {
           id: finalDbId,
+          candidateCode: assignedCode,
           jobId,
           organizationId: userOrgId,
           ...structuredProfile,
           name: resolvedNameFallback,
+          currentCtc: curCtc || undefined,
+          expectedCtc: expCtc || undefined,
+          noticePeriod: nPeriod || undefined,
+          noticePeriodDays: nDays,
           processingStage: 'extracted',
           fileName,
           fileSize,
@@ -2539,7 +2724,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           uploadedAt: new Date().toISOString(),
           uploadedBy: uploaderId,
           createdBy: uploaderId,
-          source: 'bulk_upload',
+          source: uploadSource,
         };
 
         if (file.buffer) {

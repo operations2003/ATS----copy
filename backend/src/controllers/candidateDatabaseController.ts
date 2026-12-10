@@ -1,0 +1,928 @@
+import crypto from 'crypto';
+import { Response } from 'express';
+import { ApplicationStage, ParsingStatus } from '@prisma/client';
+import { AuthRequest } from '../middleware/authMiddleware';
+import prisma from '../config/prisma';
+import {
+  buildOrgFilter,
+  isSameOrg,
+  isSuperAdminUser,
+  isUuid,
+  resolveAuditOrgId,
+} from '../utils/orgUtils';
+import {
+  buildCandidateCanonicalKey,
+  normalizeEmailNullable,
+  normalizePhoneNullable,
+} from '../utils/dbValidation';
+import {
+  findExistingCandidateByIdentity,
+  syncCandidateChildRelations,
+  loadResumeBinary,
+} from '../services/candidateLifecycleService';
+import { recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
+import { generateNextApplicationCode } from '../services/applicationService';
+import {
+  evaluateAndEnrichCandidateRecord,
+  mapDbCandidateToRecord,
+} from './candidateController';
+
+/**
+ * Parses a notice period label (e.g. "Immediate", "15 days", "2 months") into integer days.
+ */
+export function parseNoticePeriodDays(notice?: string | number | null): number | null {
+  if (typeof notice === 'number' && Number.isFinite(notice) && notice >= 0) {
+    return Math.round(notice);
+  }
+  const s = String(notice || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s.includes('immediate') || s === '0' || s.includes('serving')) return 0;
+  const numMatch = s.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return null;
+  const val = parseFloat(numMatch[1]);
+  if (!Number.isFinite(val)) return null;
+  if (s.includes('month')) return Math.round(val * 30);
+  if (s.includes('week')) return Math.round(val * 7);
+  return Math.round(val);
+}
+
+/**
+ * Extracts optional CTC & notice period hints from parsed CV text when explicitly mentioned.
+ */
+export function extractCompensationAndNoticeFromText(rawText?: string | null): {
+  currentCtc: string | null;
+  expectedCtc: string | null;
+  noticePeriod: string | null;
+  noticePeriodDays: number | null;
+} {
+  const text = String(rawText || '');
+  if (!text.trim()) {
+    return { currentCtc: null, expectedCtc: null, noticePeriod: null, noticePeriodDays: null };
+  }
+
+  const curCtcMatch = text.match(/(?:current\s*ctc|present\s*ctc|current\s*salary)\s*[:\-]?\s*([^\n,;]{2,30})/i);
+  const expCtcMatch = text.match(/(?:expected\s*ctc|expected\s*salary|ectc)\s*[:\-]?\s*([^\n,;]{2,30})/i);
+  const noticeMatch = text.match(/(?:notice\s*period)\s*[:\-]?\s*(immediate|serving(?:\s+notice)?|\d+\s*(?:days?|weeks?|months?))/i);
+
+  const noticePeriod = noticeMatch ? noticeMatch[1].trim() : null;
+  return {
+    currentCtc: curCtcMatch ? curCtcMatch[1].trim() : null,
+    expectedCtc: expCtcMatch ? expCtcMatch[1].trim() : null,
+    noticePeriod,
+    noticePeriodDays: parseNoticePeriodDays(noticePeriod),
+  };
+}
+
+/**
+ * Generates the next unique sequential candidateCode (CAND-1001, CAND-1002, ...) for an organization.
+ */
+export async function generateNextCandidateCode(organizationId: string): Promise<string> {
+  const orgFilter = buildOrgFilter(organizationId);
+  const existingCodes = await prisma.candidate.findMany({
+    where: {
+      organizationId: orgFilter,
+      candidateCode: { not: null },
+    },
+    select: { candidateCode: true },
+  }).catch(() => []);
+
+  let maxNum = 1000;
+  for (const row of existingCodes) {
+    const m = String(row.candidateCode || '').match(/^CAND-(\d+)$/i);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `CAND-${maxNum + 1}`;
+}
+
+function normalizeSkillsInput(rawSkills: unknown): string[] {
+  if (Array.isArray(rawSkills)) {
+    return Array.from(new Set(rawSkills.map((s) => String(s || '').trim()).filter(Boolean)));
+  }
+  if (typeof rawSkills === 'string') {
+    return Array.from(new Set(rawSkills.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean)));
+  }
+  return [];
+}
+
+function buildSyntheticRawText(input: {
+  name: string;
+  currentTitle?: string | null;
+  currentCompany?: string | null;
+  totalExperience?: string | null;
+  location?: string | null;
+  skills: string[];
+  summary?: string | null;
+  currentCtc?: string | null;
+  expectedCtc?: string | null;
+  noticePeriod?: string | null;
+}): string {
+  return [
+    input.name,
+    input.currentTitle ? `Role: ${input.currentTitle}` : '',
+    input.currentCompany ? `Company: ${input.currentCompany}` : '',
+    input.totalExperience ? `Experience: ${input.totalExperience}` : '',
+    input.location ? `Location: ${input.location}` : '',
+    input.currentCtc ? `Current CTC: ${input.currentCtc}` : '',
+    input.expectedCtc ? `Expected CTC: ${input.expectedCtc}` : '',
+    input.noticePeriod ? `Notice Period: ${input.noticePeriod}` : '',
+    input.skills.length ? `Skills: ${input.skills.join(', ')}` : '',
+    input.summary ? `Summary: ${input.summary}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest, res: Response) {
+  if (!isUuid(candidateId)) {
+    res.status(400).json({ error: 'Invalid candidate ID' });
+    return null;
+  }
+  const candidate = await prisma.candidate.findUnique({ where: { id: candidateId } });
+  if (!candidate) {
+    res.status(404).json({ error: 'Candidate profile not found' });
+    return null;
+  }
+  const callerOrg = req.user?.organizationId || 'org-tasknera';
+  const candOrg = candidate.organizationId || 'org-tasknera';
+  if (!isSuperAdminUser(req.user) && !isSameOrg(candOrg, callerOrg)) {
+    res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * POST /api/candidates
+ * Manually creates a permanent candidate profile in Candidate Database, optionally linking & evaluating against a job.
+ */
+export const createCandidateManually = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+    const userId = req.user?.userId || req.user?.id || '';
+    if (!isUuid(userId)) {
+      res.status(401).json({ error: 'Authenticated user account required' });
+      return;
+    }
+
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Candidate name is required (minimum 2 characters).' });
+      return;
+    }
+
+    const emailRaw = String(body.email || '').trim();
+    const normEmail = normalizeEmailNullable(emailRaw);
+    if (emailRaw && !normEmail) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+
+    const phoneRaw = String(body.phone || '').trim();
+    const normPhone = normalizePhoneNullable(phoneRaw);
+    if (phoneRaw && !normPhone) {
+      res.status(400).json({ error: 'Please provide a valid phone number (7–15 digits).' });
+      return;
+    }
+
+    const existing = await findExistingCandidateByIdentity({
+      organizationId: callerOrg,
+      email: normEmail,
+      phone: phoneRaw || null,
+    });
+    if (existing) {
+      res.status(409).json({
+        error: `Candidate profile already exists (${existing.candidateCode || existing.name || existing.id}). One permanent profile is maintained per person.`,
+        existingCandidateId: existing.id,
+        candidateCode: existing.candidateCode || null,
+      });
+      return;
+    }
+
+    const dbOrgId = (await resolveAuditOrgId(prisma, callerOrg)) || callerOrg;
+    const skills = normalizeSkillsInput(body.skills);
+    const totalExperience = String(body.totalExperience || body.experience || '').trim() || null;
+    const relevantExperience = String(body.relevantExperience || totalExperience || '').trim() || null;
+    const currentTitle = String(body.currentTitle || '').trim() || null;
+    const currentCompany = String(body.currentCompany || '').trim() || null;
+    const location = String(body.location || '').trim() || null;
+    const currentCtc = String(body.currentCtc || '').trim() || null;
+    const expectedCtc = String(body.expectedCtc || '').trim() || null;
+    const noticePeriod = String(body.noticePeriod || '').trim() || null;
+    const noticePeriodDays = parseNoticePeriodDays(body.noticePeriodDays ?? noticePeriod);
+    const source = String(body.source || 'manual_entry').trim() || 'manual_entry';
+    const summary = String(body.summary || '').trim() || null;
+    const linkedinUrl = String(body.linkedinUrl || '').trim() || null;
+    const targetJobId = body.jobId && isUuid(String(body.jobId)) ? String(body.jobId) : null;
+    const initialNote = String(body.initialNote || body.notes || '').trim();
+
+    if (targetJobId) {
+      const targetJob = await prisma.job.findUnique({ where: { id: targetJobId }, select: { id: true, organizationId: true } });
+      if (!targetJob || (!isSuperAdminUser(req.user) && !isSameOrg(targetJob.organizationId, callerOrg))) {
+        res.status(404).json({ error: 'Selected job requisition not found in your organization.' });
+        return;
+      }
+    }
+
+    const candidateId = crypto.randomUUID();
+    const candidateCode = await generateNextCandidateCode(dbOrgId);
+    const canonicalKey = buildCandidateCanonicalKey({
+      id: candidateId,
+      email: normEmail,
+      phone: normPhone,
+    });
+    const rawText = String(body.rawText || '').trim() || buildSyntheticRawText({
+      name,
+      currentTitle,
+      currentCompany,
+      totalExperience,
+      location,
+      skills,
+      summary,
+      currentCtc,
+      expectedCtc,
+      noticePeriod,
+    });
+
+    const created = await prisma.candidate.create({
+      data: {
+        id: candidateId,
+        candidateCode,
+        organizationId: dbOrgId,
+        job_id: targetJobId,
+        name,
+        email: normEmail,
+        normalizedEmail: normEmail,
+        phone: phoneRaw || null,
+        normalizedPhone: normPhone,
+        canonicalKey,
+        location,
+        total_experience: totalExperience,
+        relevant_experience: relevantExperience,
+        current_title: currentTitle,
+        current_company: currentCompany,
+        currentCtc,
+        expectedCtc,
+        noticePeriod,
+        noticePeriodDays,
+        linkedinUrl,
+        summary,
+        source,
+        raw_text: rawText,
+        parsing_status: ParsingStatus.PARSED,
+        processing_stage: 'completed',
+        created_by: userId,
+      },
+    });
+
+    if (skills.length > 0) {
+      await syncCandidateChildRelations(created.id, { skills });
+    }
+
+    if (targetJobId) {
+      const appCode = await generateNextApplicationCode(dbOrgId);
+      const app = await prisma.candidateApplication.create({
+        data: {
+          applicationCode: appCode,
+          organizationId: dbOrgId,
+          job_id: targetJobId,
+          candidate_id: created.id,
+          stage: 'SCREENING',
+          currentStage: ApplicationStage.SCREENING,
+          assignedRecruiterId: userId,
+          source,
+          status: 'active',
+        },
+      });
+      await recordApplicationEvent({
+        organizationId: dbOrgId,
+        applicationId: app.id,
+        candidateId: created.id,
+        jobId: targetJobId,
+        eventType: 'APPLICATION_CREATED',
+        toStage: ApplicationStage.SCREENING,
+        title: 'Candidate added manually and linked to requisition',
+        actorId: userId,
+        actorName: (req.user as any)?.name || req.user?.email || null,
+        actorRole: req.user?.role || null,
+        eventKey: `app_created:${app.id}`,
+      });
+    }
+
+    if (initialNote) {
+      await prisma.candidateNote.create({
+        data: {
+          organizationId: dbOrgId,
+          candidateId: created.id,
+          jobId: targetJobId,
+          note: initialNote,
+          category: 'GENERAL',
+          authorId: userId,
+          authorName: (req.user as any)?.name || req.user?.email || 'Recruiter',
+          authorEmail: req.user?.email || null,
+        },
+      });
+    }
+
+    await recordActivityLog({
+      organizationId: dbOrgId,
+      actorId: userId,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATE_CREATED_MANUALLY',
+      entityType: 'CANDIDATE',
+      entityId: created.id,
+      summary: `Created candidate ${candidateCode} (${name})`,
+      changes: { source, targetJobId, skillsCount: skills.length },
+    });
+
+    const fullCandidate = await prisma.candidate.findUnique({
+      where: { id: created.id },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        skills: { select: { skill: true } },
+        experiences: true,
+        education: true,
+        applications: { include: { job: { select: { id: true, position: true, client: true } } } },
+        evaluations: true,
+      },
+    });
+
+    const mapped = mapDbCandidateToRecord(fullCandidate || created, targetJobId || 'pool');
+
+    // Run AI evaluation automatically if linked to a job and requested
+    if (targetJobId && body.runEvaluation !== false && rawText.length >= 25) {
+      await evaluateAndEnrichCandidateRecord(mapped, targetJobId, req as any, userId).catch((err) => {
+        console.warn('[Manual Candidate Eval Notice]:', err?.message || err);
+      });
+    }
+
+    res.status(201).json({
+      success: true,
+      candidate: mapped,
+    });
+  } catch (err: any) {
+    console.error('[Create Candidate Manually Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to create candidate profile' });
+  }
+};
+
+/**
+ * GET /api/candidates/:candidateId/profile
+ * Returns complete permanent candidate profile, documents, recruiter notes, and cross-job application history.
+ */
+export const getCandidateProfileFull = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const authorized = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!authorized) return;
+
+    const candFull: any = await prisma.candidate.findUnique({
+      where: { id: candidateId },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        skills: { select: { id: true, skill: true } },
+        experiences: true,
+        education: true,
+        certifications: true,
+        languages: true,
+        projects: true,
+        applications: {
+          orderBy: { updated_at: 'desc' },
+          include: {
+            job: { select: { id: true, jobCode: true, position: true, client: true, location: true, status: true, work_mode: true } },
+            assignedRecruiter: { select: { id: true, name: true, email: true } },
+            evaluations: { orderBy: { createdAt: 'desc' }, take: 3 },
+            submissions: { orderBy: { submittedAt: 'desc' }, take: 1 },
+            clientFeedbacks: { orderBy: { createdAt: 'desc' } },
+            offerPlacement: true,
+            events: { orderBy: { createdAt: 'desc' }, take: 30 },
+          },
+        },
+        evaluations: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            job: { select: { id: true, position: true, client: true } },
+          },
+        },
+        documents: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            title: true,
+            documentType: true,
+            fileName: true,
+            mimeType: true,
+            fileSize: true,
+            uploadedById: true,
+            uploadedByName: true,
+            createdAt: true,
+          },
+        },
+        notes: {
+          orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }],
+          include: {
+            job: { select: { id: true, position: true, client: true } },
+          },
+        },
+      },
+    });
+
+    const mapped = mapDbCandidateToRecord(candFull, candFull.job_id || 'pool');
+    const orgId = candFull.organizationId || 'org-tasknera';
+
+    const [resumeCheck, activityHistory, legacyDetailLogs] = await Promise.all([
+      loadResumeBinary(candFull.id, candFull.file_hash, candFull.resume_file_url).catch(() => null),
+      prisma.activityLog.findMany({
+        where: {
+          organizationId: buildOrgFilter(orgId),
+          entityId: candFull.id,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      }).catch(() => []),
+      prisma.auditLog.findMany({
+        where: {
+          targetType: 'CANDIDATE_SUBMISSION_DETAILS',
+          targetId: { startsWith: candFull.id },
+        },
+        select: { details: true },
+      }).catch(() => []),
+    ]);
+
+    const legacyDetailFiles: any[] = [];
+    for (const row of legacyDetailLogs) {
+      const det: any = row.details || {};
+      if (Array.isArray(det.files)) {
+        for (const f of det.files) {
+          legacyDetailFiles.push({
+            id: f.id,
+            detailId: det.id,
+            title: f.fileName,
+            documentType: 'SUBMISSION_ATTACHMENT',
+            fileName: f.fileName,
+            mimeType: f.mimeType || 'application/octet-stream',
+            fileSize: f.fileSize || 0,
+            uploadedByName: f.uploadedByName || 'Recruiter',
+            createdAt: f.uploadedAt || det.updatedAt,
+            isLegacyDetailFile: true,
+          });
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      candidate: {
+        ...mapped,
+        candidateCode: candFull.candidateCode || null,
+        currentCtc: candFull.currentCtc || null,
+        expectedCtc: candFull.expectedCtc || null,
+        noticePeriod: candFull.noticePeriod || null,
+        noticePeriodDays: candFull.noticePeriodDays ?? null,
+        linkedinUrl: candFull.linkedinUrl || null,
+        isBlacklisted: Boolean(candFull.isBlacklisted),
+        hasOriginalCvBinary: Boolean(resumeCheck?.buffer),
+        originalCvFileName: resumeCheck?.fileName || candFull.resume_file_url || null,
+      },
+      applications: candFull.applications || [],
+      evaluations: candFull.evaluations || [],
+      documents: [...(candFull.documents || []), ...legacyDetailFiles],
+      notes: candFull.notes || [],
+      activityHistory,
+    });
+  } catch (err: any) {
+    console.error('[Get Candidate Profile Error]:', err);
+    res.status(500).json({ error: 'Failed to load candidate profile' });
+  }
+};
+
+/**
+ * PATCH/PUT /api/candidates/:candidateId
+ * Edits permanent candidate details while enforcing unique email/phone per organization.
+ */
+export const updateCandidateProfile = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const existing = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!existing) return;
+
+    const body = req.body || {};
+    const orgId = existing.organizationId || req.user?.organizationId || 'org-tasknera';
+    const orgFilter = buildOrgFilter(orgId);
+
+    const nextEmailRaw = body.email !== undefined ? String(body.email || '').trim() : existing.email;
+    const normEmail = normalizeEmailNullable(nextEmailRaw);
+    if (body.email !== undefined && nextEmailRaw && !normEmail) {
+      res.status(400).json({ error: 'Invalid email address format.' });
+      return;
+    }
+
+    const nextPhoneRaw = body.phone !== undefined ? String(body.phone || '').trim() : existing.phone;
+    const normPhone = normalizePhoneNullable(nextPhoneRaw);
+    if (body.phone !== undefined && nextPhoneRaw && !normPhone) {
+      res.status(400).json({ error: 'Invalid phone number (7–15 digits required).' });
+      return;
+    }
+
+    // Conflict check against OTHER candidates in the same organization
+    if (normEmail) {
+      const emailDup = await prisma.candidate.findFirst({
+        where: { id: { not: candidateId }, organizationId: orgFilter, normalizedEmail: normEmail },
+        select: { id: true, name: true, candidateCode: true },
+      });
+      if (emailDup) {
+        res.status(409).json({
+          error: `Email already belongs to another candidate (${emailDup.candidateCode || emailDup.name || emailDup.id}).`,
+        });
+        return;
+      }
+    }
+    if (normPhone) {
+      const phoneDup = await prisma.candidate.findFirst({
+        where: { id: { not: candidateId }, organizationId: orgFilter, normalizedPhone: normPhone },
+        select: { id: true, name: true, candidateCode: true },
+      });
+      if (phoneDup) {
+        res.status(409).json({
+          error: `Phone number already belongs to another candidate (${phoneDup.candidateCode || phoneDup.name || phoneDup.id}).`,
+        });
+        return;
+      }
+    }
+
+    const nextName = body.name !== undefined ? String(body.name || '').trim() : existing.name;
+    if (body.name !== undefined && (!nextName || nextName.length < 2)) {
+      res.status(400).json({ error: 'Candidate name must be at least 2 characters.' });
+      return;
+    }
+
+    const noticePeriod = body.noticePeriod !== undefined
+      ? (String(body.noticePeriod || '').trim() || null)
+      : existing.noticePeriod;
+    const noticePeriodDays = body.noticePeriodDays !== undefined || body.noticePeriod !== undefined
+      ? parseNoticePeriodDays(body.noticePeriodDays ?? noticePeriod)
+      : existing.noticePeriodDays;
+
+    const canonicalKey = buildCandidateCanonicalKey({
+      id: candidateId,
+      email: normEmail,
+      phone: normPhone,
+      fileHash: existing.file_hash,
+    });
+
+    const candidateCode = existing.candidateCode || await generateNextCandidateCode(orgId);
+
+    const updated = await prisma.candidate.update({
+      where: { id: candidateId },
+      data: {
+        candidateCode,
+        name: nextName,
+        email: normEmail,
+        normalizedEmail: normEmail,
+        phone: nextPhoneRaw || null,
+        normalizedPhone: normPhone,
+        canonicalKey,
+        location: body.location !== undefined ? (String(body.location || '').trim() || null) : existing.location,
+        total_experience: body.totalExperience !== undefined ? (String(body.totalExperience || '').trim() || null) : existing.total_experience,
+        relevant_experience: body.relevantExperience !== undefined ? (String(body.relevantExperience || '').trim() || null) : existing.relevant_experience,
+        current_title: body.currentTitle !== undefined ? (String(body.currentTitle || '').trim() || null) : existing.current_title,
+        current_company: body.currentCompany !== undefined ? (String(body.currentCompany || '').trim() || null) : existing.current_company,
+        currentCtc: body.currentCtc !== undefined ? (String(body.currentCtc || '').trim() || null) : existing.currentCtc,
+        expectedCtc: body.expectedCtc !== undefined ? (String(body.expectedCtc || '').trim() || null) : existing.expectedCtc,
+        noticePeriod,
+        noticePeriodDays,
+        source: body.source !== undefined ? (String(body.source || '').trim() || 'manual_entry') : existing.source,
+        summary: body.summary !== undefined ? (String(body.summary || '').trim() || null) : existing.summary,
+        linkedinUrl: body.linkedinUrl !== undefined ? (String(body.linkedinUrl || '').trim() || null) : existing.linkedinUrl,
+        isBlacklisted: body.isBlacklisted !== undefined ? Boolean(body.isBlacklisted) : existing.isBlacklisted,
+      },
+    });
+
+    if (body.skills !== undefined) {
+      const cleanSkills = normalizeSkillsInput(body.skills);
+      await prisma.candidateSkill.deleteMany({ where: { candidate_id: candidateId } }).catch(() => null);
+      if (cleanSkills.length > 0) {
+        await prisma.candidateSkill.createMany({
+          data: cleanSkills.map((skill) => ({ candidate_id: candidateId, skill })),
+        }).catch(() => null);
+      }
+    }
+
+    await recordActivityLog({
+      organizationId: (await resolveAuditOrgId(prisma, orgId)) || orgId,
+      actorId: isUuid(req.user?.userId) ? req.user?.userId : null,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATE_UPDATED',
+      entityType: 'CANDIDATE',
+      entityId: candidateId,
+      summary: `Updated candidate profile ${candidateCode} (${updated.name})`,
+      changes: { updatedFields: Object.keys(body || {}) },
+    });
+
+    const refreshed = await prisma.candidate.findUnique({
+      where: { id: candidateId },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        skills: { select: { skill: true } },
+        experiences: true,
+        education: true,
+        applications: { include: { job: { select: { id: true, position: true, client: true } } } },
+        evaluations: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      candidate: mapDbCandidateToRecord(refreshed || updated, updated.job_id || 'pool'),
+    });
+  } catch (err: any) {
+    console.error('[Update Candidate Profile Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to update candidate profile' });
+  }
+};
+
+/**
+ * POST /api/candidates/:candidateId/documents
+ */
+export const uploadCandidateDocument = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const files = (Array.isArray(req.files) ? req.files : req.file ? [req.file] : []) as Express.Multer.File[];
+    if (files.length === 0) {
+      res.status(400).json({ error: 'Please select a document file to upload.' });
+      return;
+    }
+
+    const orgId = candidate.organizationId || req.user?.organizationId || 'org-tasknera';
+    const validOrgId = (await resolveAuditOrgId(prisma, orgId)) || orgId;
+    const uploaderId = isUuid(req.user?.userId) ? req.user?.userId : null;
+    const uploaderName = (req.user as any)?.name || req.user?.email || 'Recruiter';
+    const documentType = String(req.body?.documentType || 'OTHER').toUpperCase().trim();
+    const customTitle = String(req.body?.title || '').trim();
+
+    const createdDocs: any[] = [];
+    for (const f of files) {
+      const fileHash = crypto.createHash('sha256').update(f.buffer).digest('hex');
+      const doc = await prisma.candidateDocument.create({
+        data: {
+          organizationId: validOrgId,
+          candidateId,
+          title: customTitle || f.originalname || 'Candidate Document',
+          documentType,
+          fileName: f.originalname || 'document.pdf',
+          mimeType: f.mimetype || 'application/octet-stream',
+          fileSize: f.size || f.buffer.length,
+          fileHash,
+          dataBase64: f.buffer.toString('base64'),
+          uploadedById: uploaderId,
+          uploadedByName: uploaderName,
+        },
+        select: {
+          id: true,
+          title: true,
+          documentType: true,
+          fileName: true,
+          mimeType: true,
+          fileSize: true,
+          uploadedById: true,
+          uploadedByName: true,
+          createdAt: true,
+        },
+      });
+      createdDocs.push(doc);
+    }
+
+    await recordActivityLog({
+      organizationId: validOrgId,
+      actorId: uploaderId,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATE_DOCUMENT_UPLOADED',
+      entityType: 'CANDIDATE',
+      entityId: candidateId,
+      summary: `Uploaded ${createdDocs.length} document(s) for ${candidate.name || candidateId}`,
+      changes: { documentIds: createdDocs.map((d) => d.id), documentType },
+    });
+
+    res.status(201).json({ success: true, documents: createdDocs });
+  } catch (err: any) {
+    console.error('[Upload Candidate Document Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to upload candidate document' });
+  }
+};
+
+/**
+ * GET /api/candidates/:candidateId/documents/:docId
+ */
+export const downloadCandidateDocument = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const docId = String(req.params.docId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const doc = await prisma.candidateDocument.findFirst({
+      where: { id: docId, candidateId },
+    });
+    if (!doc || !doc.dataBase64) {
+      res.status(404).json({ error: 'Candidate document not found' });
+      return;
+    }
+
+    const buf = Buffer.from(doc.dataBase64, 'base64');
+    const safeName = String(doc.fileName || 'document').replace(/["\r\n]/g, '_');
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    res.status(200).send(buf);
+  } catch (err: any) {
+    console.error('[Download Candidate Document Error]:', err);
+    res.status(500).json({ error: 'Failed to retrieve candidate document' });
+  }
+};
+
+/**
+ * DELETE /api/candidates/:candidateId/documents/:docId
+ */
+export const deleteCandidateDocument = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const docId = String(req.params.docId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const doc = await prisma.candidateDocument.findFirst({
+      where: { id: docId, candidateId },
+      select: { id: true, fileName: true, organizationId: true },
+    });
+    if (!doc) {
+      res.status(404).json({ error: 'Candidate document not found' });
+      return;
+    }
+
+    await prisma.candidateDocument.delete({ where: { id: docId } });
+    await recordActivityLog({
+      organizationId: doc.organizationId,
+      actorId: isUuid(req.user?.userId) ? req.user?.userId : null,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATE_DOCUMENT_DELETED',
+      entityType: 'CANDIDATE',
+      entityId: candidateId,
+      summary: `Deleted document ${doc.fileName}`,
+    });
+
+    res.json({ success: true, deletedDocumentId: docId });
+  } catch (err: any) {
+    console.error('[Delete Candidate Document Error]:', err);
+    res.status(500).json({ error: 'Failed to delete candidate document' });
+  }
+};
+
+/**
+ * POST /api/candidates/:candidateId/notes
+ */
+export const createCandidateNote = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const noteText = String(req.body?.note || '').trim();
+    if (!noteText) {
+      res.status(400).json({ error: 'Note text is required.' });
+      return;
+    }
+
+    const orgId = candidate.organizationId || req.user?.organizationId || 'org-tasknera';
+    const validOrgId = (await resolveAuditOrgId(prisma, orgId)) || orgId;
+    const authorId = isUuid(req.user?.userId) ? req.user?.userId : null;
+    const applicationId = req.body?.applicationId && isUuid(String(req.body.applicationId)) ? String(req.body.applicationId) : null;
+    const jobId = req.body?.jobId && isUuid(String(req.body.jobId)) ? String(req.body.jobId) : null;
+    const category = String(req.body?.category || 'GENERAL').toUpperCase().trim();
+    const isPinned = Boolean(req.body?.isPinned);
+
+    const created = await prisma.candidateNote.create({
+      data: {
+        organizationId: validOrgId,
+        candidateId,
+        applicationId,
+        jobId,
+        note: noteText,
+        category,
+        isPinned,
+        authorId,
+        authorName: (req.user as any)?.name || req.user?.email || 'Recruiter',
+        authorEmail: req.user?.email || null,
+      },
+      include: {
+        job: { select: { id: true, position: true, client: true } },
+      },
+    });
+
+    if (applicationId && jobId) {
+      await recordApplicationEvent({
+        organizationId: validOrgId,
+        applicationId,
+        candidateId,
+        jobId,
+        eventType: 'NOTE_ADDED',
+        title: `Recruiter note added (${category})`,
+        description: noteText.slice(0, 300),
+        actorId: authorId,
+        actorName: created.authorName,
+        actorRole: req.user?.role || null,
+      });
+    }
+
+    await recordActivityLog({
+      organizationId: validOrgId,
+      actorId: authorId,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATE_NOTE_ADDED',
+      entityType: 'CANDIDATE',
+      entityId: candidateId,
+      summary: `Added ${category} note for ${candidate.name || candidateId}`,
+    });
+
+    res.status(201).json({ success: true, note: created });
+  } catch (err: any) {
+    console.error('[Create Candidate Note Error]:', err);
+    res.status(500).json({ error: 'Failed to save recruiter note' });
+  }
+};
+
+/**
+ * PATCH /api/candidates/:candidateId/notes/:noteId
+ */
+export const updateCandidateNote = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const noteId = String(req.params.noteId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const existingNote = await prisma.candidateNote.findFirst({ where: { id: noteId, candidateId } });
+    if (!existingNote) {
+      res.status(404).json({ error: 'Recruiter note not found' });
+      return;
+    }
+
+    const nextText = req.body?.note !== undefined ? String(req.body.note || '').trim() : existingNote.note;
+    if (!nextText) {
+      res.status(400).json({ error: 'Note text cannot be empty' });
+      return;
+    }
+
+    const updated = await prisma.candidateNote.update({
+      where: { id: noteId },
+      data: {
+        note: nextText,
+        category: req.body?.category ? String(req.body.category).toUpperCase().trim() : existingNote.category,
+        isPinned: req.body?.isPinned !== undefined ? Boolean(req.body.isPinned) : existingNote.isPinned,
+      },
+      include: {
+        job: { select: { id: true, position: true, client: true } },
+      },
+    });
+
+    res.json({ success: true, note: updated });
+  } catch (err: any) {
+    console.error('[Update Candidate Note Error]:', err);
+    res.status(500).json({ error: 'Failed to update recruiter note' });
+  }
+};
+
+/**
+ * DELETE /api/candidates/:candidateId/notes/:noteId
+ */
+export const deleteCandidateNote = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const candidateId = String(req.params.candidateId || '');
+    const noteId = String(req.params.noteId || '');
+    const candidate = await resolveAuthorizedCandidate(candidateId, req, res);
+    if (!candidate) return;
+
+    const deleted = await prisma.candidateNote.deleteMany({ where: { id: noteId, candidateId } });
+    if (deleted.count === 0) {
+      res.status(404).json({ error: 'Recruiter note not found' });
+      return;
+    }
+
+    res.json({ success: true, deletedNoteId: noteId });
+  } catch (err: any) {
+    console.error('[Delete Candidate Note Error]:', err);
+    res.status(500).json({ error: 'Failed to delete recruiter note' });
+  }
+};

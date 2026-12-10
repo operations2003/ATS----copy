@@ -22,6 +22,17 @@ import {
   uploadCandidateOriginalCv,
 } from '../controllers/candidateController';
 import {
+  createCandidateManually,
+  getCandidateProfileFull,
+  updateCandidateProfile,
+  uploadCandidateDocument,
+  downloadCandidateDocument,
+  deleteCandidateDocument,
+  createCandidateNote,
+  updateCandidateNote,
+  deleteCandidateNote,
+} from '../controllers/candidateDatabaseController';
+import {
   matchCandidateWithJobController,
   getCandidateEvaluationHistoryController,
   getAvailableJobsForCandidateController,
@@ -60,6 +71,7 @@ const router = Router();
 
 // Retrieve all candidates in central candidate pool (scoped to organization)
 router.get('/', protect, getAllCandidates);
+router.post('/', protect, createCandidateManually);
 
 // Safe duplicate candidate detection preview & cleanup (identity-verified, never name-only)
 router.get('/duplicates/preview', protect, previewDuplicateCandidates);
@@ -118,10 +130,19 @@ router.post('/:candidateId/summary/pdf', protect, downloadCandidateSummaryPdfCon
 router.get('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 router.post('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 
-// Single candidate lookup, original CV upload/download, decision update & delete
+// Single candidate profile, edit, documents, recruiter notes, CV upload/download & delete
+router.get('/:candidateId/profile', protect, getCandidateProfileFull);
+router.post('/:candidateId/documents', protect, detailFileUpload.any(), uploadCandidateDocument);
+router.get('/:candidateId/documents/:docId', protect, downloadCandidateDocument);
+router.delete('/:candidateId/documents/:docId', protect, deleteCandidateDocument);
+router.post('/:candidateId/notes', protect, createCandidateNote);
+router.patch('/:candidateId/notes/:noteId', protect, updateCandidateNote);
+router.delete('/:candidateId/notes/:noteId', protect, deleteCandidateNote);
 router.get('/:candidateId/cv', protect, downloadCandidateCv);
 router.post('/:candidateId/cv', protect, detailFileUpload.single('file'), uploadCandidateOriginalCv);
 router.get('/:candidateId', protect, getCandidateById);
+router.patch('/:candidateId', protect, updateCandidateProfile);
+router.put('/:candidateId', protect, updateCandidateProfile);
 router.patch('/:candidateId/decision', protect, updateCandidateDecision);
 router.delete('/:candidateId', protect, deleteCandidate);
 

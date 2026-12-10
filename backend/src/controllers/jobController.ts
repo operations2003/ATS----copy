@@ -25,6 +25,18 @@ import {
   isJdAlreadyEvaluated,
   markJdAsConsumed,
 } from "../services/organizationService";
+import {
+  ALLOWED_JOB_STATUSES,
+  buildJobDetailsOverview,
+  generateNextJobCode,
+  listOrganizationClients,
+  normalizeSkillArray,
+  recordJobActivity,
+  resolveOrUpsertClient,
+  safeValidateJobUpdateFields,
+  syncJobRecruiters,
+  syncSkillRequirementsOnJob,
+} from "../services/jobManagementService";
 
 // Standard 36-character UUID format regex
 const UUID_REGEX =
@@ -686,20 +698,40 @@ export const createJob = async (
     }
 
     // Optional Enum / Status Validation
-    const validStatuses = [
-      "draft",
-      "active",
-      "published",
-      "closed",
-      "archived",
-    ];
-    const jobStatus = status ? String(status).toLowerCase().trim() : "draft";
-    if (status && !validStatuses.includes(jobStatus)) {
+    const validStatuses = [...ALLOWED_JOB_STATUSES];
+    const jobStatus = status ? String(status).toLowerCase().trim() : "active";
+    if (status && !validStatuses.includes(jobStatus as any)) {
       res.status(400).json({
         error: `Invalid status. Allowed values: ${validStatuses.join(", ")}`,
       });
       return;
     }
+
+    const mandatorySkillsInput = normalizeSkillArray(req.body.mandatorySkills);
+    const preferredSkillsInput = normalizeSkillArray(req.body.preferredSkills);
+    const mergedSkillsRequired = Array.from(
+      new Set([
+        ...normalizeSkillArray(req.body.skillsRequired),
+        ...mandatorySkillsInput,
+        ...preferredSkillsInput,
+      ])
+    );
+    const validatedMeta = safeValidateJobUpdateFields({
+      client,
+      position,
+      openingsCount: req.body.openingsCount ?? req.body.vacancies ?? 1,
+      minExperience: req.body.minExperience,
+      maxExperience: req.body.maxExperience,
+      priority: req.body.priority || "MEDIUM",
+    });
+    const parsedTargetClosureDate = req.body.targetClosureDate
+      ? new Date(String(req.body.targetClosureDate))
+      : null;
+    const validClosureDate =
+      parsedTargetClosureDate && !Number.isNaN(parsedTargetClosureDate.getTime())
+        ? parsedTargetClosureDate
+        : null;
+    const department = req.body.department ? String(req.body.department).trim() : null;
 
     // Format requirements if passed
     let requirementsData = Array.isArray(requirements)
@@ -826,17 +858,87 @@ export const createJob = async (
     }
 
     try {
-      // Build Prisma data payload dynamically to handle any pending DB column migrations
+      const resolvedClient = await resolveOrUpsertClient({
+        organizationId: targetOrgId,
+        clientName: client.trim(),
+        clientId: req.body.clientId ? String(req.body.clientId) : null,
+      });
+      const generatedJobCode = await generateNextJobCode(targetOrgId);
+
+      // Build explicit skill requirements if configured directly and not already in requirementsData
+      const reqNormSet = new Set(requirementsData.map((r: any) => String(r.requirement || "").toLowerCase().trim()));
+      for (const mSkill of mandatorySkillsInput) {
+        if (!reqNormSet.has(mSkill.toLowerCase())) {
+          reqNormSet.add(mSkill.toLowerCase());
+          requirementsData.push({
+            requirement: mSkill,
+            category: "Skills",
+            is_mandatory: true,
+            weight: 2.0,
+            evidence_required: true,
+            source_evidence: mSkill,
+            needs_verification: false,
+            aliases: [],
+            context: "Mandatory Skill",
+          });
+        }
+      }
+      for (const pSkill of preferredSkillsInput) {
+        if (!reqNormSet.has(pSkill.toLowerCase())) {
+          reqNormSet.add(pSkill.toLowerCase());
+          requirementsData.push({
+            requirement: pSkill,
+            category: "Skills",
+            is_mandatory: false,
+            weight: 1.0,
+            evidence_required: false,
+            source_evidence: pSkill,
+            needs_verification: false,
+            aliases: [],
+            context: "Preferred Skill",
+          });
+        }
+      }
+
+      const derivedMandSkills =
+        mandatorySkillsInput.length > 0
+          ? mandatorySkillsInput
+          : Array.from(new Set(requirementsData.filter((r: any) => r.is_mandatory).map((r: any) => r.requirement)));
+      const derivedPrefSkills =
+        preferredSkillsInput.length > 0
+          ? preferredSkillsInput
+          : Array.from(new Set(requirementsData.filter((r: any) => !r.is_mandatory).map((r: any) => r.requirement)));
+      const finalSkillsRequired = Array.from(new Set([...mergedSkillsRequired, ...derivedMandSkills, ...derivedPrefSkills]));
+      const ownerId =
+        req.body.ownerId && UUID_REGEX.test(String(req.body.ownerId))
+          ? String(req.body.ownerId)
+          : req.user.userId;
+
+      // Build Prisma data payload cleanly
       const jobData: any = {
-        client: client.trim(),
+        jobCode: generatedJobCode,
+        clientId: resolvedClient.id,
+        client: resolvedClient.name,
         position: position.trim(),
         location: location ? String(location).trim() : null,
         work_mode: work_mode ? String(work_mode).trim() : null,
         salary: salary ? String(salary).trim() : null,
+        department,
+        openingsCount: validatedMeta.openingsCount || 1,
+        priority: validatedMeta.priority || "MEDIUM",
+        minExperience: validatedMeta.minExperience ?? null,
+        maxExperience: validatedMeta.maxExperience ?? null,
+        skillsRequired: finalSkillsRequired,
+        mandatorySkills: derivedMandSkills,
+        preferredSkills: derivedPrefSkills,
+        targetClosureDate: validClosureDate,
+        pausedAt: jobStatus === "paused" ? new Date() : null,
+        closedAt: jobStatus === "closed" ? new Date() : null,
         jd_text: jd_text ? String(jd_text).trim() : null,
         jd_file_url: jd_file_url ? String(jd_file_url).trim() : null,
         status: jobStatus,
         created_by: req.user.userId,
+        ownerId,
         organizationId: targetOrgId,
         requirements: {
           create: requirementsData.map((r) => ({
@@ -863,8 +965,58 @@ export const createJob = async (
         data: jobData,
         include: {
           requirements: true,
+          clientRecord: true,
+          owner: { select: { id: true, name: true, email: true, role: true } },
         },
       });
+
+      // Assign owner + any requested recruiters in JobRecruiter
+      const requestedRecruiters: Array<{ userId: string; assignmentRole?: string }> = [];
+      if (Array.isArray(req.body.assignedRecruiterIds)) {
+        for (const rid of req.body.assignedRecruiterIds) {
+          if (UUID_REGEX.test(String(rid))) {
+            requestedRecruiters.push({ userId: String(rid), assignmentRole: String(rid) === ownerId ? "LEAD_RECRUITER" : "RECRUITER" });
+          }
+        }
+      }
+      if (Array.isArray(req.body.recruiters)) {
+        for (const r of req.body.recruiters) {
+          if (r && UUID_REGEX.test(String(r.userId))) {
+            requestedRecruiters.push({ userId: String(r.userId), assignmentRole: r.assignmentRole || "RECRUITER" });
+          }
+        }
+      }
+      if (!requestedRecruiters.some((r) => r.userId === ownerId) && UUID_REGEX.test(ownerId)) {
+        requestedRecruiters.unshift({ userId: ownerId, assignmentRole: "LEAD_RECRUITER" });
+      }
+      if (job?.id && requestedRecruiters.length > 0) {
+        const assignedRows = await syncJobRecruiters({
+          organizationId: targetOrgId,
+          jobId: job.id,
+          recruiters: requestedRecruiters,
+          assignedById: req.user.userId,
+          replaceExisting: false,
+        });
+        job.recruiters = assignedRows;
+      }
+
+      if (job?.id) {
+        await recordJobActivity({
+          organizationId: targetOrgId,
+          jobId: job.id,
+          actorId: req.user.userId,
+          actorEmail: req.user.email,
+          actorRole: req.user.role,
+          action: "CREATE_JOB",
+          summary: `Created requisition ${generatedJobCode}: ${position.trim()} for ${resolvedClient.name}`,
+          changes: {
+            jobCode: generatedJobCode,
+            client: resolvedClient.name,
+            openingsCount: job.openingsCount,
+            status: job.status,
+          },
+        });
+      }
     } catch (dbErr: any) {
       console.warn(
         "[Create Job] Database unavailable or schema mismatch, persisting to GLOBAL_JOB_STORE fallback:",
@@ -1113,6 +1265,7 @@ export const getAllJobs = async (
         { position: { contains: search.trim(), mode: "insensitive" } },
         { client: { contains: search.trim(), mode: "insensitive" } },
         { location: { contains: search.trim(), mode: "insensitive" } },
+        { jobCode: { contains: search.trim(), mode: "insensitive" } },
       ];
     }
 
@@ -1135,13 +1288,15 @@ export const getAllJobs = async (
       whereClause.organizationId = buildOrgFilter(String(req.query.organizationId));
     }
 
-    // Recruiters see jobs they created, plus JDs uploaded for their organization by Super Admin or Client Admin
+    // Recruiters see jobs they created, own, are assigned to via JobRecruiter, plus admin JDs in org
     if (!isSuperAdmin && !isClientAdmin) {
       whereClause.AND = [
         ...(whereClause.AND || []),
         {
           OR: [
             { created_by: req.user.userId },
+            { ownerId: req.user.userId },
+            { recruiters: { some: { userId: req.user.userId, isActive: true } } },
             {
               user: { role: { in: ["SUPER_ADMIN", "CLIENT_ADMIN", "ADMIN"] } },
             },
@@ -1164,27 +1319,71 @@ export const getAllJobs = async (
         skip: (pageParam - 1) * limitParam,
         select: {
           id: true,
+          jobCode: true,
+          clientId: true,
           client: true,
           position: true,
+          jd_text: true,
           jd_file_url: true,
           location: true,
           work_mode: true,
           salary: true,
+          department: true,
+          openingsCount: true,
+          priority: true,
+          minExperience: true,
+          maxExperience: true,
+          skillsRequired: true,
+          mandatorySkills: true,
+          preferredSkills: true,
           status: true,
           ai_processing_status: true,
           created_by: true,
+          ownerId: true,
           organizationId: true,
           publicToken: true,
           isPublicLinkActive: true,
+          targetClosureDate: true,
+          pausedAt: true,
+          closedAt: true,
           created_at: true,
           updated_at: true,
           requirements: true,
+          clientRecord: {
+            select: {
+              id: true,
+              name: true,
+              portalId: true,
+            },
+          },
+          owner: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+            },
+          },
           user: {
             select: {
               id: true,
               name: true,
               email: true,
               role: true,
+            },
+          },
+          recruiters: {
+            where: { isActive: true },
+            orderBy: { assignedAt: "asc" },
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  role: true,
+                },
+              },
             },
           },
           candidates: {
@@ -1209,9 +1408,13 @@ export const getAllJobs = async (
             },
           },
           applications: {
-            take: 50,
+            where: { status: { not: "archived_orphan" } },
+            take: 200,
             select: {
               match_score: true,
+              currentStage: true,
+              stage: true,
+              status: true,
             },
           },
         },
@@ -1221,7 +1424,8 @@ export const getAllJobs = async (
     }
 
     const formattedJobs = jobs.map((job: any) => {
-      const matchScores = (job.applications || [])
+      const appRows = Array.isArray(job.applications) ? job.applications : [];
+      const matchScores = appRows
         .map((a: any) => a.match_score)
         .filter((s: any) => typeof s === "number" && !isNaN(s));
       const topScore =
@@ -1229,11 +1433,29 @@ export const getAllJobs = async (
       const memCount = CANDIDATE_STORE.get(job.id)?.length || 0;
       const dbCount = Math.max(
         job._count?.candidates || 0,
-        job._count?.applications || 0,
+        appRows.length || job._count?.applications || 0,
       );
       const candidatesCount = Math.max(dbCount, memCount);
 
-      // Collect all unique team members working on this JD from database
+      let submittedCount = 0;
+      let selectedCount = 0;
+      let joinedCount = 0;
+      for (const a of appRows) {
+        const st = String(a.currentStage || a.stage || "").toUpperCase();
+        if (["SHORTLISTED", "ROUND_1", "ROUND_2", "ROUND_3", "SELECTED", "OFFERED", "JOINED"].includes(st)) {
+          submittedCount++;
+        }
+        if (["SELECTED", "OFFERED", "JOINED"].includes(st)) {
+          selectedCount++;
+        }
+        if (st === "JOINED") {
+          joinedCount++;
+        }
+      }
+      const openingsCount = Math.max(1, Number(job.openingsCount || 1));
+      const closureProgress = Math.min(100, Math.round((joinedCount / openingsCount) * 100));
+
+      // Collect all unique team members working on this JD (JobRecruiter -> Owner -> Creator -> Candidate processors)
       const workedByMap = new Map<
         string,
         {
@@ -1241,6 +1463,7 @@ export const getAllJobs = async (
           name: string;
           email: string;
           role: string;
+          assignmentRole?: string;
           action: string;
           isCreator: boolean;
         }
@@ -1262,22 +1485,42 @@ export const getAllJobs = async (
         );
       };
 
-      // 1. Requisition Owner / Creator
-      if (job.user && !isExcludedWorker(job.user.name, job.user.email)) {
+      // 1. Explicit multi-recruiter allocations from JobRecruiter table
+      if (Array.isArray(job.recruiters)) {
+        for (const rec of job.recruiters) {
+          if (rec.user && !isExcludedWorker(rec.user.name, rec.user.email)) {
+            const recName = rec.user.name || (rec.user.email ? rec.user.email.split("@")[0] : "Recruiter");
+            workedByMap.set(rec.user.id, {
+              id: rec.user.id,
+              name: recName,
+              email: rec.user.email,
+              role: rec.user.role || "RECRUITER",
+              assignmentRole: rec.assignmentRole || "RECRUITER",
+              action: rec.assignmentRole === "LEAD_RECRUITER" ? "Lead Recruiter" : "Assigned Recruiter",
+              isCreator: rec.user.id === (job.ownerId || job.created_by),
+            });
+          }
+        }
+      }
+
+      // 2. Owner / Creator
+      const ownerUser = job.owner || job.user;
+      if (ownerUser && !workedByMap.has(ownerUser.id) && !isExcludedWorker(ownerUser.name, ownerUser.email)) {
         const creatorName =
-          job.user.name ||
-          (job.user.email ? job.user.email.split("@")[0] : "Administrator");
-        workedByMap.set(job.user.id, {
-          id: job.user.id,
+          ownerUser.name ||
+          (ownerUser.email ? ownerUser.email.split("@")[0] : "Administrator");
+        workedByMap.set(ownerUser.id, {
+          id: ownerUser.id,
           name: creatorName,
-          email: job.user.email,
-          role: job.user.role || "ADMIN",
-          action: "Created Requisition",
+          email: ownerUser.email,
+          role: ownerUser.role || "ADMIN",
+          assignmentRole: "LEAD_RECRUITER",
+          action: "Requisition Owner",
           isCreator: true,
         });
       }
 
-      // 2. Candidate Processors / Recruiters from database
+      // 3. Candidate Processors / Recruiters from database
       if (Array.isArray(job.candidates)) {
         for (const cand of job.candidates) {
           if (
@@ -1304,13 +1547,19 @@ export const getAllJobs = async (
       const assignedRecruiter =
         workedBy.length > 0
           ? workedBy.map((u) => u.name).join(", ")
-          : job.user?.name || "Administrator";
+          : ownerUser?.name || "Administrator";
 
       const { applications, candidates, _count, ...rest } = job;
       return {
         ...rest,
+        openingsCount,
         candidatesCount,
         candidates: candidatesCount,
+        applicationsCount: appRows.length || job._count?.applications || 0,
+        submittedCount,
+        selectedCount,
+        joinedCount,
+        closureProgress,
         topScore,
         workedBy,
         assignedRecruiter,
@@ -1584,7 +1833,199 @@ export const getJobById = async (
       callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN";
     const userOrgId = req.user?.organizationId || "org-tasknera";
 
-    // 1. Check in-memory store first
+    // 1. Query MongoDB directly first when UUID so live applications, recruiters, & metrics are always fresh
+    if (UUID_REGEX.test(jobId)) {
+      const job: any = await prisma.job.findUnique({
+        where: { id: jobId },
+        include: {
+          requirements: true,
+          clientRecord: {
+            select: { id: true, name: true, portalId: true, contactName: true, email: true, phone: true },
+          },
+          owner: {
+            select: { id: true, name: true, email: true, role: true },
+          },
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+            },
+          },
+          recruiters: {
+            where: { isActive: true },
+            orderBy: { assignedAt: "asc" },
+            include: {
+              user: { select: { id: true, name: true, email: true, role: true, customRole: true } },
+            },
+          },
+          candidates: {
+            select: {
+              id: true,
+              created_by: true,
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  role: true,
+                },
+              },
+            },
+          },
+          _count: {
+            select: {
+              candidates: true,
+              applications: true,
+            },
+          },
+        },
+      });
+
+      if (job) {
+        // Enforce Multi-Tenancy & RBAC (including assigned JobRecruiters)
+        const jobOrg = job.organizationId || "org-tasknera";
+        const isAssignedRecruiter = Array.isArray(job.recruiters) && job.recruiters.some((r: any) => r.userId === req.user?.userId && r.isActive);
+        if (!isSuperAdmin) {
+          if (!isSameOrg(jobOrg, userOrgId)) {
+            res.status(403).json({
+              error:
+                "Forbidden: Access denied to other organization job requisition.",
+            });
+            return;
+          }
+          if (!isClientAdmin && job.created_by !== req.user?.userId && job.ownerId !== req.user?.userId && !isAssignedRecruiter) {
+            const creatorRole = job.user?.role;
+            const isCreatedByAdmin =
+              creatorRole === "SUPER_ADMIN" ||
+              creatorRole === "CLIENT_ADMIN" ||
+              creatorRole === "ADMIN" ||
+              job.user?.email === "operations@tasknera.com" ||
+              job.user?.email === "admin@gmail.com";
+            if (!isCreatedByAdmin) {
+              res.status(403).json({
+                error:
+                  "Forbidden: You do not have permission to view this requisition.",
+              });
+              return;
+            }
+          }
+        }
+
+        const isExcludedWorker = (
+          name?: string | null,
+          email?: string | null,
+        ) => {
+          const n = (name || "").toLowerCase().trim();
+          const e = (email || "").toLowerCase().trim();
+          return (
+            n === "tasknera user" ||
+            n === "tasknera" ||
+            n === "unassigned" ||
+            e.startsWith("frontend_user") ||
+            e.includes("frontend_user") ||
+            e.includes("tasknera_user")
+          );
+        };
+
+        const workedByMap = new Map<string, any>();
+        if (Array.isArray(job.recruiters)) {
+          for (const rec of job.recruiters) {
+            if (rec.user && !isExcludedWorker(rec.user.name, rec.user.email)) {
+              workedByMap.set(rec.user.id, {
+                id: rec.user.id,
+                name: rec.user.name || (rec.user.email ? rec.user.email.split("@")[0] : "Recruiter"),
+                email: rec.user.email,
+                role: rec.user.role || "RECRUITER",
+                assignmentRole: rec.assignmentRole || "RECRUITER",
+                action: rec.assignmentRole === "LEAD_RECRUITER" ? "Lead Recruiter" : "Assigned Recruiter",
+                isCreator: rec.user.id === (job.ownerId || job.created_by),
+                assignedAt: rec.assignedAt,
+              });
+            }
+          }
+        }
+
+        const ownerUser = job.owner || job.user;
+        if (ownerUser && !workedByMap.has(ownerUser.id) && !isExcludedWorker(ownerUser.name, ownerUser.email)) {
+          workedByMap.set(ownerUser.id, {
+            id: ownerUser.id,
+            name:
+              ownerUser.name ||
+              (ownerUser.email ? ownerUser.email.split("@")[0] : "Administrator"),
+            email: ownerUser.email,
+            role: ownerUser.role || "ADMIN",
+            assignmentRole: "LEAD_RECRUITER",
+            action: "Requisition Owner",
+            isCreator: true,
+          });
+        }
+        if (Array.isArray(job.candidates)) {
+          for (const cand of job.candidates) {
+            if (
+              cand.user &&
+              !workedByMap.has(cand.user.id) &&
+              !isExcludedWorker(cand.user.name, cand.user.email)
+            ) {
+              workedByMap.set(cand.user.id, {
+                id: cand.user.id,
+                name:
+                  cand.user.name ||
+                  (cand.user.email
+                    ? cand.user.email.split("@")[0]
+                    : "Recruiter"),
+                email: cand.user.email,
+                role: cand.user.role || "MEMBER",
+                action: "Processed Candidate",
+                isCreator: false,
+              });
+            }
+          }
+        }
+
+        const overview = await buildJobDetailsOverview(job.id, jobOrg);
+        const openingsCount = Math.max(1, Number(job.openingsCount || 1));
+        const closureProgress = Math.min(100, Math.round((overview.metrics.joinedCount / openingsCount) * 100));
+
+        const enrichedJob = {
+          ...job,
+          openingsCount,
+          workedBy: Array.from(workedByMap.values()),
+          assignedRecruiters: (job.recruiters || []).map((r: any) => ({
+            id: r.id,
+            userId: r.userId,
+            assignmentRole: r.assignmentRole,
+            assignedAt: r.assignedAt,
+            name: r.user?.name || r.user?.email || "Recruiter",
+            email: r.user?.email || null,
+            role: r.user?.role || "RECRUITER",
+          })),
+          requirementsCount: job.requirements?.length || 0,
+          candidatesCount: Math.max(job._count?.candidates || 0, overview.metrics.applicationsCount),
+          applicationsCount: overview.metrics.applicationsCount,
+          submittedCount: overview.metrics.submittedCount,
+          selectedCount: overview.metrics.selectedCount,
+          joinedCount: overview.metrics.joinedCount,
+          remainingVacancies: Math.max(0, openingsCount - overview.metrics.joinedCount),
+          closureProgress,
+          applications: overview.applications,
+          activityHistory: overview.activityHistory,
+          clientPortalId: job.clientRecord?.portalId || null,
+        };
+
+        if (GLOBAL_JOB_STORE.size >= 200) {
+          const oldestKey = GLOBAL_JOB_STORE.keys().next().value;
+          if (oldestKey) GLOBAL_JOB_STORE.delete(oldestKey);
+        }
+        GLOBAL_JOB_STORE.set(job.id, enrichedJob);
+
+        res.status(200).json({ job: enrichedJob });
+        return;
+      }
+    }
+
+    // 2. Fallback check in-memory store for non-UUID sample/custom IDs
     if (GLOBAL_JOB_STORE.has(jobId)) {
       const gJob = GLOBAL_JOB_STORE.get(jobId);
       if (!isSuperAdmin) {
@@ -1620,143 +2061,6 @@ export const getJobById = async (
       }
       res.status(200).json({ job: gJob });
       return;
-    }
-
-    // 2. Try finding in database if valid UUID
-    if (UUID_REGEX.test(jobId)) {
-      const job = await prisma.job.findUnique({
-        where: { id: jobId },
-        include: {
-          requirements: true,
-          user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              role: true,
-            },
-          },
-          candidates: {
-            select: {
-              id: true,
-              created_by: true,
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  role: true,
-                },
-              },
-            },
-          },
-          _count: {
-            select: {
-              candidates: true,
-              applications: true,
-            },
-          },
-        },
-      });
-
-      if (job) {
-        // Enforce Multi-Tenancy & RBAC
-        const jobOrg = job.organizationId || "org-tasknera";
-        if (!isSuperAdmin) {
-          if (!isSameOrg(jobOrg, userOrgId)) {
-            res.status(403).json({
-              error:
-                "Forbidden: Access denied to other organization job requisition.",
-            });
-            return;
-          }
-          if (!isClientAdmin && job.created_by !== req.user?.userId) {
-            const creatorRole = job.user?.role;
-            const isCreatedByAdmin =
-              creatorRole === "SUPER_ADMIN" ||
-              creatorRole === "CLIENT_ADMIN" ||
-              creatorRole === "ADMIN" ||
-              job.user?.email === "operations@tasknera.com" ||
-              job.user?.email === "admin@gmail.com";
-            if (!isCreatedByAdmin) {
-              res.status(403).json({
-                error:
-                  "Forbidden: You do not have permission to view this requisition.",
-              });
-              return;
-            }
-          }
-        }
-
-        if (GLOBAL_JOB_STORE.size >= 200) {
-          const oldestKey = GLOBAL_JOB_STORE.keys().next().value;
-          if (oldestKey) GLOBAL_JOB_STORE.delete(oldestKey);
-        }
-        GLOBAL_JOB_STORE.set(job.id, job);
-
-        const isExcludedWorker = (
-          name?: string | null,
-          email?: string | null,
-        ) => {
-          const n = (name || "").toLowerCase().trim();
-          const e = (email || "").toLowerCase().trim();
-          return (
-            n === "tasknera user" ||
-            n === "tasknera" ||
-            n === "unassigned" ||
-            e.startsWith("frontend_user") ||
-            e.includes("frontend_user") ||
-            e.includes("tasknera_user")
-          );
-        };
-
-        const workedByMap = new Map<string, any>();
-        if (job.user && !isExcludedWorker(job.user.name, job.user.email)) {
-          workedByMap.set(job.user.id, {
-            id: job.user.id,
-            name:
-              job.user.name ||
-              (job.user.email ? job.user.email.split("@")[0] : "Administrator"),
-            email: job.user.email,
-            role: job.user.role || "ADMIN",
-            action: "Created Requisition",
-            isCreator: true,
-          });
-        }
-        if (Array.isArray(job.candidates)) {
-          for (const cand of job.candidates) {
-            if (
-              cand.user &&
-              !workedByMap.has(cand.user.id) &&
-              !isExcludedWorker(cand.user.name, cand.user.email)
-            ) {
-              workedByMap.set(cand.user.id, {
-                id: cand.user.id,
-                name:
-                  cand.user.name ||
-                  (cand.user.email
-                    ? cand.user.email.split("@")[0]
-                    : "Recruiter"),
-                email: cand.user.email,
-                role: cand.user.role || "MEMBER",
-                action: "Processed Candidate",
-                isCreator: false,
-              });
-            }
-          }
-        }
-
-        res.status(200).json({
-          job: {
-            ...job,
-            workedBy: Array.from(workedByMap.values()),
-            requirementsCount: job.requirements?.length || 0,
-            candidatesCount: job._count?.candidates || 0,
-            applicationsCount: job._count?.applications || 0,
-          },
-        });
-        return;
-      }
     }
 
     // 3. Check sample jobs if not found in database (isolated to default tenant)
@@ -1904,14 +2208,8 @@ export const updateJob = async (
 
     // Optional Status Validation if provided
     if (status) {
-      const validStatuses = [
-        "draft",
-        "active",
-        "published",
-        "closed",
-        "archived",
-      ];
-      if (!validStatuses.includes(String(status).toLowerCase().trim())) {
+      const validStatuses = [...ALLOWED_JOB_STATUSES];
+      if (!validStatuses.includes(String(status).toLowerCase().trim() as any)) {
         res.status(400).json({
           error: `Invalid status. Allowed values: ${validStatuses.join(", ")}`,
         });
@@ -1988,6 +2286,7 @@ export const updateJob = async (
     // Check if job exists in database
     const existingJob = await prisma.job.findUnique({
       where: { id: jobId },
+      include: { recruiters: true },
     });
 
     if (!existingJob) {
@@ -1997,25 +2296,87 @@ export const updateJob = async (
     const jobOrg = existingJob.organizationId || "org-tasknera";
 
     // Enforce Tenant Isolation & RBAC
+    const isAssignedRecruiter = (existingJob.recruiters || []).some(
+      (r) => r.userId === req.user?.userId && r.isActive,
+    );
     if (!isSuperAdmin) {
-      if (jobOrg !== userOrgId) {
+      if (!isSameOrg(jobOrg, userOrgId)) {
         res.status(403).json({
           error:
             "Forbidden: You cannot modify job requisitions belonging to another organization.",
         });
         return;
       }
-      if (!isClientAdmin && existingJob.created_by !== req.user?.userId) {
+      if (
+        !isClientAdmin &&
+        existingJob.created_by !== req.user?.userId &&
+        existingJob.ownerId !== req.user?.userId &&
+        !isAssignedRecruiter
+      ) {
         res.status(403).json({
-          error: "Forbidden: You can only edit requisitions created by you.",
+          error: "Forbidden: You can only edit requisitions owned or assigned to you.",
         });
         return;
       }
     }
 
     const updateData: any = {};
-    if (client !== undefined) updateData.client = String(client).trim();
-    if (position !== undefined) updateData.position = String(position).trim();
+    const validatedMeta = safeValidateJobUpdateFields({
+      ...(client !== undefined ? { client } : {}),
+      ...(position !== undefined ? { position } : {}),
+      ...(req.body.openingsCount !== undefined || req.body.vacancies !== undefined
+        ? { openingsCount: req.body.openingsCount ?? req.body.vacancies }
+        : {}),
+      ...(req.body.minExperience !== undefined ? { minExperience: req.body.minExperience } : {}),
+      ...(req.body.maxExperience !== undefined ? { maxExperience: req.body.maxExperience } : {}),
+      ...(req.body.priority !== undefined ? { priority: req.body.priority } : {}),
+    });
+
+    if (client !== undefined || req.body.clientId !== undefined) {
+      const resolvedClient = await resolveOrUpsertClient({
+        organizationId: jobOrg,
+        clientName: validatedMeta.client || existingJob.client,
+        clientId: req.body.clientId ? String(req.body.clientId) : null,
+      });
+      updateData.client = resolvedClient.name;
+      updateData.clientId = resolvedClient.id;
+    }
+    if (validatedMeta.position !== undefined) updateData.position = validatedMeta.position;
+    if (validatedMeta.openingsCount !== undefined) updateData.openingsCount = validatedMeta.openingsCount;
+    if (validatedMeta.minExperience !== undefined) updateData.minExperience = validatedMeta.minExperience;
+    if (validatedMeta.maxExperience !== undefined) updateData.maxExperience = validatedMeta.maxExperience;
+    if (validatedMeta.priority !== undefined) updateData.priority = validatedMeta.priority;
+    if (req.body.department !== undefined) {
+      updateData.department = req.body.department ? String(req.body.department).trim() : null;
+    }
+    if (req.body.targetClosureDate !== undefined) {
+      if (!req.body.targetClosureDate) {
+        updateData.targetClosureDate = null;
+      } else {
+        const dt = new Date(String(req.body.targetClosureDate));
+        if (!Number.isNaN(dt.getTime())) updateData.targetClosureDate = dt;
+      }
+    }
+    if (req.body.ownerId !== undefined && UUID_REGEX.test(String(req.body.ownerId))) {
+      updateData.ownerId = String(req.body.ownerId);
+    }
+
+    const nextMandSkills =
+      req.body.mandatorySkills !== undefined ? normalizeSkillArray(req.body.mandatorySkills) : undefined;
+    const nextPrefSkills =
+      req.body.preferredSkills !== undefined ? normalizeSkillArray(req.body.preferredSkills) : undefined;
+    if (nextMandSkills !== undefined) updateData.mandatorySkills = nextMandSkills;
+    if (nextPrefSkills !== undefined) updateData.preferredSkills = nextPrefSkills;
+    if (nextMandSkills !== undefined || nextPrefSkills !== undefined || req.body.skillsRequired !== undefined) {
+      updateData.skillsRequired = Array.from(
+        new Set([
+          ...normalizeSkillArray(req.body.skillsRequired),
+          ...(nextMandSkills ?? existingJob.mandatorySkills ?? []),
+          ...(nextPrefSkills ?? existingJob.preferredSkills ?? []),
+        ]),
+      );
+    }
+
     if (location !== undefined)
       updateData.location = location ? String(location).trim() : null;
     if (work_mode !== undefined)
@@ -2026,18 +2387,70 @@ export const updateJob = async (
       updateData.jd_text = jd_text ? String(jd_text).trim() : null;
     if (jd_file_url !== undefined)
       updateData.jd_file_url = jd_file_url ? String(jd_file_url).trim() : null;
-    if (status !== undefined)
-      updateData.status = String(status).toLowerCase().trim();
+    if (status !== undefined) {
+      const normalizedStatus = String(status).toLowerCase().trim();
+      updateData.status = normalizedStatus;
+      if (normalizedStatus === "paused") {
+        updateData.pausedAt = new Date();
+        updateData.closedAt = null;
+      } else if (normalizedStatus === "closed") {
+        updateData.closedAt = new Date();
+      } else if (normalizedStatus === "active" || normalizedStatus === "published") {
+        updateData.pausedAt = null;
+        updateData.closedAt = null;
+      }
+    }
 
     const updatedJob = await prisma.job.update({
       where: { id: jobId },
       data: updateData,
       include: {
         requirements: true,
+        clientRecord: true,
+        owner: { select: { id: true, name: true, email: true, role: true } },
+        recruiters: {
+          where: { isActive: true },
+          include: { user: { select: { id: true, name: true, email: true, role: true } } },
+        },
       },
     });
 
-    GLOBAL_JOB_STORE.set(jobId, updatedJob);
+    if (nextMandSkills !== undefined || nextPrefSkills !== undefined) {
+      await syncSkillRequirementsOnJob({
+        jobId,
+        mandatorySkills: nextMandSkills ?? updatedJob.mandatorySkills ?? [],
+        preferredSkills: nextPrefSkills ?? updatedJob.preferredSkills ?? [],
+      });
+    }
+
+    if (Array.isArray(req.body.recruiters) || Array.isArray(req.body.assignedRecruiterIds)) {
+      const list = Array.isArray(req.body.recruiters)
+        ? req.body.recruiters
+        : req.body.assignedRecruiterIds.map((uid: string) => ({
+            userId: String(uid),
+            assignmentRole: String(uid) === (updatedJob.ownerId || updatedJob.created_by) ? "LEAD_RECRUITER" : "RECRUITER",
+          }));
+      await syncJobRecruiters({
+        organizationId: jobOrg,
+        jobId,
+        recruiters: list,
+        assignedById: req.user?.userId,
+        replaceExisting: true,
+      });
+    }
+
+    await recordJobActivity({
+      organizationId: jobOrg,
+      jobId,
+      actorId: req.user?.userId,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: status !== undefined && existingJob.status !== updateData.status ? `JOB_STATUS_${String(updateData.status).toUpperCase()}` : "UPDATE_JOB",
+      summary: `Updated requisition ${updatedJob.jobCode || updatedJob.position}`,
+      changes: updateData,
+    });
+
+    GLOBAL_JOB_STORE.delete(jobId);
 
     res.status(200).json({
       message: "Job updated successfully",
@@ -2399,5 +2812,379 @@ export const getJobDocumentController = async (
   } catch (error: any) {
     console.error("[Get Job Document Error]", error);
     res.status(500).json({ error: error?.message || "Failed to fetch original JD document." });
+  }
+};
+
+// @desc    List organization Clients (Client table + CLIENT_PORTAL + Jobs) for Job linking
+// @route   GET /api/jobs/clients-list
+// @access  Private
+export const listClientsForJobsController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    const isSuperAdmin = req.user.role === "SUPER_ADMIN";
+    const orgId = req.user.organizationId || "org-tasknera";
+    const clients = await listOrganizationClients(orgId, isSuperAdmin);
+    res.status(200).json({ success: true, count: clients.length, clients });
+  } catch (error: any) {
+    console.error("[List Clients For Jobs Error]", error);
+    res.status(500).json({ error: "Failed to load clients list", clients: [] });
+  }
+};
+
+// @desc    Pause, Resume, Close, or Reopen a Job Requisition
+// @route   PATCH /api/jobs/:id/status
+// @access  Private
+export const patchJobStatusController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const jobId = String(req.params.id || "").trim();
+    const rawStatus = String(req.body?.status || "").toLowerCase().trim();
+    if (!jobId) {
+      res.status(400).json({ error: "Job ID is required." });
+      return;
+    }
+    if (!ALLOWED_JOB_STATUSES.includes(rawStatus as any)) {
+      res.status(400).json({ error: `Invalid status. Allowed: ${ALLOWED_JOB_STATUSES.join(", ")}` });
+      return;
+    }
+
+    const callerRole = req.user?.role || "MEMBER";
+    const isSuperAdmin = callerRole === "SUPER_ADMIN";
+    const isClientAdmin = callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN";
+    const userOrgId = req.user?.organizationId || "org-tasknera";
+
+    if (!UUID_REGEX.test(jobId)) {
+      const mem = GLOBAL_JOB_STORE.get(jobId);
+      if (!mem) {
+        res.status(404).json({ error: `Job "${jobId}" not found.` });
+        return;
+      }
+      const nextMem = { ...mem, status: rawStatus };
+      GLOBAL_JOB_STORE.set(jobId, nextMem);
+      res.status(200).json({ success: true, job: nextMem });
+      return;
+    }
+
+    const existing = await prisma.job.findUnique({
+      where: { id: jobId },
+      include: { recruiters: true },
+    });
+    if (!existing) {
+      res.status(404).json({ error: `Job "${jobId}" not found.` });
+      return;
+    }
+    const jobOrg = existing.organizationId || "org-tasknera";
+    const isAssigned = (existing.recruiters || []).some((r) => r.userId === req.user?.userId && r.isActive);
+    if (!isSuperAdmin) {
+      if (!isSameOrg(jobOrg, userOrgId)) {
+        res.status(403).json({ error: "Forbidden: Cross-organization job modification blocked." });
+        return;
+      }
+      if (!isClientAdmin && existing.created_by !== req.user?.userId && existing.ownerId !== req.user?.userId && !isAssigned) {
+        res.status(403).json({ error: "Forbidden: Insufficient permission to change job status." });
+        return;
+      }
+    }
+
+    const updateData: any = { status: rawStatus };
+    if (rawStatus === "paused") {
+      updateData.pausedAt = new Date();
+      updateData.closedAt = null;
+    } else if (rawStatus === "closed") {
+      updateData.closedAt = new Date();
+    } else if (rawStatus === "active" || rawStatus === "published") {
+      updateData.pausedAt = null;
+      updateData.closedAt = null;
+    }
+
+    const updated = await prisma.job.update({
+      where: { id: jobId },
+      data: updateData,
+    });
+
+    await recordJobActivity({
+      organizationId: jobOrg,
+      jobId,
+      actorId: req.user?.userId,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: `JOB_STATUS_${rawStatus.toUpperCase()}`,
+      summary: `Changed status of ${existing.jobCode || existing.position} from "${existing.status}" to "${rawStatus}"`,
+      changes: { fromStatus: existing.status, toStatus: rawStatus },
+    });
+
+    GLOBAL_JOB_STORE.delete(jobId);
+    res.status(200).json({ success: true, message: `Job status updated to ${rawStatus}`, job: updated });
+  } catch (error: any) {
+    console.error("[Patch Job Status Error]", error);
+    res.status(500).json({ error: error?.message || "Failed to update job status." });
+  }
+};
+
+// @desc    Duplicate an existing Job Requisition (specs, skills, requirements, recruiters, fresh jobCode)
+// @route   POST /api/jobs/:id/duplicate
+// @access  Private
+export const duplicateJobController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
+    const sourceId = String(req.params.id || "").trim();
+    if (!UUID_REGEX.test(sourceId)) {
+      res.status(400).json({ error: "Valid Job UUID required for duplication." });
+      return;
+    }
+
+    const callerRole = req.user.role || "MEMBER";
+    const isSuperAdmin = callerRole === "SUPER_ADMIN";
+    const userOrgId = req.user.organizationId || "org-tasknera";
+
+    const source = await prisma.job.findUnique({
+      where: { id: sourceId },
+      include: {
+        requirements: true,
+        recruiters: { where: { isActive: true } },
+      },
+    });
+    if (!source) {
+      res.status(404).json({ error: "Source job not found." });
+      return;
+    }
+
+    const jobOrg = source.organizationId || "org-tasknera";
+    if (!isSuperAdmin && !isSameOrg(jobOrg, userOrgId)) {
+      res.status(403).json({ error: "Forbidden: Cannot duplicate job from another organization." });
+      return;
+    }
+
+    const nextJobCode = await generateNextJobCode(jobOrg);
+    const requestedStatus = String(req.body?.status || "draft").toLowerCase().trim();
+    const status = ALLOWED_JOB_STATUSES.includes(requestedStatus as any) ? requestedStatus : "draft";
+    const nextPosition = req.body?.position
+      ? String(req.body.position).trim()
+      : `${source.position} (Copy)`;
+
+    const cloned = await prisma.job.create({
+      data: {
+        jobCode: nextJobCode,
+        clientId: source.clientId,
+        client: source.client,
+        position: nextPosition,
+        jd_file_url: source.jd_file_url,
+        jd_text: source.jd_text,
+        original_jd: source.original_jd,
+        normalized_jd: source.normalized_jd ?? undefined,
+        ai_processing_status: source.ai_processing_status,
+        ai_model: source.ai_model,
+        location: source.location,
+        work_mode: source.work_mode,
+        salary: source.salary,
+        department: source.department,
+        openingsCount: source.openingsCount || 1,
+        priority: source.priority || "MEDIUM",
+        minExperience: source.minExperience,
+        maxExperience: source.maxExperience,
+        skillsRequired: source.skillsRequired || [],
+        mandatorySkills: source.mandatorySkills || [],
+        preferredSkills: source.preferredSkills || [],
+        targetClosureDate: source.targetClosureDate,
+        status,
+        created_by: req.user.userId,
+        ownerId: req.user.userId,
+        organizationId: jobOrg,
+        requirements: {
+          create: (source.requirements || []).map((r) => ({
+            requirement: r.requirement,
+            category: r.category,
+            weight: r.weight,
+            is_mandatory: r.is_mandatory,
+            evidence_required: r.evidence_required,
+            recruiter_confirmed: r.recruiter_confirmed,
+            source_evidence: r.source_evidence,
+            needs_verification: r.needs_verification,
+            aliases: r.aliases || [],
+            context: r.context,
+          })),
+        },
+      },
+      include: {
+        requirements: true,
+        clientRecord: true,
+      },
+    });
+
+    const recruitersToClone: Array<{ userId: string; assignmentRole?: string }> = (source.recruiters || []).map((r) => ({
+      userId: r.userId,
+      assignmentRole: r.assignmentRole,
+    }));
+    if (!recruitersToClone.some((r) => r.userId === req.user!.userId)) {
+      recruitersToClone.unshift({ userId: req.user.userId, assignmentRole: "LEAD_RECRUITER" });
+    }
+    await syncJobRecruiters({
+      organizationId: jobOrg,
+      jobId: cloned.id,
+      recruiters: recruitersToClone,
+      assignedById: req.user.userId,
+      replaceExisting: false,
+    });
+
+    await recordJobActivity({
+      organizationId: jobOrg,
+      jobId: cloned.id,
+      actorId: req.user.userId,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: "DUPLICATE_JOB",
+      summary: `Duplicated requisition from ${source.jobCode || source.position} into ${nextJobCode}: ${nextPosition}`,
+      changes: { sourceJobId: source.id, sourceJobCode: source.jobCode, newJobCode: nextJobCode },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Job duplicated as ${nextJobCode}`,
+      job: cloned,
+    });
+  } catch (error: any) {
+    console.error("[Duplicate Job Error]", error);
+    res.status(500).json({ error: error?.message || "Failed to duplicate job." });
+  }
+};
+
+// @desc    Get assigned recruiters for a job
+// @route   GET /api/jobs/:id/recruiters
+// @access  Private
+export const getJobRecruitersController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const jobId = String(req.params.id || "").trim();
+    if (!UUID_REGEX.test(jobId)) {
+      res.status(400).json({ error: "Valid Job UUID required." });
+      return;
+    }
+    const job = await prisma.job.findUnique({
+      where: { id: jobId },
+      select: { id: true, organizationId: true, ownerId: true, created_by: true },
+    });
+    if (!job) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+    if (req.user?.role !== "SUPER_ADMIN" && !isSameOrg(job.organizationId, req.user?.organizationId)) {
+      res.status(403).json({ error: "Forbidden: Cross-organization access denied." });
+      return;
+    }
+    const recruiters = await prisma.jobRecruiter.findMany({
+      where: { jobId, isActive: true },
+      include: {
+        user: { select: { id: true, name: true, email: true, role: true, customRole: true } },
+      },
+      orderBy: { assignedAt: "asc" },
+    });
+    res.status(200).json({ success: true, ownerId: job.ownerId || job.created_by, recruiters });
+  } catch (error: any) {
+    console.error("[Get Job Recruiters Error]", error);
+    res.status(500).json({ error: "Failed to load job recruiters." });
+  }
+};
+
+// @desc    Assign or update multiple recruiters and owner on a job
+// @route   PUT /api/jobs/:id/recruiters
+// @access  Private
+export const assignJobRecruitersController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const jobId = String(req.params.id || "").trim();
+    if (!UUID_REGEX.test(jobId)) {
+      res.status(400).json({ error: "Valid Job UUID required." });
+      return;
+    }
+    const job = await prisma.job.findUnique({
+      where: { id: jobId },
+      select: { id: true, organizationId: true, position: true, jobCode: true, ownerId: true, created_by: true },
+    });
+    if (!job) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+    const jobOrg = job.organizationId || "org-tasknera";
+    const callerRole = req.user?.role || "MEMBER";
+    const isSuperAdmin = callerRole === "SUPER_ADMIN";
+    const isClientAdmin = callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN" || callerRole === "TEAM_LEADER";
+    if (!isSuperAdmin && !isSameOrg(jobOrg, req.user?.organizationId)) {
+      res.status(403).json({ error: "Forbidden: Cross-organization access denied." });
+      return;
+    }
+    if (!isSuperAdmin && !isClientAdmin && job.created_by !== req.user?.userId && job.ownerId !== req.user?.userId) {
+      res.status(403).json({ error: "Forbidden: Only Administrators, Team Leaders, or Job Owners can reassign recruiters." });
+      return;
+    }
+
+    const rawList = Array.isArray(req.body?.recruiters)
+      ? req.body.recruiters
+      : Array.isArray(req.body?.recruiterIds)
+      ? req.body.recruiterIds.map((uid: string) => ({ userId: uid, assignmentRole: "RECRUITER" }))
+      : [];
+
+    const normalizedList: Array<{ userId: string; assignmentRole?: string }> = rawList
+      .filter((r: any) => r && UUID_REGEX.test(String(r.userId || r)))
+      .map((r: any) => ({
+        userId: String(r.userId || r),
+        assignmentRole: String(r.assignmentRole || "RECRUITER").trim() || "RECRUITER",
+      }));
+
+    if (req.body?.ownerId && UUID_REGEX.test(String(req.body.ownerId))) {
+      const nextOwnerId = String(req.body.ownerId);
+      await prisma.job.update({
+        where: { id: jobId },
+        data: { ownerId: nextOwnerId },
+      });
+      if (!normalizedList.some((r) => r.userId === nextOwnerId)) {
+        normalizedList.unshift({ userId: nextOwnerId, assignmentRole: "LEAD_RECRUITER" });
+      }
+    }
+
+    const assigned = await syncJobRecruiters({
+      organizationId: jobOrg,
+      jobId,
+      recruiters: normalizedList,
+      assignedById: req.user?.userId,
+      replaceExisting: true,
+    });
+
+    await recordJobActivity({
+      organizationId: jobOrg,
+      jobId,
+      actorId: req.user?.userId,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: "ASSIGN_JOB_RECRUITERS",
+      summary: `Assigned ${assigned.length} recruiter(s) to ${job.jobCode || job.position}`,
+      changes: {
+        recruiterIds: assigned.map((a: any) => a.userId),
+        ownerId: req.body?.ownerId || job.ownerId || job.created_by,
+      },
+    });
+
+    GLOBAL_JOB_STORE.delete(jobId);
+    res.status(200).json({ success: true, recruiters: assigned });
+  } catch (error: any) {
+    console.error("[Assign Job Recruiters Error]", error);
+    res.status(500).json({ error: error?.message || "Failed to assign recruiters." });
   }
 };

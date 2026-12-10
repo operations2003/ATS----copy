@@ -3,6 +3,14 @@ import path from 'path';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { buildOrgFilter, isUuid, resolveAuditOrgId } from '../utils/orgUtils';
+import {
+  buildCandidateCanonicalKey,
+  normalizeEmailNullable,
+  normalizePhoneNullable,
+  normalizeToApplicationStage,
+} from '../utils/dbValidation';
+import { recordApplicationEvent } from './activityHistoryService';
+import { generateNextApplicationCode } from './applicationService';
 import { CandidateParsedProfile, cleanFileNameForDisplay, isInvalidCandidateName } from './cvParsingService';
 
 export type ProcessingStage =
@@ -436,7 +444,13 @@ export async function findExistingCandidateByIdentity(params: {
   const orClauses: any[] = [];
   if (params.fileHash) orClauses.push({ file_hash: params.fileHash });
   if (params.fileMd5) orClauses.push({ file_hash: params.fileMd5 });
-  if (cleanEmail) orClauses.push({ email: { equals: cleanEmail, mode: 'insensitive' } });
+  if (cleanEmail) {
+    orClauses.push({ normalizedEmail: cleanEmail });
+    orClauses.push({ email: { equals: cleanEmail, mode: 'insensitive' } });
+  }
+  if (cleanPhone) {
+    orClauses.push({ normalizedPhone: cleanPhone });
+  }
 
   if (orClauses.length > 0) {
     const match = await prisma.candidate.findFirst({
@@ -533,11 +547,36 @@ export async function resolveOrCreateCandidateInDb(
       // Same exact file already parsed for a DIFFERENT job -> link to this job without duplicating candidate row
       if (sameFileHash && !wasFailed && !isAlreadyLinkedToJob) {
         if (dbJobId) {
-          await prisma.candidateApplication.upsert({
+          const existingPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: existing.id } }, select: { applicationCode: true } }).catch(() => null);
+          const nextAppCode = existingPair?.applicationCode || await generateNextApplicationCode(organizationId);
+          const linkedApp = await prisma.candidateApplication.upsert({
             where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: existing.id } },
-            update: { status: 'active' },
-            create: { job_id: dbJobId, candidate_id: existing.id, stage: 'PARSED', status: 'active' },
+            update: { organizationId, status: 'active', ...(!existingPair?.applicationCode ? { applicationCode: nextAppCode } : {}) },
+            create: {
+              applicationCode: nextAppCode,
+              organizationId,
+              job_id: dbJobId,
+              candidate_id: existing.id,
+              stage: 'PARSED',
+              currentStage: normalizeToApplicationStage('PARSED'),
+              assignedRecruiterId: isUuid(createdBy) ? createdBy : null,
+              source: source || existing.source || 'manual_upload',
+              status: 'active',
+            },
           }).catch(() => null);
+          if (linkedApp) {
+            await recordApplicationEvent({
+              organizationId,
+              applicationId: linkedApp.id,
+              candidateId: existing.id,
+              jobId: dbJobId,
+              eventType: 'APPLICATION_CREATED',
+              toStage: linkedApp.currentStage,
+              title: 'Existing candidate profile linked to job',
+              actorId: isUuid(createdBy) ? createdBy : null,
+              eventKey: `app_created:${linkedApp.id}`,
+            });
+          }
         }
         return {
           outcome: 'LINKED_FROM_EXISTING',
@@ -547,13 +586,26 @@ export async function resolveOrCreateCandidateInDb(
       }
 
       // Updated CV version (same email/phone, newer/different file_hash) OR recovering previously FAILED candidate -> update in-place!
+      const mergedEmail = cleanEmail || existing.email;
+      const mergedPhone = profile?.phone?.trim() || existing.phone;
+      const mergedHash = fileHash || existing.file_hash;
+      const canonicalKey = buildCandidateCanonicalKey({
+        id: existing.id,
+        email: mergedEmail,
+        phone: mergedPhone,
+        fileHash: mergedHash,
+      });
+
       const updated = await prisma.candidate.update({
         where: { id: existing.id },
         data: {
           job_id: existing.job_id || dbJobId,
           name: !isInvalidCandidateName(safeName) ? safeName : existing.name,
-          email: cleanEmail || existing.email,
-          phone: profile?.phone?.trim() || existing.phone,
+          email: mergedEmail,
+          normalizedEmail: normalizeEmailNullable(mergedEmail),
+          phone: mergedPhone,
+          normalizedPhone: normalizePhoneNullable(mergedPhone),
+          canonicalKey,
           location: profile?.location?.trim() || existing.location,
           total_experience: profile?.totalExperience || existing.total_experience,
           relevant_experience: profile?.relevantExperience || profile?.totalExperience || existing.relevant_experience,
@@ -561,7 +613,8 @@ export async function resolveOrCreateCandidateInDb(
           current_company: profile?.currentCompany?.trim() || existing.current_company,
           summary: profile?.summary?.trim() || existing.summary,
           resume_file_url: decodeUploadedFileName(fileName) || existing.resume_file_url,
-          file_hash: fileHash || existing.file_hash,
+          primaryResumeUrl: decodeUploadedFileName(fileName) || existing.primaryResumeUrl || existing.resume_file_url,
+          file_hash: mergedHash,
           raw_text: rawText && rawText.length > 0 ? rawText : existing.raw_text,
           parsing_status: parsingStatus,
           processing_stage: stage,
@@ -571,11 +624,35 @@ export async function resolveOrCreateCandidateInDb(
       });
 
       if (dbJobId) {
-        await prisma.candidateApplication.upsert({
+        const existingPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: updated.id } }, select: { applicationCode: true } }).catch(() => null);
+        const nextAppCode = existingPair?.applicationCode || await generateNextApplicationCode(organizationId);
+        const upsertedApp = await prisma.candidateApplication.upsert({
           where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: updated.id } },
-          update: { status: 'active' },
-          create: { job_id: dbJobId, candidate_id: updated.id, stage: 'PARSED', status: 'active' },
+          update: { organizationId, status: 'active', ...(!existingPair?.applicationCode ? { applicationCode: nextAppCode } : {}) },
+          create: {
+            applicationCode: nextAppCode,
+            organizationId,
+            job_id: dbJobId,
+            candidate_id: updated.id,
+            stage: 'PARSED',
+            currentStage: normalizeToApplicationStage('PARSED'),
+            assignedRecruiterId: isUuid(createdBy) ? createdBy : null,
+            source: source || 'manual_upload',
+            status: 'active',
+          },
         }).catch(() => null);
+        if (upsertedApp) {
+          await recordApplicationEvent({
+            organizationId,
+            applicationId: upsertedApp.id,
+            candidateId: updated.id,
+            jobId: dbJobId,
+            eventType: wasFailed ? 'APPLICATION_RECOVERED' : 'CV_VERSION_UPDATED',
+            toStage: upsertedApp.currentStage,
+            title: wasFailed ? 'Candidate profile recovered from failed parse' : 'Candidate CV updated on profile',
+            actorId: isUuid(createdBy) ? createdBy : null,
+          });
+        }
       }
 
       return {
@@ -586,13 +663,41 @@ export async function resolveOrCreateCandidateInDb(
     }
 
     // No existing candidate matches verified identity -> create single authoritative Candidate record
+    const newId = crypto.randomUUID();
+    const initialEmail = cleanEmail || null;
+    const initialPhone = profile?.phone?.trim() || null;
+    const initialHash = fileHash || null;
+    const canonicalKey = buildCandidateCanonicalKey({
+      id: newId,
+      email: initialEmail,
+      phone: initialPhone,
+      fileHash: initialHash,
+    });
+    const orgCodeRows = await prisma.candidate.findMany({
+      where: { organizationId: buildOrgFilter(organizationId), candidateCode: { not: null } },
+      select: { candidateCode: true },
+    }).catch(() => []);
+    let maxCandNum = 1000;
+    for (const row of orgCodeRows) {
+      const m = String(row.candidateCode || '').match(/^CAND-(\d+)$/i);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (parsed > maxCandNum) maxCandNum = parsed;
+      }
+    }
+    const candidateCode = `CAND-${maxCandNum + 1}`;
     const created = await prisma.candidate.create({
       data: {
+        id: newId,
+        candidateCode,
         job_id: dbJobId,
         organizationId,
         name: safeName,
-        email: cleanEmail || null,
-        phone: profile?.phone?.trim() || null,
+        email: initialEmail,
+        normalizedEmail: normalizeEmailNullable(initialEmail),
+        phone: initialPhone,
+        normalizedPhone: normalizePhoneNullable(initialPhone),
+        canonicalKey,
         location: profile?.location?.trim() || null,
         total_experience: profile?.totalExperience || null,
         relevant_experience: profile?.relevantExperience || profile?.totalExperience || null,
@@ -600,7 +705,8 @@ export async function resolveOrCreateCandidateInDb(
         current_company: profile?.currentCompany?.trim() || null,
         summary: profile?.summary?.trim() || null,
         resume_file_url: decodeUploadedFileName(fileName),
-        file_hash: fileHash || null,
+        primaryResumeUrl: decodeUploadedFileName(fileName),
+        file_hash: initialHash,
         raw_text: rawText || '',
         parsing_status: parsingStatus,
         processing_stage: stage,
@@ -611,16 +717,36 @@ export async function resolveOrCreateCandidateInDb(
     });
 
     if (dbJobId) {
-      await prisma.candidateApplication.upsert({
+      const initialStageStr = parsingStatus === 'PARSED' ? 'PARSED' : 'SOURCED';
+      const nextAppCode = await generateNextApplicationCode(organizationId);
+      const createdApp = await prisma.candidateApplication.upsert({
         where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: created.id } },
-        update: { stage: parsingStatus === 'PARSED' ? 'PARSED' : 'SOURCED', status: 'active' },
+        update: { organizationId, stage: initialStageStr, currentStage: normalizeToApplicationStage(initialStageStr), status: 'active' },
         create: {
+          applicationCode: nextAppCode,
+          organizationId,
           job_id: dbJobId,
           candidate_id: created.id,
-          stage: parsingStatus === 'PARSED' ? 'PARSED' : 'SOURCED',
+          stage: initialStageStr,
+          currentStage: normalizeToApplicationStage(initialStageStr),
+          assignedRecruiterId: isUuid(createdBy) ? createdBy : null,
+          source: source || 'manual_upload',
           status: 'active',
         },
       }).catch(() => null);
+      if (createdApp) {
+        await recordApplicationEvent({
+          organizationId,
+          applicationId: createdApp.id,
+          candidateId: created.id,
+          jobId: dbJobId,
+          eventType: 'APPLICATION_CREATED',
+          toStage: createdApp.currentStage,
+          title: 'Application created from CV upload',
+          actorId: isUuid(createdBy) ? createdBy : null,
+          eventKey: `app_created:${createdApp.id}`,
+        });
+      }
     }
 
     return {
@@ -850,7 +976,7 @@ export async function scanAndCleanupDuplicateCandidates(params: {
         },
       });
 
-      // Safely re-link evaluations & job applications to primary without colliding on uniq_job_candidate
+      // Safely re-link evaluations, job applications, submissions, feedbacks, tasks, offers, events, docs & notes to primary
       for (const d of dupes) {
         for (const app of d.applications || []) {
           const existsOnPrimary = (primary.applications || []).some((pa: any) => pa.job_id === app.job_id);
@@ -858,7 +984,15 @@ export async function scanAndCleanupDuplicateCandidates(params: {
             await prisma.candidateApplication.upsert({
               where: { job_id_candidate_id: { job_id: app.job_id, candidate_id: primary.id } },
               update: { match_score: app.match_score ?? undefined },
-              create: { job_id: app.job_id, candidate_id: primary.id, stage: app.stage, match_score: app.match_score, status: 'active' },
+              create: {
+                organizationId: primary.organizationId || 'org-tasknera',
+                job_id: app.job_id,
+                candidate_id: primary.id,
+                stage: app.stage,
+                currentStage: normalizeToApplicationStage(app.stage),
+                match_score: app.match_score,
+                status: 'active',
+              },
             }).catch(() => null);
           }
         }
@@ -867,6 +1001,34 @@ export async function scanAndCleanupDuplicateCandidates(params: {
           data: { candidateId: primary.id },
         }).catch(() => null);
         await prisma.candidateHiringActivity.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.submission.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.clientFeedback.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.task.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.offerPlacement.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.applicationEvent.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.candidateDocument.updateMany({
+          where: { candidateId: d.id },
+          data: { candidateId: primary.id },
+        }).catch(() => null);
+        await prisma.candidateNote.updateMany({
           where: { candidateId: d.id },
           data: { candidateId: primary.id },
         }).catch(() => null);

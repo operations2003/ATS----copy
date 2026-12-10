@@ -12,6 +12,7 @@ import clientShareRoutes from './routes/clientShareRoutes';
 import publicClientShareRoutes from './routes/publicClientShareRoutes';
 import clientPortalRoutes from './routes/clientPortalRoutes';
 import workspaceRoutes from './routes/workspaceRoutes';
+import applicationRoutes from './routes/applicationRoutes';
 import {
   securityHeadersMiddleware,
   globalErrorHandler,
@@ -108,6 +109,8 @@ app.use('/api/jobs', jobRoutes);
 app.use('/jobs', jobRoutes);
 app.use('/api/candidates', candidateRoutes);
 app.use('/candidates', candidateRoutes);
+app.use('/api/applications', applicationRoutes);
+app.use('/applications', applicationRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/super-admin', superAdminRoutes);
 app.use('/api/public', publicRoutes);
