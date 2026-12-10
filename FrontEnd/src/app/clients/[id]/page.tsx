@@ -69,7 +69,24 @@ const getClientAvatarGradient = (name: string): string => {
 export default function ClientJobsGridPage() {
   const params = useParams();
   const router = useRouter();
-  const { token, isLoading: authLoading } = useAuth();
+  const { user, token, isLoading: authLoading } = useAuth();
+  const isSuperAdmin =
+    user?.role === 'SUPER_ADMIN' ||
+    user?.email?.toLowerCase().trim() === 'operations@tasknera.com' ||
+    user?.email?.toLowerCase().trim() === 'admin@gmail.com';
+  let canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
+  if (!isSuperAdmin && typeof window !== 'undefined') {
+    try {
+      const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
+      const orgId = user?.organizationId;
+      const uEmail = user?.email?.toLowerCase().trim();
+      if (orgId && overrides[orgId] !== undefined) {
+        canUploadJd = overrides[orgId] === true;
+      } else if (uEmail && overrides[uEmail] !== undefined) {
+        canUploadJd = overrides[uEmail] === true;
+      }
+    } catch { }
+  }
 
   const clientId = decodeURIComponent(String(params?.id || '').trim());
 
@@ -249,6 +266,14 @@ export default function ClientJobsGridPage() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {canUploadJd && client && (
+              <Link
+                href={`/jobs/create?client=${encodeURIComponent(client.clientName)}`}
+                className="px-3.5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold shadow-2xs transition-colors"
+              >
+                + Upload JD
+              </Link>
+            )}
             <button
               type="button"
               onClick={loadClientJobs}
@@ -329,12 +354,22 @@ export default function ClientJobsGridPage() {
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
               Upload a JD for {client?.clientName || 'this client'} from the Clients page or Jobs &amp; Requisitions to view it here.
             </p>
-            <Link
-              href="/clients"
-              className="mt-4 inline-flex items-center px-4 py-2 rounded-xl bg-[#101828] text-white text-xs font-bold hover:bg-slate-800"
-            >
-              Go to Clients
-            </Link>
+            <div className="mt-4 flex items-center justify-center gap-2.5">
+              {canUploadJd && client && (
+                <Link
+                  href={`/jobs/create?client=${encodeURIComponent(client.clientName)}`}
+                  className="inline-flex items-center px-4 py-2 rounded-xl bg-[#3563E9] text-white text-xs font-bold hover:bg-[#2851D6]"
+                >
+                  + Upload JD
+                </Link>
+              )}
+              <Link
+                href="/clients"
+                className="inline-flex items-center px-4 py-2 rounded-xl bg-[#101828] text-white text-xs font-bold hover:bg-slate-800"
+              >
+                Go to Clients
+              </Link>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

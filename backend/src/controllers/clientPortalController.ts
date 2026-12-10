@@ -9,6 +9,12 @@ import { parseJobDescription } from '../services/jdParsingService';
 import { deduplicateRequirements, normalizeCategory } from '../utils/requirementUtils';
 import { isSuperAdminUser, isSameOrg, resolveAuditOrgId } from '../utils/orgUtils';
 import { persistJobDocumentBinary, cascadeDeleteJobsFromDb } from '../services/jobDocumentService';
+import {
+  generateNextJobCode,
+  recordJobActivity,
+  resolveOrUpsertClient,
+  syncJobRecruiters,
+} from '../services/jobManagementService';
 import { deleteCandidate } from './candidateController';
 
 export type ClientJdWorkflowStatus =
@@ -497,9 +503,19 @@ export const ensureJobForClientJd = async (
 
   try {
     const resolvedOrgId = portal.organizationId || user?.organizationId || 'org-tasknera';
+    const [resolvedClient, generatedJobCode] = await Promise.all([
+      resolveOrUpsertClient({
+        organizationId: resolvedOrgId,
+        clientName: portal.clientName.trim(),
+      }).catch(() => null),
+      generateNextJobCode(resolvedOrgId).catch(() => undefined),
+    ]);
+
     const createdJob = await prisma.job.create({
       data: {
-        client: portal.clientName.trim(),
+        jobCode: generatedJobCode,
+        clientId: resolvedClient?.id,
+        client: resolvedClient?.name || portal.clientName.trim(),
         position: jd.title.trim(),
         location: jd.location ? String(jd.location).trim() : 'Remote / Hybrid',
         work_mode: jd.workMode || jd.mode || 'Hybrid',
@@ -509,10 +525,30 @@ export const ensureJobForClientJd = async (
         jd_file_url: jd.fileName || undefined,
         status: 'active',
         created_by: creatorUserId,
+        ownerId: creatorUserId,
         organizationId: resolvedOrgId,
         requirements: reqList.length > 0 ? { create: reqList } : undefined,
       },
     });
+    await syncJobRecruiters({
+      organizationId: resolvedOrgId,
+      jobId: createdJob.id,
+      recruiters: [{ userId: creatorUserId, assignmentRole: 'LEAD_RECRUITER' }],
+      assignedById: creatorUserId,
+      replaceExisting: false,
+    }).catch(() => null);
+    if (user?.userId) {
+      await recordJobActivity({
+        organizationId: resolvedOrgId,
+        jobId: createdJob.id,
+        actorId: user.userId,
+        actorEmail: user.email,
+        actorRole: user.role,
+        action: 'CREATE_JOB',
+        summary: `Uploaded client JD ${generatedJobCode ? `${generatedJobCode} - ` : ''}${jd.title.trim()} (${portal.clientName.trim()})`,
+        changes: { clientPortalId: portal.id, source: 'client_portal' },
+      }).catch(() => null);
+    }
     return createdJob.id;
   } catch (err) {
     console.warn('[ClientPortals] Failed to create PostgreSQL Job for JD:', err);
@@ -1152,11 +1188,18 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
   }
 };
 
-// POST /api/client-portals/:id/jds (Admin only - uploads JD for client and creates backing PostgreSQL Job)
+// POST /api/client-portals/:id/jds (Authenticated org members & admins with JD upload permission)
 export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    if (!isAdminUser(req.user)) {
-      res.status(403).json({ error: 'Only administrators can upload Job Descriptions for clients.' });
+    if (!req.user) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+    if (!isSuperAdminUser(req.user) && req.user.allowJdUpload === false) {
+      res.status(403).json({
+        error: 'JD Upload Permission is disabled for your account. Contact an administrator to enable JD uploads.',
+        code: 'JD_UPLOAD_PERMISSION_DENIED',
+      });
       return;
     }
 
@@ -1200,8 +1243,8 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         mandatoryRequirementsCount: mandatoryCount,
         totalRequirementsCount: builtReqs.length > 0 ? builtReqs.length : (newJd.totalRequirementsCount ?? 0),
         requirements: builtReqs,
-        uploadedBy: 'ADMIN',
-        uploadedByName: newJd.uploadedByName || req.user?.email || 'Admin',
+        uploadedBy: isAdminUser(req.user) ? 'ADMIN' : 'RECRUITER',
+        uploadedByName: newJd.uploadedByName || req.user?.email || (isAdminUser(req.user) ? 'Admin' : 'Recruiter'),
         fileName: newJd.fileName,
       };
 

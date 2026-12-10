@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { protect } from '../middleware/authMiddleware';
+import { protect, checkJdUploadPermission } from '../middleware/authMiddleware';
 import {
   getClientPortals,
   saveClientPortal,
@@ -27,7 +27,7 @@ router.get('/', protect, getClientPortals);
 router.post('/', protect, saveClientPortal);
 router.post('/assign', protect, assignClientPortal);
 router.get('/:id/jds', protect, getClientPortalJds);
-router.post('/:id/jds', protect, addJdToClientPortalAuth);
+router.post('/:id/jds', protect, checkJdUploadPermission, addJdToClientPortalAuth);
 router.delete('/:id/jds/:jdId', protect, deleteJdFromClientPortal);
 router.get('/:id/jds/:jdId/candidates', protect, getClientJdCandidates);
 router.delete('/:id/jds/:jdId/candidates/:candidateId', protect, deleteClientJdCandidate);

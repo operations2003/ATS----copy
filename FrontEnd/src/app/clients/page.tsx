@@ -298,6 +298,18 @@ export default function ClientsPage() {
     currentEmail === 'admin@gmail.com' ||
     currentEmail === 'demo@gmail.com';
   const isAdmin = isSuperAdmin || currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
+  let canUploadJd = isSuperAdmin || user?.allowJdUpload !== false;
+  if (!isSuperAdmin && typeof window !== 'undefined') {
+    try {
+      const overrides = JSON.parse(localStorage.getItem('tasknera_org_jd_permissions') || '{}');
+      const orgId = user?.organizationId;
+      if (orgId && overrides[orgId] !== undefined) {
+        canUploadJd = overrides[orgId] === true;
+      } else if (currentEmail && overrides[currentEmail] !== undefined) {
+        canUploadJd = overrides[currentEmail] === true;
+      }
+    } catch { }
+  }
   const currentUserName = String(
     (user as any)?.name || cachedName || currentEmail.split('@')[0] || (isAdmin ? 'Admin' : 'Recruiter')
   ).trim();
@@ -1305,9 +1317,12 @@ export default function ClientsPage() {
     }
   };
 
-  // ── ADMIN: UPLOAD JD FOR CLIENT ────────────────────────────────────────────
+  // ── UPLOAD JD FOR CLIENT (ADMIN & PERMITTED TEAM MEMBERS) ──────────────────
   const openUploadJdModal = (client: ClientAccount) => {
-    if (!isAdmin) return;
+    if (!canUploadJd) {
+      showToast('JD upload permission is disabled for your account.', 'error');
+      return;
+    }
     setJdTargetClient(client);
     setJdFile(null);
     setJdTitle(client.targetRole || '');
@@ -1342,6 +1357,9 @@ export default function ClientsPage() {
         if (extracted.salary) setJdSalary(extracted.salary);
         if (extracted.description) setJdDescription(extracted.description);
         if (extracted.requirements.length > 0) setJdParsedReqs(extracted.requirements);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Could not auto-extract JD fields. You can fill in the details manually.', 'error');
       }
     } catch (err) {
       console.warn('JD parse preview notice:', err);
@@ -1352,7 +1370,7 @@ export default function ClientsPage() {
 
   const handleSaveJd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !jdTargetClient) return;
+    if (!canUploadJd || !jdTargetClient) return;
     if (!jdTitle.trim()) {
       showToast('Please select a JD PDF or enter a role title.', 'error');
       return;
@@ -2009,7 +2027,7 @@ export default function ClientsPage() {
                           View Vacancies →
                         </button>
 
-                        {isAdmin && (
+                        {canUploadJd && (
                           <button
                             type="button"
                             onClick={() => openUploadJdModal(client)}
@@ -2490,8 +2508,8 @@ export default function ClientsPage() {
           </div>
         )}
 
-        {/* ── MODAL: UPLOAD JD FOR CLIENT (ADMIN ONLY) ── */}
-        {jdModalOpen && jdTargetClient && isAdmin && (
+        {/* ── MODAL: UPLOAD JD FOR CLIENT ── */}
+        {jdModalOpen && jdTargetClient && canUploadJd && (
           <div
             className="fixed inset-0 z-[300] flex items-center justify-center bg-slate-950/60 p-4"
             onMouseDown={(e) => {

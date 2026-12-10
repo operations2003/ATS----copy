@@ -9,7 +9,10 @@ import {
   deduplicateRequirements,
   areRequirementsDuplicate,
 } from "../utils/requirementUtils";
-import { extractDocumentTextViaPython } from "../services/pythonDocumentClient";
+import {
+  extractDocumentTextViaPython,
+  extractDocumentTextLocally,
+} from "../services/pythonDocumentClient";
 import {
   JOB_DOCUMENT_STORE,
   inferDocumentMimeType,
@@ -147,26 +150,37 @@ export const parseJobDescriptionController = async (
         `[JD Parsing Pipeline] Delegating file to Python Document Service: "${fileName}" (${req.file.size} bytes)`,
       );
 
-      const pythonRes = await extractDocumentTextViaPython(
+      let resolvedDoc = await extractDocumentTextViaPython(
         req.file.buffer,
         fileName,
         mimeType,
       );
 
       if (
-        pythonRes &&
-        pythonRes.success &&
-        (pythonRes.normalizedText || pythonRes.text)
+        (!resolvedDoc || !resolvedDoc.success || !(resolvedDoc.normalizedText || resolvedDoc.text)) &&
+        !String(resolvedDoc?.extractionMethod || "").startsWith("node-")
       ) {
-        rawText = pythonRes.text;
-        layoutText = pythonRes.layoutText || pythonRes.text;
-        normalizedText = pythonRes.normalizedText || pythonRes.text;
-        pageCount = pythonRes.pageCount;
-        method = pythonRes.extractionMethod;
-        ocrUsed = pythonRes.ocrUsed;
+        resolvedDoc = await extractDocumentTextLocally(
+          req.file.buffer,
+          fileName,
+          mimeType,
+        );
+      }
+
+      if (
+        resolvedDoc &&
+        resolvedDoc.success &&
+        (resolvedDoc.normalizedText || resolvedDoc.text)
+      ) {
+        rawText = resolvedDoc.text;
+        layoutText = resolvedDoc.layoutText || resolvedDoc.text;
+        normalizedText = resolvedDoc.normalizedText || resolvedDoc.text;
+        pageCount = resolvedDoc.pageCount;
+        method = resolvedDoc.extractionMethod;
+        ocrUsed = resolvedDoc.ocrUsed;
       } else {
-        res.status(503).json({
-          error: `Document extraction service unavailable or insufficient text: ${pythonRes?.error || "Extraction failed"}. Please ensure the Python document processor is running and retry.`,
+        res.status(422).json({
+          error: `Unable to extract readable text from "${fileName}": ${resolvedDoc?.error || "Document extraction yielded insufficient text."}`,
         });
         return;
       }
@@ -842,8 +856,8 @@ export const createJob = async (
       }
 
       try {
-        const orgCheck = await prisma.organization.findUnique({
-          where: { id: targetOrgId },
+        const orgCheck = await prisma.organization.findFirst({
+          where: { id: buildOrgFilter(targetOrgId) },
           select: { allowJdUpload: true },
         });
         if (orgCheck && orgCheck.allowJdUpload === false) {
