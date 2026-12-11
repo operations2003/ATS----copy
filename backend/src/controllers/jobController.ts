@@ -1683,6 +1683,14 @@ export const getAllJobs = async (
             continue;
           }
 
+          // Never resurrect DB Jobs filtered out by RBAC scope, search, status, or soft-deletion
+          if (UUID_REGEX.test(resolvedId) || UUID_REGEX.test(rawId)) {
+            continue;
+          }
+          if (!scope.isAdmin && portal.createdBy && !scope.teamUserIds.has(String(portal.createdBy))) {
+            continue;
+          }
+
           const memCount =
             (CANDIDATE_STORE.get(resolvedId)?.length || 0) ||
             (CANDIDATE_STORE.get(rawId)?.length || 0);
