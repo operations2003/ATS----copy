@@ -101,10 +101,12 @@ export default function CandidateDatabasePage() {
   const [jobFilter, setJobFilter] = useState('all');
   const [recruiterFilter, setRecruiterFilter] = useState('all');
 
-  // Create Candidate Modal State
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  // Unified Add Candidate Modal State (Manual Entry + Bulk Resume Upload)
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addModalTab, setAddModalTab] = useState<'manual' | 'upload'>('manual');
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [manualCvFile, setManualCvFile] = useState<File | null>(null);
   const [createForm, setCreateForm] = useState({
     name: '',
     email: '',
@@ -126,8 +128,7 @@ export default function CandidateDatabasePage() {
     initialNote: '',
   });
 
-  // Upload Resume Modal State
-  const [showUploadModal, setShowUploadModal] = useState(false);
+  // Bulk Upload Tab State
   const [uploadTargetJobId, setUploadTargetJobId] = useState('pool');
   const [uploadSource, setUploadSource] = useState('resume_upload');
   const [uploadCurCtc, setUploadCurCtc] = useState('');
@@ -270,7 +271,25 @@ export default function CandidateDatabasePage() {
         token
       );
       if (res?.candidate) {
-        setShowCreateModal(false);
+        if (manualCvFile) {
+          const cvFd = new FormData();
+          cvFd.append('file', manualCvFile);
+          const backendBase = getResolvedBackendUrl();
+          try {
+            let upRes = await fetch(
+              `${backendBase}/candidates/${encodeURIComponent(res.candidate.id)}/cv`,
+              { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: cvFd }
+            ).catch(() => null);
+            if (!upRes || !upRes.ok) {
+              await fetch(
+                `/api/candidates/${encodeURIComponent(res.candidate.id)}/cv`,
+                { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: cvFd }
+              ).catch(() => null);
+            }
+          } catch {}
+        }
+        setShowAddModal(false);
+        setManualCvFile(null);
         setCreateForm({
           name: '', email: '', phone: '', location: '', currentTitle: '', currentCompany: '',
           totalExperience: '', relevantExperience: '', skills: '', currentCtc: '', expectedCtc: '',
@@ -411,14 +430,10 @@ export default function CandidateDatabasePage() {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => setShowUploadModal(true)}
-              className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 font-bold text-sm hover:bg-slate-50 transition-colors cursor-pointer shadow-xs"
-            >
-              Upload Resume(s)
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
+              onClick={() => {
+                setCreateError(null);
+                setShowAddModal(true);
+              }}
               className="px-4 py-2.5 rounded-xl bg-[#3563E9] text-white font-bold text-sm hover:bg-[#2851D6] transition-colors cursor-pointer shadow-sm"
             >
               + Add Candidate
@@ -662,351 +677,393 @@ export default function CandidateDatabasePage() {
         </div>
       </main>
 
-      {/* Create Candidate Manually Modal */}
-      {showCreateModal && (
+      {/* Unified Add Candidate Modal (Manual Entry + Bulk Resume Upload) */}
+      {showAddModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
-              <h3 className="text-lg font-extrabold text-slate-900">Create Candidate Manually</h3>
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">Add Candidate</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Create a candidate manually (with optional resume) or bulk-upload resume(s) for automatic parsing.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-            {createError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                {createError}
-              </div>
-            )}
-            <form onSubmit={handleCreateCandidate} className="space-y-4 text-sm">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Full Name *</label>
-                  <input
-                    required
-                    value={createForm.name}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, name: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="e.g. Ananya Sharma"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Email Address</label>
-                  <input
-                    type="email"
-                    value={createForm.email}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, email: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="candidate@example.com"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Phone Number</label>
-                  <input
-                    value={createForm.phone}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, phone: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="+91 9876543210"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Location</label>
-                  <input
-                    value={createForm.location}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, location: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="Bengaluru / Noida / Remote"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Current Title / Role</label>
-                  <input
-                    value={createForm.currentTitle}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, currentTitle: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="Senior Java Developer"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Current Company</label>
-                  <input
-                    value={createForm.currentCompany}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, currentCompany: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="Acme Corp"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Total Experience</label>
-                  <input
-                    value={createForm.totalExperience}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, totalExperience: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="4.5 years"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Relevant Experience</label>
-                  <input
-                    value={createForm.relevantExperience}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, relevantExperience: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="3 years"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Current CTC</label>
-                  <input
-                    value={createForm.currentCtc}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, currentCtc: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="8.5 LPA"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Expected CTC</label>
-                  <input
-                    value={createForm.expectedCtc}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, expectedCtc: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="12 LPA"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Notice Period</label>
-                  <input
-                    value={createForm.noticePeriod}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, noticePeriod: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="Immediate / 30 days / 60 days"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Source</label>
-                  <select
-                    value={createForm.source}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, source: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                  >
-                    {SOURCE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Skills (comma-separated)</label>
-                <input
-                  value={createForm.skills}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, skills: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  placeholder="React, TypeScript, Node.js, MongoDB, AWS"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">LinkedIn URL</label>
-                  <input
-                    value={createForm.linkedinUrl}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, linkedinUrl: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    placeholder="https://linkedin.com/in/..."
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Link to Job Requisition (Optional)</label>
-                  <select
-                    value={createForm.jobId}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, jobId: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                  >
-                    <option value="">Talent Pool Only (No initial job)</option>
-                    {jobs.map((j) => (
-                      <option key={j.id} value={j.id}>
-                        {j.position} — {j.client}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {createForm.jobId && (
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={createForm.runEvaluation}
-                    onChange={(e) => setCreateForm((p) => ({ ...p, runEvaluation: e.target.checked }))}
-                  />
-                  Automatically run AI evaluation against the selected Job Requisition
-                </label>
-              )}
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Profile Summary</label>
-                <textarea
-                  rows={2}
-                  value={createForm.summary}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, summary: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  placeholder="Brief overview of candidate background..."
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Initial Recruiter Note (Optional)</label>
-                <textarea
-                  rows={2}
-                  value={createForm.initialNote}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, initialNote: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  placeholder="Screening remarks, salary flexibility, availability..."
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={createSubmitting}
-                  className="px-5 py-2 rounded-xl bg-[#3563E9] text-white font-bold hover:bg-[#2851D6] disabled:opacity-60 cursor-pointer"
-                >
-                  {createSubmitting ? 'Creating Profile...' : 'Save Candidate Profile'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Upload Resume(s) Modal */}
-      {showUploadModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200">
-            <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
-              <h3 className="text-lg font-extrabold text-slate-900">Upload & Parse Candidate Resumes</h3>
-              <button
-                type="button"
-                onClick={() => setShowUploadModal(false)}
+                onClick={() => setShowAddModal(false)}
                 className="text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 text-sm">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Target Job (Optional)</label>
-                <select
-                  value={uploadTargetJobId}
-                  onChange={(e) => setUploadTargetJobId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                >
-                  <option value="pool">Candidate Database Pool (Parse Only)</option>
-                  {jobs.map((j) => (
-                    <option key={j.id} value={j.id}>
-                      {j.position} — {j.client} (Parse + AI Score)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Candidate Source</label>
-                <select
-                  value={uploadSource}
-                  onChange={(e) => setUploadSource(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                >
-                  {SOURCE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </div>
-              <input
-                value={uploadCurCtc}
-                onChange={(e) => setUploadCurCtc(e.target.value)}
-                placeholder="Default Current CTC (optional)"
-                className="px-3 py-2 rounded-xl border border-slate-200"
-              />
-              <input
-                value={uploadExpCtc}
-                onChange={(e) => setUploadExpCtc(e.target.value)}
-                placeholder="Default Expected CTC (optional)"
-                className="px-3 py-2 rounded-xl border border-slate-200"
-              />
-              <input
-                value={uploadNotice}
-                onChange={(e) => setUploadNotice(e.target.value)}
-                placeholder="Default Notice Period (optional)"
-                className="px-3 py-2 rounded-xl border border-slate-200 sm:col-span-2"
-              />
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 mb-5">
+              <button
+                type="button"
+                onClick={() => setAddModalTab('manual')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  addModalTab === 'manual'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Manual Entry (+ Optional CV)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModalTab('upload')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  addModalTab === 'upload'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Upload Resume(s) & Auto-Parse
+              </button>
             </div>
 
-            <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
-              <input
-                type="file"
-                multiple
-                accept=".pdf,.doc,.docx,.txt"
-                className="hidden"
-                disabled={isUploading}
-                onChange={(e) => {
-                  handleFilesSelected(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <div className="font-bold text-slate-800 text-sm">
-                {isUploading ? 'Parsing & Evaluating Resumes...' : 'Click to Select Resume Files (PDF, DOCX, TXT)'}
-              </div>
-              <div className="text-xs text-slate-500 mt-1">
-                Automatically extracts name, contact, skills, experience, compensation & generates unique Candidate ID.
-              </div>
-            </label>
-
-            {uploadQueue.length > 0 && (
-              <div className="mt-4 space-y-2 max-h-56 overflow-y-auto">
-                {uploadQueue.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 pr-3">
-                      <div className="font-bold text-slate-800 truncate">{item.name}</div>
-                      {item.error && <div className="text-rose-600 truncate mt-0.5">{item.error}</div>}
+            {addModalTab === 'manual' ? (
+              <>
+                {createError && (
+                  <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {createError}
+                  </div>
+                )}
+                <form onSubmit={handleCreateCandidate} className="space-y-4 text-sm">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Full Name *</label>
+                      <input
+                        required
+                        value={createForm.name}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, name: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="e.g. Ananya Sharma"
+                      />
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold ${
-                          item.status === 'PARSED'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : item.status === 'DUPLICATE'
-                            ? 'bg-amber-50 text-amber-700'
-                            : item.status === 'FAILED'
-                            ? 'bg-rose-50 text-rose-700'
-                            : 'bg-blue-50 text-blue-700'
-                        }`}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Email Address</label>
+                      <input
+                        type="email"
+                        value={createForm.email}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, email: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="candidate@example.com"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Phone Number</label>
+                      <input
+                        value={createForm.phone}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, phone: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="+91 9876543210"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Location</label>
+                      <input
+                        value={createForm.location}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, location: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="Bengaluru / Noida / Remote"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Current Title / Role</label>
+                      <input
+                        value={createForm.currentTitle}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, currentTitle: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="Senior Java Developer"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Current Company</label>
+                      <input
+                        value={createForm.currentCompany}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, currentCompany: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="Acme Corp"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Total Experience</label>
+                      <input
+                        value={createForm.totalExperience}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, totalExperience: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="4.5 years"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Relevant Experience</label>
+                      <input
+                        value={createForm.relevantExperience}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, relevantExperience: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="3 years"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Current CTC</label>
+                      <input
+                        value={createForm.currentCtc}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, currentCtc: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="8.5 LPA"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Expected CTC</label>
+                      <input
+                        value={createForm.expectedCtc}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, expectedCtc: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="12 LPA"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Notice Period</label>
+                      <input
+                        value={createForm.noticePeriod}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, noticePeriod: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="Immediate / 30 days / 60 days"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Source</label>
+                      <select
+                        value={createForm.source}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, source: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
                       >
-                        {item.status}
-                      </span>
-                      {item.candidateId && (
-                        <Link
-                          href={`/candidates/${item.candidateId}`}
-                          className="px-2.5 py-1 rounded-lg bg-[#3563E9] text-white font-bold"
+                        {SOURCE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Skills (comma-separated)</label>
+                    <input
+                      value={createForm.skills}
+                      onChange={(e) => setCreateForm((p) => ({ ...p, skills: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                      placeholder="React, TypeScript, Node.js, MongoDB, AWS"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">LinkedIn URL</label>
+                      <input
+                        value={createForm.linkedinUrl}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, linkedinUrl: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        placeholder="https://linkedin.com/in/..."
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Link to Job Requisition (Optional)</label>
+                      <select
+                        value={createForm.jobId}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, jobId: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                      >
+                        <option value="">Talent Pool Only (No initial job)</option>
+                        {jobs.map((j) => (
+                          <option key={j.id} value={j.id}>
+                            {j.position} — {j.client}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      Attach Original Resume / CV (Optional — PDF, DOCX, DOC, TXT)
+                    </label>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.txt"
+                        onChange={(e) => setManualCvFile(e.target.files?.[0] || null)}
+                        className="text-xs text-slate-700"
+                      />
+                      {manualCvFile && (
+                        <button
+                          type="button"
+                          onClick={() => setManualCvFile(null)}
+                          className="text-xs font-semibold text-rose-600 hover:underline"
                         >
-                          Open Profile
-                        </Link>
+                          Remove
+                        </button>
                       )}
                     </div>
                   </div>
-                ))}
+
+                  {createForm.jobId && (
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={createForm.runEvaluation}
+                        onChange={(e) => setCreateForm((p) => ({ ...p, runEvaluation: e.target.checked }))}
+                      />
+                      Automatically run AI evaluation against the selected Job Requisition
+                    </label>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Profile Summary</label>
+                    <textarea
+                      rows={2}
+                      value={createForm.summary}
+                      onChange={(e) => setCreateForm((p) => ({ ...p, summary: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                      placeholder="Brief overview of candidate background..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Initial Recruiter Note (Optional)</label>
+                    <textarea
+                      rows={2}
+                      value={createForm.initialNote}
+                      onChange={(e) => setCreateForm((p) => ({ ...p, initialNote: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                      placeholder="Screening remarks, salary flexibility, availability..."
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModal(false)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={createSubmitting}
+                      className="px-5 py-2 rounded-xl bg-[#3563E9] text-white font-bold hover:bg-[#2851D6] disabled:opacity-60 cursor-pointer"
+                    >
+                      {createSubmitting ? 'Saving Candidate...' : 'Save Candidate Profile'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            ) : (
+              <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 text-sm">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Target Job (Optional)</label>
+                    <select
+                      value={uploadTargetJobId}
+                      onChange={(e) => setUploadTargetJobId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="pool">Candidate Database Pool (Parse Only)</option>
+                      {jobs.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.position} — {j.client} (Parse + AI Score)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Candidate Source</label>
+                    <select
+                      value={uploadSource}
+                      onChange={(e) => setUploadSource(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    >
+                      {SOURCE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <input
+                    value={uploadCurCtc}
+                    onChange={(e) => setUploadCurCtc(e.target.value)}
+                    placeholder="Default Current CTC (optional)"
+                    className="px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    value={uploadExpCtc}
+                    onChange={(e) => setUploadExpCtc(e.target.value)}
+                    placeholder="Default Expected CTC (optional)"
+                    className="px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    value={uploadNotice}
+                    onChange={(e) => setUploadNotice(e.target.value)}
+                    placeholder="Default Notice Period (optional)"
+                    className="px-3 py-2 rounded-xl border border-slate-200 sm:col-span-2"
+                  />
+                </div>
+
+                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.doc,.docx,.txt"
+                    className="hidden"
+                    disabled={isUploading}
+                    onChange={(e) => {
+                      handleFilesSelected(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="font-bold text-slate-800 text-sm">
+                    {isUploading ? 'Parsing & Evaluating Resumes...' : 'Click to Select Resume Files (PDF, DOCX, TXT)'}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    Automatically extracts name, contact, skills, experience, compensation & generates unique Candidate ID.
+                  </div>
+                </label>
+
+                {uploadQueue.length > 0 && (
+                  <div className="mt-4 space-y-2 max-h-56 overflow-y-auto">
+                    {uploadQueue.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                      >
+                        <div className="min-w-0 flex-1 pr-3">
+                          <div className="font-bold text-slate-800 truncate">{item.name}</div>
+                          {item.error && <div className="text-rose-600 truncate mt-0.5">{item.error}</div>}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              item.status === 'PARSED'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : item.status === 'DUPLICATE'
+                                ? 'bg-amber-50 text-amber-700'
+                                : item.status === 'FAILED'
+                                ? 'bg-rose-50 text-rose-700'
+                                : 'bg-blue-50 text-blue-700'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                          {item.candidateId && (
+                            <Link
+                              href={`/candidates/${item.candidateId}`}
+                              className="px-2.5 py-1 rounded-lg bg-[#3563E9] text-white font-bold"
+                            >
+                              Open Profile
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
