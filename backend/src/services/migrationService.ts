@@ -127,20 +127,44 @@ export function parseSpreadsheetBuffer(
 export function suggestColumnMapping(headers: string[]): Record<string, string> {
   const mapping: Record<string, string> = {};
   const assignedFields = new Set<string>();
+  const normalizedHeaders = headers.map((h) => ({
+    raw: h,
+    norm: h.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim(),
+  }));
 
-  for (const h of headers) {
-    const norm = h.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-    let matched = '';
+  // Pass 1: Exact alias match (highest precedence so "Job Title" maps to jobTitle, "Client Name" maps to clientName)
+  for (const h of normalizedHeaders) {
+    if (mapping[h.raw]) continue;
     for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
       if (assignedFields.has(field)) continue;
-      if (aliases.some((al) => norm === al || norm.includes(al))) {
-        matched = field;
+      if (aliases.some((al) => h.norm === al)) {
+        mapping[h.raw] = field;
         assignedFields.add(field);
         break;
       }
     }
-    if (matched) mapping[h] = matched;
   }
+
+  // Pass 2: Partial / substring alias match ordered by longest matching alias first
+  const candidates: Array<{ raw: string; field: string; score: number }> = [];
+  for (const h of normalizedHeaders) {
+    if (mapping[h.raw]) continue;
+    for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
+      if (assignedFields.has(field)) continue;
+      for (const al of aliases) {
+        if (h.norm.includes(al) || (al.length >= 4 && al.includes(h.norm))) {
+          candidates.push({ raw: h.raw, field, score: al.length });
+        }
+      }
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  for (const c of candidates) {
+    if (mapping[c.raw] || assignedFields.has(c.field)) continue;
+    mapping[c.raw] = c.field;
+    assignedFields.add(c.field);
+  }
+
   return mapping;
 }
 
@@ -352,7 +376,7 @@ export async function validateBatchRows(params: {
         jobTitle: mapped.jobTitle,
         clientName: mapped.clientName,
       });
-      if (createMissingJobs && mapped.jobTitle) {
+      if (createMissingJobs && (mapped.jobTitle || mapped.jobCode)) {
         warnings.push(`${jobMsg} Will auto-create stub job in target environment.`);
       } else {
         errors.push(`${jobMsg} Enable "Auto-create missing jobs" or create requisition first.`);
@@ -620,8 +644,9 @@ export async function executeMigrationImport(params: {
           clonedJobMap.set(row.matchedJob.id, targetJobId);
         }
       }
-    } else if (params.createMissingJobs && m.jobTitle) {
-      const stubKey = `${(m.clientName || 'Direct Client').toLowerCase()}::${m.jobTitle.toLowerCase()}`;
+    } else if (params.createMissingJobs && (m.jobTitle || m.jobCode)) {
+      const resolvedTitle = m.jobTitle || `Imported Role (${m.jobCode})`;
+      const stubKey = `${(m.clientName || 'Direct Client').toLowerCase()}::${resolvedTitle.toLowerCase()}::${(m.jobCode || '').toLowerCase()}`;
       if (clonedJobMap.has(stubKey)) {
         targetJobId = clonedJobMap.get(stubKey)!;
       } else {
@@ -631,7 +656,7 @@ export async function executeMigrationImport(params: {
             id: crypto.randomUUID(),
             jobCode: m.jobCode || `MIG-JOB-${jobsCreated + 1}`,
             client: clientLabel,
-            position: m.jobTitle,
+            position: resolvedTitle,
             status: 'active',
             created_by: caller.userId,
             ownerId: caller.userId,
@@ -1123,6 +1148,7 @@ export async function runCompletePostMigrationUat(
     });
 
     await runCheck(5, 'Submission duplicate prevention', async () => {
+      const subKey = `${candId}:::${jobA.id}`;
       const sub1 = await prisma.submission.create({
         data: {
           organizationId: uatOrgId,
@@ -1131,6 +1157,7 @@ export async function runCompletePostMigrationUat(
           candidateId: candId,
           applicationId: appAId,
           submittedById: uRec1,
+          submissionKey: subKey,
           clientName: client.name,
           jobTitle: jobA.position,
           candidateName: 'UAT Candidate One',
@@ -1146,6 +1173,7 @@ export async function runCompletePostMigrationUat(
             candidateId: candId,
             applicationId: appAId,
             submittedById: uRec1,
+            submissionKey: subKey,
             clientName: client.name,
             jobTitle: jobA.position,
             candidateName: 'UAT Candidate One',
@@ -1205,10 +1233,13 @@ export async function runCompletePostMigrationUat(
         { userId: uAdmin, role: 'ADMIN', organizationId: uatOrgId },
         { datePreset: 'all' }
       );
-      if (analytics.placementOutcomes.joinedCandidates < 1 || analytics.jobPerformance[0]?.joined < 1) {
-        throw new Error('MIS analytics did not reflect joined placement');
+      const jobARow = analytics.jobPerformance.find((j) => j.jobId === jobA.id);
+      if (analytics.placementOutcomes.joinedCandidates < 1 || !jobARow || jobARow.joined < 1) {
+        throw new Error(
+          `MIS analytics mismatch: joinedCandidates=${analytics.placementOutcomes.joinedCandidates}, jobARow=${JSON.stringify(jobARow)}`
+        );
       }
-      return `MIS computed 1 joined placement, ${analytics.recruitmentFunnel.totalApplications} apps from DB`;
+      return `MIS computed ${analytics.placementOutcomes.joinedCandidates} joined placement(s), ${analytics.recruitmentFunnel.totalApplications} apps from DB`;
     });
 
     await runCheck(10, 'Role permissions (Admin / Manager / Team Lead / Recruiter)', async () => {

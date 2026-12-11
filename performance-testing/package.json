@@ -1,0 +1,9 @@
+{
+  "name": "hireiq-performance-testing",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated staging load testing and concurrency verification harness for HireIQ ATS",
+  "devDependencies": {
+    "mongodb-memory-server": "^10.1.4"
+  }
+}
