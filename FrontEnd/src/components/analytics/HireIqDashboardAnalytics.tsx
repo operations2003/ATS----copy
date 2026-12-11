@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
-import { getResolvedBackendUrl } from '@/lib/backendUrl';
 
 interface HireIqAnalyticsPayload {
   generatedAt: string;
@@ -113,7 +112,6 @@ interface HireIqAnalyticsPayload {
 export default function HireIqDashboardAnalytics({
   heading = 'HireIQ Operational Dashboard & MIS',
   subtitle = 'Live database-backed KPIs across Today’s Work, Recruitment Funnel, Recruiter, Job, Client, and Placement Outcomes.',
-  showReportsLink = true,
 }: {
   heading?: string;
   subtitle?: string;
@@ -123,8 +121,6 @@ export default function HireIqDashboardAnalytics({
 
   const [data, setData] = useState<HireIqAnalyticsPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [exporting, setExporting] = useState<'daily' | 'weekly' | 'monthly' | null>(null);
-  const [showFormulas, setShowFormulas] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -164,49 +160,6 @@ export default function HireIqDashboardAnalytics({
     }
   }, [authLoading, isAuthenticated, loadAnalytics]);
 
-  const handleExportMis = async (period: 'daily' | 'weekly' | 'monthly') => {
-    const tk = getToken();
-    if (!tk) return;
-    setExporting(period);
-    try {
-      const qs = new URLSearchParams({ datePreset: 'all', period });
-      const primaryBase = getResolvedBackendUrl();
-      let res = await fetch(`${primaryBase}/reports/mis/export?${qs.toString()}`, {
-        headers: { Authorization: `Bearer ${tk}` },
-        cache: 'no-store',
-      }).catch(() => null);
-
-      if (!res || (primaryBase !== '/api' && !res.ok)) {
-        res = await fetch(`/api/reports/mis/export?${qs.toString()}`, {
-          headers: { Authorization: `Bearer ${tk}` },
-          cache: 'no-store',
-        }).catch(() => null);
-      }
-      if (!res || !res.ok) {
-        throw new Error('Failed to export MIS CSV report');
-      }
-
-      const blob = await res.blob();
-      const disp = res.headers.get('content-disposition') || '';
-      const m = disp.match(/filename="([^"]+)"/i);
-      const fileName = m?.[1] || res.headers.get('x-mis-file-name') || `HireIQ_MIS_${period.toUpperCase()}.csv`;
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      showToast(`Exported ${period.toUpperCase()} MIS: ${fileName}`);
-    } catch (err: any) {
-      showToast(err?.message || 'MIS export failed');
-    } finally {
-      setExporting(null);
-    }
-  };
-
   const tw = data?.todaysWork;
   const funnelStages = data?.recruitmentFunnel?.stages || [];
   const maxReached = Math.max(1, ...funnelStages.map((s) => s.cumulativeReached));
@@ -220,57 +173,11 @@ export default function HireIqDashboardAnalytics({
         </div>
       )}
 
-      {/* Header + MIS Export Bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-black text-[#101828] tracking-tight">{heading}</h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">{subtitle}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {(['daily', 'weekly', 'monthly'] as const).map((period) => (
-            <button
-              key={period}
-              type="button"
-              disabled={Boolean(exporting)}
-              onClick={() => handleExportMis(period)}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 shadow-2xs cursor-pointer disabled:opacity-50 capitalize"
-            >
-              {exporting === period ? `Exporting ${period}...` : `↓ ${period} MIS CSV`}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => setShowFormulas((v) => !v)}
-            className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer"
-          >
-            {showFormulas ? 'Hide Formulas' : 'Metric Formulas'}
-          </button>
-          {showReportsLink && (
-            <Link
-              href="/reports"
-              className="px-3.5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold"
-            >
-              MIS Reports View →
-            </Link>
-          )}
-        </div>
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-black text-[#101828] tracking-tight">{heading}</h1>
+        <p className="text-xs sm:text-sm text-slate-500 mt-1">{subtitle}</p>
       </div>
-
-      {/* Formula Definitions Panel */}
-      {showFormulas && data?.formulas && (
-        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 text-xs space-y-2">
-          <div className="font-extrabold text-indigo-950">Consistent Database Calculation Formulas</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {Object.entries(data.formulas).map(([k, desc]) => (
-              <div key={k} className="rounded-xl bg-white/90 border border-indigo-100 p-2.5">
-                <div className="font-mono text-[11px] font-bold text-indigo-700">{k}</div>
-                <div className="text-slate-700 mt-0.5 leading-relaxed">{desc}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {loading && !data ? (
         <div className="bg-white border border-slate-200 rounded-3xl p-12 text-center text-xs text-slate-500">
