@@ -56,7 +56,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }: AuthProv
           }
         }
         legacyKeys.forEach((k) => localStorage.removeItem(k));
-      } catch {}
+      } catch { }
     }
 
     const savedToken = localStorage.getItem('tasknera_token');
