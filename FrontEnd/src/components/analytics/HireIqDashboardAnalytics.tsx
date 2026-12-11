@@ -198,7 +198,7 @@ export default function HireIqDashboardAnalytics({
                 <div className="text-3xl font-black text-[#3563E9]">{tw?.cvsAwaitingReview ?? 0}</div>
                 <div className="text-xs font-extrabold text-slate-900 mt-1">CVs Awaiting Review</div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Applications in New CV, AI Screening, or Recruiter Review
+                  Applications currently in Screened stage awaiting review
                 </p>
               </Link>
 

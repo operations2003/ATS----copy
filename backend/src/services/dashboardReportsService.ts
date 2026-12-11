@@ -26,49 +26,76 @@ export interface AnalyticsCaller {
   managerId?: string | null;
 }
 
-const CANONICAL_FUNNEL_ORDER: Array<{ key: ApplicationStage; label: string; slaDays: number }> = [
-  { key: ApplicationStage.NEW_CV, label: 'New CV', slaDays: 2 },
-  { key: ApplicationStage.AI_SCREENING, label: 'AI Screening', slaDays: 2 },
-  { key: ApplicationStage.RECRUITER_REVIEW, label: 'Recruiter Review', slaDays: 3 },
-  { key: ApplicationStage.SHORTLISTED, label: 'Shortlisted', slaDays: 3 },
-  { key: ApplicationStage.SUBMITTED_TO_CLIENT, label: 'Submitted to Client', slaDays: 4 },
-  { key: ApplicationStage.CLIENT_REVIEW, label: 'Client Review', slaDays: 5 },
-  { key: ApplicationStage.INTERVIEW_IN_PROGRESS, label: 'Interview in Progress', slaDays: 7 },
-  { key: ApplicationStage.SELECTED, label: 'Selected', slaDays: 5 },
-  { key: ApplicationStage.OFFERED, label: 'Offer', slaDays: 7 },
-  { key: ApplicationStage.JOINED, label: 'Joined', slaDays: 30 },
+type FunnelBucketKey =
+  | 'SCREENED'
+  | 'SHORTLISTED'
+  | 'ROUND_1'
+  | 'ROUND_2'
+  | 'ROUND_3'
+  | 'SELECTED'
+  | 'JOINED';
+
+type FunnelBucketResult = FunnelBucketKey | 'REJECTED' | 'DROPPED';
+
+const CANONICAL_FUNNEL_ORDER: Array<{ key: FunnelBucketKey; label: string; slaDays: number }> = [
+  { key: 'SCREENED', label: 'Screened', slaDays: 2 },
+  { key: 'SHORTLISTED', label: 'Shortlisted', slaDays: 3 },
+  { key: 'ROUND_1', label: 'Round 1', slaDays: 4 },
+  { key: 'ROUND_2', label: 'Round 2', slaDays: 5 },
+  { key: 'ROUND_3', label: 'Round 3', slaDays: 5 },
+  { key: 'SELECTED', label: 'Selected', slaDays: 5 },
+  { key: 'JOINED', label: 'Joined', slaDays: 30 },
 ];
 
-const FUNNEL_RANK = new Map<ApplicationStage, number>(
+const FUNNEL_RANK = new Map<FunnelBucketResult, number>(
   CANONICAL_FUNNEL_ORDER.map((s, idx) => [s.key, idx])
 );
 
-const AWAITING_REVIEW_STAGES = new Set<ApplicationStage>([
-  ApplicationStage.NEW_CV,
-  ApplicationStage.AI_SCREENING,
-  ApplicationStage.RECRUITER_REVIEW,
+const AWAITING_REVIEW_STAGES = new Set<FunnelBucketResult>(['SCREENED']);
+
+const TERMINAL_STAGES = new Set<FunnelBucketResult>([
+  'JOINED',
+  'REJECTED',
+  'DROPPED',
 ]);
 
-const TERMINAL_STAGES = new Set<ApplicationStage>([
-  ApplicationStage.JOINED,
-  ApplicationStage.REJECTED,
-  ApplicationStage.DROPPED,
-  ApplicationStage.WITHDRAWN,
-]);
+function mapToFunnelStage(
+  rawOrApp?:
+    | string
+    | null
+    | { currentStage?: ApplicationStage | string | null; stage?: string | null; currentRound?: string | null }
+): FunnelBucketResult {
+  const appObj =
+    rawOrApp && typeof rawOrApp === 'object'
+      ? rawOrApp
+      : { currentStage: rawOrApp ?? null, stage: rawOrApp ?? null, currentRound: null };
 
-function mapToFunnelStage(raw?: string | null): ApplicationStage {
-  const norm = normalizeToApplicationStage(raw);
-  if (norm === ApplicationStage.SOURCED) return ApplicationStage.NEW_CV;
-  if (norm === ApplicationStage.SCREENING) return ApplicationStage.AI_SCREENING;
+  const norm = normalizeToApplicationStage(appObj.currentStage || appObj.stage);
+  if (norm === ApplicationStage.REJECTED) return 'REJECTED';
   if (
-    norm === ApplicationStage.ROUND_1 ||
-    norm === ApplicationStage.ROUND_2 ||
-    norm === ApplicationStage.ROUND_3
+    norm === ApplicationStage.DROPPED ||
+    norm === ApplicationStage.WITHDRAWN ||
+    norm === ApplicationStage.ON_HOLD
   ) {
-    return ApplicationStage.INTERVIEW_IN_PROGRESS;
+    return 'DROPPED';
   }
-  if (norm === ApplicationStage.ON_HOLD) return ApplicationStage.DROPPED;
-  return norm;
+  if (norm === ApplicationStage.JOINED) return 'JOINED';
+  if (norm === ApplicationStage.SELECTED || norm === ApplicationStage.OFFERED) return 'SELECTED';
+
+  const combined = `${appObj.stage || ''} ${appObj.currentRound || ''} ${appObj.currentStage || ''}`.toLowerCase();
+  if (/\bround[\s_-]*3\b|\br3\b|final[\s_-]*round/i.test(combined)) return 'ROUND_3';
+  if (/\bround[\s_-]*2\b|\br2\b/i.test(combined)) return 'ROUND_2';
+  if (/\bround[\s_-]*1\b|\br1\b|recruiter[\s_-]*(name|screen)/i.test(combined)) return 'ROUND_1';
+
+  if (
+    norm === ApplicationStage.INTERVIEW_IN_PROGRESS ||
+    norm === ApplicationStage.SUBMITTED_TO_CLIENT ||
+    norm === ApplicationStage.CLIENT_REVIEW
+  ) {
+    return 'ROUND_1';
+  }
+  if (norm === ApplicationStage.SHORTLISTED) return 'SHORTLISTED';
+  return 'SCREENED';
 }
 
 export function resolveDateWindow(filters: AnalyticsFilterInput): {
@@ -271,6 +298,7 @@ async function computeHireIqAnalytics(
         candidate_id: true,
         currentStage: true,
         stage: true,
+        currentRound: true,
         outcome: true,
         status: true,
         decision: true,
@@ -531,7 +559,7 @@ async function computeHireIqAnalytics(
   // SECTION 1: TODAY'S WORK (Actionable current backlog respecting entity/user filters)
   // ─────────────────────────────────────────────────────────────────────────────
   const cvsAwaitingReviewApps = scopedApplicationsNoDate.filter((a) =>
-    AWAITING_REVIEW_STAGES.has(mapToFunnelStage(a.currentStage || a.stage))
+    AWAITING_REVIEW_STAGES.has(mapToFunnelStage(a))
   );
 
   const activeTasksNow = tasks.filter((t) => {
@@ -556,7 +584,7 @@ async function computeHireIqAnalytics(
   );
 
   const overduePipelineAppsNow = scopedApplicationsNoDate.filter((a) => {
-    const fStage = mapToFunnelStage(a.currentStage || a.stage);
+    const fStage = mapToFunnelStage(a);
     if (TERMINAL_STAGES.has(fStage)) return false;
     const sla = CANONICAL_FUNNEL_ORDER.find((c) => c.key === fStage)?.slaDays ?? 5;
     const refTime = new Date(a.stageEnteredAt || a.updated_at || a.created_at).getTime();
@@ -593,8 +621,8 @@ async function computeHireIqAnalytics(
   // ─────────────────────────────────────────────────────────────────────────────
   // SECTION 2: RECRUITMENT FUNNEL (Applications by stage, conversion, pending days)
   // ─────────────────────────────────────────────────────────────────────────────
-  const stageCurrentCounts = new Map<ApplicationStage, number>();
-  const stagePendingDaysList = new Map<ApplicationStage, number[]>();
+  const stageCurrentCounts = new Map<FunnelBucketResult, number>();
+  const stagePendingDaysList = new Map<FunnelBucketResult, number[]>();
 
   for (const col of CANONICAL_FUNNEL_ORDER) {
     stageCurrentCounts.set(col.key, 0);
@@ -604,10 +632,10 @@ async function computeHireIqAnalytics(
   let droppedCount = 0;
 
   for (const a of filteredApplications) {
-    const st = mapToFunnelStage(a.currentStage || a.stage);
-    if (st === ApplicationStage.REJECTED) {
+    const st = mapToFunnelStage(a);
+    if (st === 'REJECTED') {
       rejectedCount += 1;
-    } else if (st === ApplicationStage.DROPPED || st === ApplicationStage.WITHDRAWN) {
+    } else if (st === 'DROPPED') {
       droppedCount += 1;
     } else {
       stageCurrentCounts.set(st, (stageCurrentCounts.get(st) || 0) + 1);
@@ -619,24 +647,24 @@ async function computeHireIqAnalytics(
     }
   }
 
-  // Cumulative progression counts so stage[i] conversion accurately reflects every app that reached stage >= i
+  // Cumulative progression counts aligned to the 7-stage recruitment pipeline
   const funnelTotalApps = filteredApplications.length;
-  const reachedAtOrPast = new Map<ApplicationStage, number>();
+  const reachedAtOrPast = new Map<FunnelBucketResult, number>();
   for (const col of CANONICAL_FUNNEL_ORDER) {
     const targetRank = FUNNEL_RANK.get(col.key) ?? 0;
     let cumulative = 0;
     for (const a of filteredApplications) {
-      const st = mapToFunnelStage(a.currentStage || a.stage);
+      const st = mapToFunnelStage(a);
       const r = FUNNEL_RANK.get(st);
       if (r !== undefined && r >= targetRank) {
         cumulative += 1;
-      } else if (st === ApplicationStage.REJECTED || st === ApplicationStage.DROPPED || st === ApplicationStage.WITHDRAWN) {
+      } else if (st === 'REJECTED' || st === 'DROPPED') {
         // Count historical milestone timestamps if available
-        if (col.key === ApplicationStage.NEW_CV) cumulative += 1;
-        else if (col.key === ApplicationStage.SHORTLISTED && a.shortlistedAt) cumulative += 1;
-        else if (col.key === ApplicationStage.SUBMITTED_TO_CLIENT && a.submittedAt) cumulative += 1;
-        else if (col.key === ApplicationStage.OFFERED && a.offeredAt) cumulative += 1;
-        else if (col.key === ApplicationStage.JOINED && a.joinedAt) cumulative += 1;
+        if (col.key === 'SCREENED') cumulative += 1;
+        else if (col.key === 'SHORTLISTED' && a.shortlistedAt) cumulative += 1;
+        else if (col.key === 'ROUND_1' && a.submittedAt) cumulative += 1;
+        else if (col.key === 'SELECTED' && a.offeredAt) cumulative += 1;
+        else if (col.key === 'JOINED' && a.joinedAt) cumulative += 1;
       }
     }
     reachedAtOrPast.set(col.key, cumulative);
@@ -725,27 +753,27 @@ async function computeHireIqAnalytics(
     const uid = resolveAppOwnerId(a);
     if (!uid || !matchesUserFilter(uid)) continue;
     const bucket = ensureRecruiterBucket(uid);
-    const st = mapToFunnelStage(a.currentStage || a.stage);
+    const st = mapToFunnelStage(a);
     const rank = FUNNEL_RANK.get(st);
     const offer = offerByAppId.get(a.id);
 
     if (a.match_score !== null && a.match_score !== undefined) {
       bucket.evaluatedSet.add(`${a.candidate_id}:::${a.job_id}`);
     }
-    if (a.shortlistedAt || (rank !== undefined && rank >= (FUNNEL_RANK.get(ApplicationStage.SHORTLISTED) ?? 3))) {
+    if (a.shortlistedAt || (rank !== undefined && rank >= (FUNNEL_RANK.get('SHORTLISTED') ?? 1))) {
       bucket.shortlistedSet.add(a.id);
     }
-    if (a.submittedAt || (rank !== undefined && rank >= (FUNNEL_RANK.get(ApplicationStage.SUBMITTED_TO_CLIENT) ?? 4))) {
+    if (a.submittedAt || (rank !== undefined && rank >= (FUNNEL_RANK.get('ROUND_1') ?? 2))) {
       bucket.submittedSet.add(a.id);
     }
     if (
-      (rank !== undefined && rank >= (FUNNEL_RANK.get(ApplicationStage.SELECTED) ?? 7)) ||
+      (rank !== undefined && rank >= (FUNNEL_RANK.get('SELECTED') ?? 5)) ||
       offer?.offerStatus === OfferStatus.ACCEPTED ||
       offer?.offerStatus === OfferStatus.JOINED
     ) {
       bucket.selectedSet.add(a.id);
     }
-    if (st === ApplicationStage.JOINED || offer?.offerStatus === OfferStatus.JOINED) {
+    if (st === 'JOINED' || offer?.offerStatus === OfferStatus.JOINED) {
       bucket.joinedSet.add(a.id);
     }
   }
@@ -789,14 +817,14 @@ async function computeHireIqAnalytics(
     const jSubs = filteredSubmissions.filter((s) => s.jobId === j.id);
     const jOffers = filteredOffers.filter((o) => o.jobId === j.id);
 
-    const activePipeline = jApps.filter((a) => !TERMINAL_STAGES.has(mapToFunnelStage(a.currentStage || a.stage))).length;
+    const activePipeline = jApps.filter((a) => !TERMINAL_STAGES.has(mapToFunnelStage(a))).length;
 
     const submissionAppKeys = new Set<string>();
     for (const s of jSubs) submissionAppKeys.add(s.applicationId || s.id);
     for (const a of jApps) {
-      const st = mapToFunnelStage(a.currentStage || a.stage);
+      const st = mapToFunnelStage(a);
       const r = FUNNEL_RANK.get(st);
-      if (a.submittedAt || (r !== undefined && r >= (FUNNEL_RANK.get(ApplicationStage.SUBMITTED_TO_CLIENT) ?? 4))) {
+      if (a.submittedAt || (r !== undefined && r >= (FUNNEL_RANK.get('ROUND_1') ?? 2))) {
         submissionAppKeys.add(a.id);
       }
     }
@@ -804,12 +832,12 @@ async function computeHireIqAnalytics(
     const selectedKeys = new Set<string>();
     const joinedKeys = new Set<string>();
     for (const a of jApps) {
-      const st = mapToFunnelStage(a.currentStage || a.stage);
+      const st = mapToFunnelStage(a);
       const r = FUNNEL_RANK.get(st);
-      if (r !== undefined && r >= (FUNNEL_RANK.get(ApplicationStage.SELECTED) ?? 7)) {
+      if (r !== undefined && r >= (FUNNEL_RANK.get('SELECTED') ?? 5)) {
         selectedKeys.add(a.id);
       }
-      if (st === ApplicationStage.JOINED) joinedKeys.add(a.id);
+      if (st === 'JOINED') joinedKeys.add(a.id);
     }
     for (const o of jOffers) {
       if (o.offerStatus === OfferStatus.ACCEPTED || o.offerStatus === OfferStatus.JOINED) {
@@ -929,17 +957,17 @@ async function computeHireIqAnalytics(
     if (!j) continue;
     const cRec = j.clientId ? clientMap.get(j.clientId) : clientByName.get((j.client || '').toLowerCase().trim());
     const bucket = ensureClientBucket(cRec?.id || null, cRec?.name || j.client || 'Client');
-    const st = mapToFunnelStage(a.currentStage || a.stage);
+    const st = mapToFunnelStage(a);
     const r = FUNNEL_RANK.get(st);
     const offer = offerByAppId.get(a.id);
 
-    if (a.submittedAt || (r !== undefined && r >= (FUNNEL_RANK.get(ApplicationStage.SUBMITTED_TO_CLIENT) ?? 4))) {
+    if (a.submittedAt || (r !== undefined && r >= (FUNNEL_RANK.get('ROUND_1') ?? 2))) {
       bucket.submissionIds.add(a.id);
     }
-    if ((r !== undefined && r >= (FUNNEL_RANK.get(ApplicationStage.SELECTED) ?? 7)) || offer?.offerStatus === OfferStatus.ACCEPTED || offer?.offerStatus === OfferStatus.JOINED) {
+    if ((r !== undefined && r >= (FUNNEL_RANK.get('SELECTED') ?? 5)) || offer?.offerStatus === OfferStatus.ACCEPTED || offer?.offerStatus === OfferStatus.JOINED) {
       bucket.selectionIds.add(a.id);
     }
-    if (st === ApplicationStage.JOINED || offer?.offerStatus === OfferStatus.JOINED) {
+    if (st === 'JOINED' || offer?.offerStatus === OfferStatus.JOINED) {
       bucket.joinedIds.add(a.id);
     }
   }
@@ -978,7 +1006,7 @@ async function computeHireIqAnalytics(
     filteredOffers.filter((o) => o.offerStatus === OfferStatus.JOINED).map((o) => o.applicationId)
   );
   for (const a of filteredApplications) {
-    if (mapToFunnelStage(a.currentStage || a.stage) === ApplicationStage.JOINED) {
+    if (mapToFunnelStage(a) === 'JOINED') {
       joinedAppIds.add(a.id);
     }
   }
@@ -995,7 +1023,7 @@ async function computeHireIqAnalytics(
   const noShowCount = filteredOffers.filter((o) => o.offerStatus === OfferStatus.NO_SHOW).length;
   const offerDropoutCount = filteredOffers.filter((o) => o.offerStatus === OfferStatus.DROPPED).length;
   const appDroppedCount = filteredApplications.filter(
-    (a) => mapToFunnelStage(a.currentStage || a.stage) === ApplicationStage.DROPPED && !offerByAppId.has(a.id)
+    (a) => mapToFunnelStage(a) === 'DROPPED' && !offerByAppId.has(a.id)
   ).length;
   const totalDropouts = noShowCount + offerDropoutCount + appDroppedCount;
 
