@@ -125,16 +125,6 @@ export default function HireIqDashboardAnalytics({
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<'daily' | 'weekly' | 'monthly' | null>(null);
   const [showFormulas, setShowFormulas] = useState(false);
-
-  // Filters: date, recruiter, team, client, job, status
-  const [datePreset, setDatePreset] = useState('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [recruiterId, setRecruiterId] = useState('ALL');
-  const [team, setTeam] = useState('ALL');
-  const [clientId, setClientId] = useState('ALL');
-  const [jobId, setJobId] = useState('ALL');
-  const [status, setStatus] = useState('ALL');
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -147,19 +137,6 @@ export default function HireIqDashboardAnalytics({
     [token]
   );
 
-  const buildFilterQuery = useCallback(() => {
-    const qs = new URLSearchParams();
-    if (datePreset && datePreset !== 'custom') qs.set('datePreset', datePreset);
-    if (dateFrom) qs.set('dateFrom', dateFrom);
-    if (dateTo) qs.set('dateTo', dateTo);
-    if (recruiterId !== 'ALL') qs.set('recruiterId', recruiterId);
-    if (team !== 'ALL') qs.set('team', team);
-    if (clientId !== 'ALL') qs.set('clientId', clientId);
-    if (jobId !== 'ALL') qs.set('jobId', jobId);
-    if (status !== 'ALL') qs.set('status', status);
-    return qs;
-  }, [datePreset, dateFrom, dateTo, recruiterId, team, clientId, jobId, status]);
-
   const loadAnalytics = useCallback(async () => {
     const tk = getToken();
     if (!tk) {
@@ -168,8 +145,7 @@ export default function HireIqDashboardAnalytics({
     }
     setLoading(true);
     try {
-      const qs = buildFilterQuery();
-      const res = await fetchApi<any>(`/api/dashboard/analytics?${qs.toString()}`, { cache: 'no-store' }, tk);
+      const res = await fetchApi<any>('/api/dashboard/analytics?datePreset=all', { cache: 'no-store' }, tk);
       if (res?.todaysWork) {
         setData(res);
       }
@@ -178,7 +154,7 @@ export default function HireIqDashboardAnalytics({
     } finally {
       setLoading(false);
     }
-  }, [getToken, buildFilterQuery]);
+  }, [getToken]);
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
@@ -193,8 +169,7 @@ export default function HireIqDashboardAnalytics({
     if (!tk) return;
     setExporting(period);
     try {
-      const qs = buildFilterQuery();
-      qs.set('period', period);
+      const qs = new URLSearchParams({ datePreset: 'all', period });
       const primaryBase = getResolvedBackendUrl();
       let res = await fetch(`${primaryBase}/reports/mis/export?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${tk}` },
@@ -230,17 +205,6 @@ export default function HireIqDashboardAnalytics({
     } finally {
       setExporting(null);
     }
-  };
-
-  const resetFilters = () => {
-    setDatePreset('all');
-    setDateFrom('');
-    setDateTo('');
-    setRecruiterId('ALL');
-    setTeam('ALL');
-    setClientId('ALL');
-    setJobId('ALL');
-    setStatus('ALL');
   };
 
   const tw = data?.todaysWork;
@@ -307,138 +271,6 @@ export default function HireIqDashboardAnalytics({
           </div>
         </div>
       )}
-
-      {/* 6-Dimensional Filter Bar: Date, Recruiter, Team, Client, Job, Status */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-            Live Analytics Filters ({data?.dateRange?.label || 'All Time'})
-          </span>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer"
-          >
-            Reset Filters
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
-          <select
-            value={datePreset}
-            onChange={(e) => {
-              setDatePreset(e.target.value);
-              if (e.target.value !== 'custom') {
-                setDateFrom('');
-                setDateTo('');
-              }
-            }}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-          >
-            <option value="all">Date: All Time</option>
-            <option value="today">Date: Today (Daily)</option>
-            <option value="7d">Date: Last 7 Days (Weekly)</option>
-            <option value="30d">Date: Last 30 Days (Monthly)</option>
-            <option value="90d">Date: Last 90 Days</option>
-            <option value="custom">Date: Custom Range</option>
-          </select>
-
-          <select
-            value={recruiterId}
-            disabled={!data?.isManagerOrAdmin}
-            onChange={(e) => setRecruiterId(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800 disabled:opacity-70"
-          >
-            <option value="ALL">All Recruiters</option>
-            {(data?.filterOptions?.recruiters || []).map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={team}
-            disabled={!data?.isManagerOrAdmin}
-            onChange={(e) => setTeam(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800 disabled:opacity-70"
-          >
-            <option value="ALL">All Teams</option>
-            {(data?.filterOptions?.teams || []).map((tm) => (
-              <option key={tm} value={tm}>
-                Team: {tm}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={clientId}
-            onChange={(e) => setClientId(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-          >
-            <option value="ALL">All Clients</option>
-            {(data?.filterOptions?.clients || []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={jobId}
-            onChange={(e) => setJobId(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-          >
-            <option value="ALL">All Jobs</option>
-            {(data?.filterOptions?.jobs || []).map((j) => (
-              <option key={j.id} value={j.id}>
-                {j.title} ({j.client})
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-          >
-            <option value="ALL">Status: All Jobs</option>
-            <option value="ACTIVE">Status: Active Jobs</option>
-            <option value="PAUSED">Status: Paused Jobs</option>
-            <option value="CLOSED">Status: Closed Jobs</option>
-            <option value="DRAFT">Status: Draft Jobs</option>
-          </select>
-        </div>
-
-        {(datePreset === 'custom' || dateFrom || dateTo) && (
-          <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
-            <label className="flex items-center gap-1.5 font-semibold text-slate-700">
-              From:
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => {
-                  setDatePreset('custom');
-                  setDateFrom(e.target.value);
-                }}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50"
-              />
-            </label>
-            <label className="flex items-center gap-1.5 font-semibold text-slate-700">
-              To:
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => {
-                  setDatePreset('custom');
-                  setDateTo(e.target.value);
-                }}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50"
-              />
-            </label>
-          </div>
-        )}
-      </div>
 
       {loading && !data ? (
         <div className="bg-white border border-slate-200 rounded-3xl p-12 text-center text-xs text-slate-500">
