@@ -170,7 +170,6 @@ function toLocalDateTimeInput(iso?: string | null): string {
 export default function TasksPage() {
   const { user, token, isAuthenticated, isLoading: authLoading } = useAuth();
 
-  const [viewMode, setViewMode] = useState<'my' | 'team'>('my');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [summary, setSummary] = useState<TaskSummary>({
     total: 0,
@@ -281,7 +280,6 @@ export default function TasksPage() {
         setStatusFilter(df === 'completed' ? 'COMPLETED' : 'ACTIVE');
       }
     }
-    if (sp.get('view') === 'team') setViewMode('team');
     if (sp.get('create') === '1') {
       setEditingTask(null);
       setFTitle('');
@@ -302,7 +300,7 @@ export default function TasksPage() {
   }, []);
 
   const loadTasks = useCallback(
-    async (explicitView?: 'my' | 'team', forceSync = false) => {
+    async (forceSync = false) => {
       const tk = authHeadersToken();
       if (!tk) {
         setLoading(false);
@@ -311,13 +309,13 @@ export default function TasksPage() {
       setLoading(true);
       try {
         const qs = new URLSearchParams();
-        qs.set('view', explicitView || viewMode);
+        qs.set('view', 'team');
         if (statusFilter !== 'ALL') qs.set('status', statusFilter);
         if (dueFilter !== 'all') qs.set('dueFilter', dueFilter);
         if (typeFilter !== 'ALL') qs.set('taskType', typeFilter);
         if (priorityFilter !== 'ALL') qs.set('priority', priorityFilter);
         if (triggerFilter !== 'ALL') qs.set('triggerType', triggerFilter);
-        if ((explicitView || viewMode) === 'team' && ownerFilter !== 'ALL') qs.set('assignedToId', ownerFilter);
+        if (ownerFilter !== 'ALL') qs.set('assignedToId', ownerFilter);
         if (search.trim()) qs.set('search', search.trim());
         if (forceSync) qs.set('sync', '1');
 
@@ -333,7 +331,7 @@ export default function TasksPage() {
         setLoading(false);
       }
     },
-    [authHeadersToken, viewMode, statusFilter, dueFilter, typeFilter, priorityFilter, triggerFilter, ownerFilter, search, showToast]
+    [authHeadersToken, statusFilter, dueFilter, typeFilter, priorityFilter, triggerFilter, ownerFilter, search, showToast]
   );
 
   const loadLookupsAndSettings = useCallback(async () => {
@@ -656,7 +654,7 @@ export default function TasksPage() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-2xl sm:text-3xl font-black text-[#101828] tracking-tight">
-                {viewMode === 'team' && isManager ? 'Team Tasks & Follow-ups' : 'My Tasks & Follow-ups'}
+                Team Tasks &amp; Follow-ups
               </h1>
               {summary.overdue > 0 && (
                 <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold">
@@ -665,39 +663,13 @@ export default function TasksPage() {
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              {viewMode === 'team' && isManager
-                ? 'Manager overview across all team recruiters, automatic stage follow-ups, and overdue alerts.'
-                : 'Personal action queue combining manual tasks and automatic follow-ups from shortlisted, client-submitted, feedback, offer, and joining milestones.'}
+              {isManager
+                ? 'Overview across all team recruiters, automatic stage follow-ups, and overdue alerts.'
+                : 'Follow-up action queue combining assigned tasks and automatic stage milestone follow-ups.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isManager && (
-              <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 shadow-2xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewMode('my');
-                    setOwnerFilter('ALL');
-                  }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                    viewMode === 'my' ? 'bg-[#101828] text-white' : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  My Tasks
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('team')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                    viewMode === 'team' ? 'bg-[#3563E9] text-white' : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  Team Tasks (Manager)
-                </button>
-              </div>
-            )}
-
             <button
               type="button"
               disabled={syncingTriggers}
@@ -777,7 +749,7 @@ export default function TasksPage() {
         </div>
 
         {/* Manager Team Workload Panel */}
-        {viewMode === 'team' && isManager && teamBreakdown.length > 0 && (
+        {isManager && teamBreakdown.length > 0 && (
           <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
