@@ -362,7 +362,10 @@ export function sanitizeCandidateForCaller<T extends Record<string, any>>(
   };
 }
 
-export const SOFT_DELETE_FILTER = { deletedAt: null } as const;
+export const ACTIVE_RECORD_FILTER = {
+  OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+};
+export const SOFT_DELETE_FILTER = ACTIVE_RECORD_FILTER;
 
 export function canAccessJobRecord(
   scope: AccessScopeContext,
@@ -434,18 +437,22 @@ export function buildCandidateScopeWhere(scope: AccessScopeContext): any | null 
   return {
     OR: [
       { created_by: { in: scopedIds } },
-      { applications: { some: { deletedAt: null, assignedRecruiterId: { in: scopedIds } } } },
+      { applications: { some: { AND: [ACTIVE_RECORD_FILTER, { assignedRecruiterId: { in: scopedIds } }] } } },
       {
         applications: {
           some: {
-            deletedAt: null,
-            job: {
-              OR: [
-                { created_by: { in: scopedIds } },
-                { ownerId: { in: scopedIds } },
-                { recruiters: { some: { userId: { in: scopedIds } } } },
-              ],
-            },
+            AND: [
+              ACTIVE_RECORD_FILTER,
+              {
+                job: {
+                  OR: [
+                    { created_by: { in: scopedIds } },
+                    { ownerId: { in: scopedIds } },
+                    { recruiters: { some: { userId: { in: scopedIds } } } },
+                  ],
+                },
+              },
+            ],
           },
         },
       },

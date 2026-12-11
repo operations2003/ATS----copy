@@ -42,6 +42,7 @@ import {
 } from "../services/jobManagementService";
 import { computeRecordDiff } from "../services/activityHistoryService";
 import {
+  ACTIVE_RECORD_FILTER,
   canAccessJobRecord,
   resolveAccessScope,
   userHasPermission,
@@ -1267,7 +1268,7 @@ export const getAllJobs = async (
   try {
     const { status, client, search } = req.query;
 
-    const whereClause: any = { deletedAt: null };
+    const whereClause: any = { AND: [ACTIVE_RECORD_FILTER] };
 
     if (status && typeof status === "string") {
       whereClause.status = status.toLowerCase().trim();
@@ -2643,11 +2644,11 @@ export const deleteJob = async (
         },
       }),
       prisma.candidateApplication.updateMany({
-        where: { job_id: jobId, deletedAt: null },
+        where: { job_id: jobId, AND: [ACTIVE_RECORD_FILTER] },
         data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent job soft-deleted' },
       }).catch(() => null),
       prisma.task.updateMany({
-        where: { jobId, deletedAt: null },
+        where: { jobId, AND: [ACTIVE_RECORD_FILTER] },
         data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent job soft-deleted' },
       }).catch(() => null),
     ]);

@@ -15,6 +15,7 @@ import {
 } from './applicationService';
 import { recordActivityLog } from './activityHistoryService';
 import {
+  ACTIVE_RECORD_FILTER,
   AccessScopeContext,
   resolveAccessScope,
   resolveCanonicalRoleTier,
@@ -660,7 +661,7 @@ export async function bulkTransitionApplicationStages(params: {
 
   // Pre-verify organization isolation for ALL selected applications before applying mutations
   const apps = await prisma.candidateApplication.findMany({
-    where: { id: { in: uniqueIds }, deletedAt: null },
+    where: { id: { in: uniqueIds }, AND: [ACTIVE_RECORD_FILTER] },
     select: { id: true, organizationId: true, deletedAt: true },
   });
   const foundMap = new Map(apps.map((a) => [a.id, a]));

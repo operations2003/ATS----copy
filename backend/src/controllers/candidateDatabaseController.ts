@@ -22,6 +22,7 @@ import {
 } from '../services/candidateLifecycleService';
 import { computeRecordDiff, recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
 import {
+  ACTIVE_RECORD_FILTER,
   canAccessCandidateRecord,
   resolveAccessScope,
   sanitizeCandidateForCaller,
@@ -150,7 +151,7 @@ async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest,
     where: { id: candidateId },
     include: {
       applications: {
-        where: { deletedAt: null },
+        where: { AND: [ACTIVE_RECORD_FILTER] },
         select: {
           deletedAt: true,
           assignedRecruiterId: true,

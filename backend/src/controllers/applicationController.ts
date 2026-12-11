@@ -16,6 +16,7 @@ import {
 } from '../services/applicationService';
 import { computeRecordDiff, recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
 import {
+  ACTIVE_RECORD_FILTER,
   resolveAccessScope,
   sanitizeCandidateForCaller,
   userHasPermission,
@@ -40,7 +41,7 @@ export const listApplications = async (req: AuthRequest, res: Response): Promise
     const callerOrg = req.user.organizationId || 'org-tasknera';
     const superAdmin = isSuperAdminUser(req.user);
 
-    const where: any = { deletedAt: null };
+    const where: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!superAdmin) {
       where.organizationId = buildOrgFilter(callerOrg);
     } else if (req.query.organizationId) {
@@ -667,7 +668,7 @@ export const getApplicationById = async (req: AuthRequest, res: Response): Promi
             orderBy: { createdAt: 'desc' },
           },
           tasks: {
-            where: { deletedAt: null },
+            where: { AND: [ACTIVE_RECORD_FILTER] },
             orderBy: { createdAt: 'desc' },
           },
         },
@@ -676,7 +677,7 @@ export const getApplicationById = async (req: AuthRequest, res: Response): Promi
         where: {
           candidate_id: baseApp.candidate_id,
           id: { not: baseApp.id },
-          deletedAt: null,
+          AND: [ACTIVE_RECORD_FILTER],
           status: { not: 'archived_orphan' },
         },
         include: {
@@ -1028,7 +1029,7 @@ export const deleteApplicationController = async (req: AuthRequest, res: Respons
       }),
       prisma.task
         .updateMany({
-          where: { applicationId: existing.id, deletedAt: null },
+          where: { applicationId: existing.id, AND: [ACTIVE_RECORD_FILTER] },
           data: { deletedAt: now, deletedById: req.user.userId, deleteReason: 'Parent application soft-deleted' },
         })
         .catch(() => null),

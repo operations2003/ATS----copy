@@ -5,6 +5,7 @@ import { recordActivityLog, recordApplicationEvent } from './activityHistoryServ
 import { normalizeToApplicationStage } from './applicationService';
 import { transitionApplicationStage } from './pipelineService';
 import { triggerTaskForStageTransition } from './taskService';
+import { ACTIVE_RECORD_FILTER } from './rbacService';
 
 export interface ClientContactPerson {
   id: string;
@@ -242,10 +243,14 @@ export async function buildClientDetailsPayload(
   const jobs = await prisma.job.findMany({
     where: {
       ...(orgFilter ? { organizationId: orgFilter } : {}),
-      deletedAt: null,
-      OR: [
-        { clientId: client.id },
-        { client: { equals: client.name, mode: 'insensitive' } },
+      AND: [
+        ACTIVE_RECORD_FILTER,
+        {
+          OR: [
+            { clientId: client.id },
+            { client: { equals: client.name, mode: 'insensitive' } },
+          ],
+        },
       ],
     },
     include: {
@@ -265,7 +270,7 @@ export async function buildClientDetailsPayload(
       ? prisma.candidateApplication.findMany({
           where: {
             job_id: { in: jobIds },
-            deletedAt: null,
+            AND: [ACTIVE_RECORD_FILTER],
             status: { not: 'archived_orphan' },
           },
           include: {

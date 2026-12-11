@@ -4,6 +4,7 @@ import prisma from '../config/prisma';
 import { buildOrgFilter, isSameOrg, isSuperAdminUser, isUuid } from '../utils/orgUtils';
 import { computeRecordDiff, recordActivityLog } from '../services/activityHistoryService';
 import {
+  ACTIVE_RECORD_FILTER,
   CanonicalRoleTier,
   DEFAULT_ROLE_PERMISSIONS,
   MODULE_PERMISSIONS,
@@ -569,7 +570,7 @@ export const exportCandidatesCsvController = async (req: AuthRequest, res: Respo
     const orgId = scope.organizationId;
     const where: any = {
       ...(isSuperAdminUser(req.user) ? {} : { organizationId: buildOrgFilter(orgId) }),
-      deletedAt: null,
+      AND: [ACTIVE_RECORD_FILTER],
     };
 
     const scopeWhere = buildCandidateScopeWhere(scope);

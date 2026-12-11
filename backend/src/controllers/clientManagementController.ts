@@ -4,7 +4,7 @@ import prisma from '../config/prisma';
 import { buildOrgFilter, isSuperAdminUser, isUuid } from '../utils/orgUtils';
 import { isAdminUser } from './clientPortalController';
 import { computeRecordDiff, recordActivityLog } from '../services/activityHistoryService';
-import { userHasPermission } from '../services/rbacService';
+import { ACTIVE_RECORD_FILTER, userHasPermission } from '../services/rbacService';
 import {
   buildClientDetailsPayload,
   createClientSubmissionAndSync,
@@ -40,17 +40,17 @@ export const listClientsController = async (req: AuthRequest, res: Response): Pr
         where: {
           ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
           ...(statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {}),
-          deletedAt: null,
+          AND: [ACTIVE_RECORD_FILTER],
         },
         include: {
           jobs: {
-            where: { deletedAt: null },
+            where: { AND: [ACTIVE_RECORD_FILTER] },
             select: {
               id: true,
               status: true,
               openingsCount: true,
               applications: {
-                where: { deletedAt: null, status: { not: 'archived_orphan' } },
+                where: { AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
                 select: { id: true, currentStage: true, stage: true, submittedAt: true, match_score: true },
               },
             },

@@ -4,7 +4,7 @@ import { buildOrgFilter, isSameOrg, isSuperAdminUser, isUuid } from '../utils/or
 import { validateOfferStatus } from '../utils/dbValidation';
 import { deriveAppStatusFromStage, deriveApplicationOutcomeFromStage, recordAppStageOrMutationEvents } from './applicationService';
 import { computeRecordDiff, recordActivityLog } from './activityHistoryService';
-import { resolveAccessScope, sanitizeCandidateForCaller, userHasPermission } from './rbacService';
+import { ACTIVE_RECORD_FILTER, resolveAccessScope, sanitizeCandidateForCaller, userHasPermission } from './rbacService';
 import { triggerTaskForOfferPlacement } from './taskService';
 
 export const ALLOWED_REPLACEMENT_STATUSES = [
@@ -647,7 +647,7 @@ export async function listOffersAndPlacementsForCaller(
     userHasPermission(caller as any, 'CANDIDATES.VIEW_SENSITIVE_PII'),
   ]);
 
-  const where: any = { deletedAt: null };
+  const where: any = { AND: [ACTIVE_RECORD_FILTER] };
   if (!superAdmin) {
     where.organizationId = buildOrgFilter(callerOrg);
   }

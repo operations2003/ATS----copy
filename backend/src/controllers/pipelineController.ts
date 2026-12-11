@@ -13,6 +13,7 @@ import {
 } from '../services/pipelineService';
 import { normalizeToApplicationStage, resolveAuthorizedApplication } from '../services/applicationService';
 import {
+  ACTIVE_RECORD_FILTER,
   maskEmailAddress,
   maskPhoneNumber,
   resolveAccessScope,
@@ -36,7 +37,7 @@ export const getPipelineApplicationsController = async (req: AuthRequest, res: R
 
     const where: any = {
       status: { not: 'archived_orphan' },
-      deletedAt: null,
+      AND: [ACTIVE_RECORD_FILTER],
     };
 
     if (!superAdmin) {
@@ -179,7 +180,7 @@ export const getPipelineApplicationsController = async (req: AuthRequest, res: R
         prisma.job.findMany({
           where: {
             ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
-            deletedAt: null,
+            AND: [ACTIVE_RECORD_FILTER],
           },
           select: { id: true, jobCode: true, position: true, client: true, clientId: true, status: true },
           orderBy: { created_at: 'desc' },

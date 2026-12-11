@@ -4,7 +4,7 @@ import { buildOrgFilter, isSameOrg, isSuperAdminUser, isUuid, resolveAuditOrgId 
 import { validateTaskPayload } from '../utils/dbValidation';
 import { withIdentityLock } from './candidateLifecycleService';
 import { computeRecordDiff, recordActivityLog } from './activityHistoryService';
-import { resolveAccessScope, resolveCanonicalRoleTier } from './rbacService';
+import { ACTIVE_RECORD_FILTER, resolveAccessScope, resolveCanonicalRoleTier } from './rbacService';
 
 export const TASK_TYPES = [
   'FOLLOW_UP',
@@ -803,7 +803,7 @@ export async function listTasksForCaller(
 
   await sweepTimeBasedTaskTriggers(callerOrg, caller, Boolean(query.sync));
 
-  const baseWhere: any = { deletedAt: null };
+  const baseWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
   if (!superAdmin) {
     baseWhere.organizationId = buildOrgFilter(callerOrg);
   }

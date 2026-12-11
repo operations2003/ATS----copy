@@ -2,7 +2,7 @@ import { ApplicationStage, OfferStatus, TaskStatus } from '@prisma/client';
 import prisma from '../config/prisma';
 import { buildOrgFilter, isSuperAdminUser, isUuid } from '../utils/orgUtils';
 import { normalizeToApplicationStage } from './applicationService';
-import { resolveAccessScope } from './rbacService';
+import { ACTIVE_RECORD_FILTER, resolveAccessScope } from './rbacService';
 
 export interface AnalyticsFilterInput {
   datePreset?: string; // 'today' | '7d' | '30d' | '90d' | 'all'
@@ -195,13 +195,13 @@ export async function buildHireIqAnalytics(
       take: 500,
     }),
     prisma.client.findMany({
-      where: { ...orgWhere, deletedAt: null },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
       select: { id: true, clientCode: true, name: true, status: true, replacementPeriodDays: true },
       orderBy: { name: 'asc' },
       take: 500,
     }),
     prisma.job.findMany({
-      where: { ...orgWhere, deletedAt: null },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
       select: {
         id: true,
         jobCode: true,
@@ -219,7 +219,7 @@ export async function buildHireIqAnalytics(
       take: 1000,
     }),
     prisma.candidateApplication.findMany({
-      where: { ...orgWhere, deletedAt: null, status: { not: 'archived_orphan' } },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
       select: {
         id: true,
         applicationCode: true,
@@ -293,7 +293,7 @@ export async function buildHireIqAnalytics(
       take: 3000,
     }),
     prisma.task.findMany({
-      where: { ...orgWhere, deletedAt: null },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
       select: {
         id: true,
         taskCode: true,
@@ -313,7 +313,7 @@ export async function buildHireIqAnalytics(
       take: 3000,
     }),
     prisma.offerPlacement.findMany({
-      where: { ...orgWhere, deletedAt: null },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
       select: {
         id: true,
         placementCode: true,
@@ -338,7 +338,7 @@ export async function buildHireIqAnalytics(
       take: 2000,
     }),
     prisma.candidate.findMany({
-      where: { ...orgWhere, deletedAt: null },
+      where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
       select: { id: true, created_by: true },
       take: 4000,
     }),

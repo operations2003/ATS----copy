@@ -24,7 +24,9 @@ type AuditLogRow = {
 };
 
 type RolePermissionItem = {
+  tier?: 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER';
   roleCode: 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER';
+  code?: string;
   name: string;
   description: string;
   permissions: string[];
@@ -108,19 +110,25 @@ export default function AuditPage() {
     try {
       const res = await fetchApi<{
         success?: boolean;
-        roles?: RolePermissionItem[];
+        roles?: Array<RolePermissionItem & { tier?: 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER' }>;
+        allPermissions?: string[];
         permissionCatalog?: string[];
       }>('/audit/roles', {}, token);
       if (Array.isArray(res?.roles)) {
-        setRoles(res.roles);
-        const current = res.roles.find((r) => r.roleCode === selectedRoleCode) || res.roles[0];
+        const normalizedRoles: RolePermissionItem[] = res.roles.map((r) => ({
+          ...r,
+          roleCode: (r.tier || r.roleCode || 'RECRUITER') as RolePermissionItem['roleCode'],
+        }));
+        setRoles(normalizedRoles);
+        const current = normalizedRoles.find((r) => r.roleCode === selectedRoleCode) || normalizedRoles[0];
         if (current) {
           setSelectedRoleCode(current.roleCode);
           setRoleDraftPerms(current.permissions || []);
         }
       }
-      if (Array.isArray(res?.permissionCatalog)) {
-        setCatalog(res.permissionCatalog);
+      const catalogList = res?.allPermissions || res?.permissionCatalog;
+      if (Array.isArray(catalogList)) {
+        setCatalog(catalogList);
       }
     } catch (err: any) {
       setRoleBanner(err?.message || 'Unable to fetch role permissions.');
@@ -132,12 +140,13 @@ export default function AuditPage() {
     setLoadingDeleted(true);
     setDeletedBanner('');
     try {
-      const res = await fetchApi<{ success?: boolean; records?: SoftDeletedRecord[] }>(
+      const res = await fetchApi<{ success?: boolean; items?: SoftDeletedRecord[]; records?: SoftDeletedRecord[] }>(
         '/audit/deleted',
         {},
         token
       );
-      setDeletedRecords(Array.isArray(res?.records) ? res.records : []);
+      const list = res?.items || res?.records;
+      setDeletedRecords(Array.isArray(list) ? list : []);
     } catch (err: any) {
       setDeletedBanner(err?.message || 'Unable to load archived records.');
     } finally {

@@ -3,6 +3,7 @@ import prisma from '../config/prisma';
 import { buildOrgFilter, isUuid } from '../utils/orgUtils';
 import { validateJobPayload } from '../utils/dbValidation';
 import { recordActivityLog } from './activityHistoryService';
+import { ACTIVE_RECORD_FILTER } from './rbacService';
 
 export const ALLOWED_JOB_STATUSES = ['draft', 'active', 'published', 'paused', 'closed', 'archived'] as const;
 export type CanonicalJobStatus = (typeof ALLOWED_JOB_STATUSES)[number];
@@ -341,7 +342,7 @@ export async function buildJobDetailsOverview(
   const [applications, submissions, offers, activityLogs] = await Promise.all([
     prisma.candidateApplication
       .findMany({
-        where: { job_id: jobId, deletedAt: null, status: { not: 'archived_orphan' } },
+        where: { job_id: jobId, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
         include: {
           candidate: {
             select: {

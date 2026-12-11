@@ -8,6 +8,7 @@ import {
   generateMisCsvExport,
 } from '../services/dashboardReportsService';
 import { recordActivityLog } from '../services/activityHistoryService';
+import { ACTIVE_RECORD_FILTER } from '../services/rbacService';
 
 /**
  * Optimized Dashboard Summary Controller
@@ -42,7 +43,7 @@ export const getDashboardSummaryController = async (
     };
 
     // 1. Build Scoped Where Clauses
-    const jobWhere: any = { deletedAt: null };
+    const jobWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!isSuperAdmin) {
       jobWhere.organizationId = orgFilter;
       if (!isClientAdmin) {
@@ -83,7 +84,7 @@ export const getDashboardSummaryController = async (
       }
     }
 
-    const candidateWhere: any = { deletedAt: null };
+    const candidateWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!isSuperAdmin) {
       candidateWhere.organizationId = userOrgId;
       if (!isClientAdmin) {

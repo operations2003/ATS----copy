@@ -57,6 +57,7 @@ import {
 } from './candidateDatabaseController';
 import { recordActivityLog } from '../services/activityHistoryService';
 import {
+  ACTIVE_RECORD_FILTER,
   buildCandidateScopeWhere,
   canAccessCandidateRecord,
   canAccessJobRecord,
@@ -600,8 +601,8 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     let totalCount = 0;
 
     try {
-      const andConditions: any[] = [];
-      const poolWhere: any = { deletedAt: null };
+      const andConditions: any[] = [ACTIVE_RECORD_FILTER];
+      const poolWhere: any = {};
       const scopeWhere = buildCandidateScopeWhere(scope);
       if (scopeWhere) {
         andConditions.push(scopeWhere);
@@ -767,7 +768,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
               }
             },
             applications: {
-              where: { deletedAt: null, status: { not: 'archived_orphan' } },
+              where: { AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
               orderBy: { updated_at: 'desc' as const },
               take: 10,
               select: {
@@ -1012,8 +1013,8 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       const seenCandIds = new Set<string>();
 
       if (isJobUuid) {
-        const appWhere: any = { job_id: jobId, deletedAt: null, candidate: { deletedAt: null } };
-        const directWhere: any = { job_id: jobId, deletedAt: null };
+        const appWhere: any = { job_id: jobId, AND: [ACTIVE_RECORD_FILTER], candidate: { AND: [ACTIVE_RECORD_FILTER] } };
+        const directWhere: any = { job_id: jobId, AND: [ACTIVE_RECORD_FILTER] };
         if (!isSuperAdmin) {
           directWhere.organizationId = jobOrgFilter;
           appWhere.candidate.organizationId = jobOrgFilter;
@@ -1490,7 +1491,7 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
             user: true,
             job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
             applications: {
-              where: { deletedAt: null },
+              where: { AND: [ACTIVE_RECORD_FILTER] },
               select: {
                 deletedAt: true,
                 assignedRecruiterId: true,
@@ -3252,7 +3253,7 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
             user: true,
             job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
             applications: {
-              where: { deletedAt: null },
+              where: { AND: [ACTIVE_RECORD_FILTER] },
               select: {
                 deletedAt: true,
                 assignedRecruiterId: true,
@@ -3353,15 +3354,15 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
       // Soft-delete Candidate & child active operational records while preserving history/audit trails for recovery
       await Promise.all([
         prisma.candidate.updateMany({
-          where: { id: { in: uuidTargets }, deletedAt: null },
+          where: { id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
           data: { deletedAt: now, deletedById: callerId, deleteReason },
         }),
         prisma.candidateApplication.updateMany({
-          where: { candidate_id: { in: uuidTargets }, deletedAt: null },
+          where: { candidate_id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
           data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
         }).catch(() => null),
         prisma.task.updateMany({
-          where: { candidateId: { in: uuidTargets }, deletedAt: null },
+          where: { candidateId: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
           data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
         }).catch(() => null),
       ]);
@@ -3791,7 +3792,7 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
           created_by: true,
           job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
           applications: {
-            where: { deletedAt: null },
+            where: { AND: [ACTIVE_RECORD_FILTER] },
             select: {
               deletedAt: true,
               assignedRecruiterId: true,
