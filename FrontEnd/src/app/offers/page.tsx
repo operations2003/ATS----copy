@@ -672,86 +672,107 @@ export default function OffersAndPlacementsPage() {
       </main>
 
       {/* CREATE / EDIT OFFER & PLACEMENT MODAL */}
+      {/* CREATE / UPDATE OFFER & PLACEMENT MODAL */}
       {modalOpen && (
-        <div className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-lg font-extrabold text-slate-900">
-                {editingOffer
-                  ? `Update Offer & Placement ${editingOffer.placementCode ? `(${editingOffer.placementCode})` : ''}`
-                  : 'Record Offer & Placement'}
-              </h2>
+        <div
+          className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !saving) setModalOpen(false);
+          }}
+        >
+          <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-6 py-4 shrink-0">
+              <div>
+                <h2 className="text-lg font-black text-[#101828] tracking-tight">
+                  {editingOffer
+                    ? `Update Offer & Placement ${editingOffer.placementCode ? `(${editingOffer.placementCode})` : ''}`
+                    : 'Record Offer & Placement'}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Structured tracking for offer status, joining timeline, replacement guarantee, and client invoicing.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer"
+                className="w-8 h-8 rounded-full hover:bg-slate-200/70 text-slate-400 hover:text-slate-700 text-xl font-bold flex items-center justify-center cursor-pointer transition"
               >
                 ×
               </button>
             </div>
 
-            <form onSubmit={handleSaveOffer} className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Linked Application *</label>
-                <select
-                  required
-                  disabled={Boolean(editingOffer)}
-                  value={fApplicationId}
-                  onChange={(e) => handleSelectApplication(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold disabled:opacity-70"
-                >
-                  <option value="">Select Candidate Application...</option>
-                  {applicationsLookup.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {(a.applicationCode || a.id.slice(0, 8))} — {a.candidate?.name || 'Candidate'} → {a.job?.position || 'Position'} ({a.job?.client || 'Client'}) [{a.currentStage}]
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <form onSubmit={handleSaveOffer} className="overflow-y-auto p-6 space-y-4 text-xs">
+              {/* Section 1: Candidate Application & Core Offer Details */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3.5 shadow-2xs">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  1. Candidate Application &amp; Offer Details
+                </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Offer Status *</label>
+                  <label className="font-bold text-slate-800 block mb-1">Linked Application *</label>
                   <select
-                    value={fOfferStatus}
-                    onChange={(e) => setFOfferStatus(e.target.value as OfferStatus)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
+                    required
+                    disabled={Boolean(editingOffer)}
+                    value={fApplicationId}
+                    onChange={(e) => handleSelectApplication(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white font-semibold disabled:opacity-70 outline-none focus:border-[#3563E9]"
                   >
-                    <option value="DRAFT">Draft</option>
-                    <option value="EXTENDED">Extended</option>
-                    <option value="ACCEPTED">Accepted (Triggers Joining Task)</option>
-                    <option value="DECLINED">Rejected / Declined</option>
-                    <option value="WITHDRAWN">Withdrawn</option>
-                    <option value="JOINED">Joined (Creates Placement)</option>
-                    <option value="NO_SHOW">Candidate No-Show</option>
-                    <option value="DROPPED">Candidate Dropout</option>
+                    <option value="">Select Candidate Application...</option>
+                    {applicationsLookup.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {(a.applicationCode || a.id.slice(0, 8))} — {a.candidate?.name || 'Candidate'} → {a.job?.position || 'Position'} ({a.job?.client || 'Client'}) [{a.currentStage}]
+                      </option>
+                    ))}
                   </select>
                 </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Offered CTC</label>
-                  <input
-                    type="text"
-                    value={fOfferedCtc}
-                    onChange={(e) => setFOfferedCtc(e.target.value)}
-                    placeholder="e.g. 18 LPA Fixed + 2L Bonus"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  />
-                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Offer Status *</label>
+                    <select
+                      value={fOfferStatus}
+                      onChange={(e) => setFOfferStatus(e.target.value as OfferStatus)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white font-bold outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="DRAFT">Draft</option>
+                      <option value="EXTENDED">Extended</option>
+                      <option value="ACCEPTED">Accepted (Triggers Joining Task)</option>
+                      <option value="DECLINED">Rejected / Declined</option>
+                      <option value="WITHDRAWN">Withdrawn</option>
+                      <option value="JOINED">Joined (Creates Placement)</option>
+                      <option value="NO_SHOW">Candidate No-Show</option>
+                      <option value="DROPPED">Candidate Dropout</option>
+                    </select>
+                  </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Currency / BGV</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Offered CTC</label>
+                    <input
+                      type="text"
+                      value={fOfferedCtc}
+                      onChange={(e) => setFOfferedCtc(e.target.value)}
+                      placeholder="e.g. 18 LPA Fixed + 2L Bonus"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Currency</label>
                     <input
                       type="text"
                       value={fCurrency}
                       onChange={(e) => setFCurrency(e.target.value)}
-                      className="px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+                      placeholder="INR"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white font-semibold outline-none focus:border-[#3563E9]"
                     />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">BGV Verification Status</label>
                     <select
                       value={fBgvStatus}
                       onChange={(e) => setFBgvStatus(e.target.value)}
-                      className="px-2 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white font-semibold outline-none focus:border-[#3563E9]"
                     >
                       <option value="NOT_STARTED">BGV Pending</option>
                       <option value="IN_PROGRESS">BGV Active</option>
@@ -760,80 +781,80 @@ export default function OffersAndPlacementsPage() {
                     </select>
                   </div>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Offer Date</label>
-                  <input
-                    type="date"
-                    value={fOfferDate}
-                    onChange={(e) => setFOfferDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Expected Joining Date</label>
-                  <input
-                    type="date"
-                    value={fExpectedJoining}
-                    onChange={(e) => setFExpectedJoining(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Actual Joining Date</label>
-                  <input
-                    type="date"
-                    value={fActualJoining}
-                    onChange={(e) => setFActualJoining(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  />
-                </div>
-              </div>
-
-              {['DECLINED', 'WITHDRAWN', 'NO_SHOW', 'DROPPED'].includes(fOfferStatus) && (
-                <div>
-                  <label className="font-bold text-rose-700 block mb-1">
-                    {fOfferStatus === 'NO_SHOW'
-                      ? 'No-Show Reason'
-                      : fOfferStatus === 'DROPPED'
-                      ? 'Dropout Reason'
-                      : 'Offer Rejection / Withdrawal Reason'}
-                  </label>
-                  <input
-                    type="text"
-                    value={fReason}
-                    onChange={(e) => setFReason(e.target.value)}
-                    placeholder="Capture reason for audit & replacement tracking..."
-                    className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/40"
-                  />
-                </div>
-              )}
-
-              {/* Replacement Period & Status */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <h3 className="font-extrabold text-slate-800 uppercase tracking-wider text-[11px]">
-                  Replacement Guarantee Tracking
-                </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Replacement Period (Days)</label>
+                    <label className="font-bold text-slate-800 block mb-1">Offer Date</label>
+                    <input
+                      type="date"
+                      value={fOfferDate}
+                      onChange={(e) => setFOfferDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Expected Joining Date</label>
+                    <input
+                      type="date"
+                      value={fExpectedJoining}
+                      onChange={(e) => setFExpectedJoining(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Actual Joining Date</label>
+                    <input
+                      type="date"
+                      value={fActualJoining}
+                      onChange={(e) => setFActualJoining(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                </div>
+
+                {['DECLINED', 'WITHDRAWN', 'NO_SHOW', 'DROPPED'].includes(fOfferStatus) && (
+                  <div>
+                    <label className="font-bold text-rose-700 block mb-1">
+                      {fOfferStatus === 'NO_SHOW'
+                        ? 'No-Show Reason'
+                        : fOfferStatus === 'DROPPED'
+                        ? 'Dropout Reason'
+                        : 'Offer Rejection / Withdrawal Reason'}
+                    </label>
+                    <input
+                      type="text"
+                      value={fReason}
+                      onChange={(e) => setFReason(e.target.value)}
+                      placeholder="Capture reason for audit & replacement tracking..."
+                      className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/50 outline-none focus:border-rose-400"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Replacement Period & Status */}
+              <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+                <h3 className="font-extrabold text-slate-500 uppercase tracking-wider text-[10px]">
+                  2. Replacement Guarantee Tracking
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Replacement Period (Days)</label>
                     <input
                       type="number"
                       min={0}
                       max={730}
                       value={fReplacementDays}
                       onChange={(e) => setFReplacementDays(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
                     />
                   </div>
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Replacement Status</label>
+                    <label className="font-bold text-slate-800 block mb-1">Replacement Status</label>
                     <select
                       value={fReplacementStatus}
                       onChange={(e) => setFReplacementStatus(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold outline-none focus:border-[#3563E9]"
                     >
                       <option value="">Auto (Starts on Joined)</option>
                       <option value="NOT_APPLICABLE">Not Applicable</option>
@@ -844,31 +865,31 @@ export default function OffersAndPlacementsPage() {
                       <option value="WAIVED">Waived</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="font-bold text-slate-700 block mb-1">Replacement Notes</label>
-                    <input
-                      type="text"
-                      value={fReplacementNotes}
-                      onChange={(e) => setFReplacementNotes(e.target.value)}
-                      placeholder="Replacement terms or backfill details..."
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    />
-                  </div>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-800 block mb-1">Replacement Notes</label>
+                  <input
+                    type="text"
+                    value={fReplacementNotes}
+                    onChange={(e) => setFReplacementNotes(e.target.value)}
+                    placeholder="Replacement terms or backfill details..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                  />
                 </div>
               </div>
 
-              {/* Invoice Status Tracking */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <h3 className="font-extrabold text-slate-800 uppercase tracking-wider text-[11px]">
-                  Placement Invoicing
+              {/* Section 3: Placement Invoicing */}
+              <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+                <h3 className="font-extrabold text-slate-500 uppercase tracking-wider text-[10px]">
+                  3. Placement Invoicing
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Invoice Status</label>
+                    <label className="font-bold text-slate-800 block mb-1">Invoice Status</label>
                     <select
                       value={fInvoiceStatus}
                       onChange={(e) => setFInvoiceStatus(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold outline-none focus:border-[#3563E9]"
                     >
                       <option value="NOT_APPLICABLE">Not Applicable</option>
                       <option value="PENDING">Pending</option>
@@ -879,54 +900,57 @@ export default function OffersAndPlacementsPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Invoice #</label>
+                    <label className="font-bold text-slate-800 block mb-1">Invoice #</label>
                     <input
                       type="text"
                       value={fInvoiceNumber}
                       onChange={(e) => setFInvoiceNumber(e.target.value)}
                       placeholder="INV-2026-001"
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
                     />
                   </div>
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Invoice Amount</label>
+                    <label className="font-bold text-slate-800 block mb-1">Invoice Amount</label>
                     <input
                       type="text"
                       value={fInvoiceAmount}
                       onChange={(e) => setFInvoiceAmount(e.target.value)}
                       placeholder="1,50,000 INR"
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
                     />
                   </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Raised Date</label>
+                    <label className="font-bold text-slate-800 block mb-1">Raised Date</label>
                     <input
                       type="date"
                       value={fInvoiceDate}
                       onChange={(e) => setFInvoiceDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
                     />
                   </div>
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Paid Date</label>
+                    <label className="font-bold text-slate-800 block mb-1">Paid Date</label>
                     <input
                       type="date"
                       value={fInvoicePaidDate}
                       onChange={(e) => setFInvoicePaidDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
                     />
                   </div>
                 </div>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Offer / Placement Notes</label>
+              {/* Section 4: Notes */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-2 shadow-2xs">
+                <label className="font-bold text-slate-800 block">Offer / Placement Notes</label>
                 <textarea
                   rows={2}
                   value={fNotes}
                   onChange={(e) => setFNotes(e.target.value)}
                   placeholder="Compensation breakup, relocation, buyout, or onboarding remarks..."
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 resize-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-[#3563E9] resize-none"
                 />
               </div>
 
@@ -934,14 +958,14 @@ export default function OffersAndPlacementsPage() {
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white font-extrabold cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-extrabold shadow-xs cursor-pointer disabled:opacity-50"
                 >
                   {saving ? 'Saving...' : 'Save Offer & Placement'}
                 </button>
