@@ -192,6 +192,8 @@ export const getDashboardSummaryController = async (
           job_id: true,
           candidate_id: true,
           stage: true,
+          currentStage: true,
+          currentRound: true,
           status: true,
           match_score: true
         }
@@ -334,27 +336,25 @@ export const getDashboardSummaryController = async (
       avgCompliance = Math.round((sum / recentEvaluations.length) * 10) / 10;
     }
 
-    // 7. Calculate authoritative Pipeline Funnel stages
+    // 7. Calculate authoritative Pipeline Funnel stages matching Client Job Pipeline
     const FUNNEL_STAGES = [
-      'Screening',
+      'Screened',
       'Shortlisted',
-      'Recruiter Name',
-      'Round 1 Phase',
-      'Round 2 Phase',
+      'Round 1',
+      'Round 2',
+      'Round 3',
       'Selected',
-      'Offered',
       'Joined'
     ] as const;
 
     const STAGE_RANK: Record<string, number> = {
-      'Screening': 1,
+      'Screened': 1,
       'Shortlisted': 2,
-      'Recruiter Name': 3,
-      'Round 1 Phase': 4,
-      'Round 2 Phase': 5,
+      'Round 1': 3,
+      'Round 2': 4,
+      'Round 3': 5,
       'Selected': 6,
-      'Offered': 7,
-      'Joined': 8,
+      'Joined': 7,
     };
 
     const candStageMap = new Map<string, string>();
@@ -366,10 +366,10 @@ export const getDashboardSummaryController = async (
       }
     };
 
-    // Candidates in DB start in Screening
+    // Candidates in DB start in Screened
     for (const c of (candidatesList || [])) {
       if (c && c.id) {
-        candStageMap.set(c.id, 'Screening');
+        candStageMap.set(c.id, 'Screened');
       }
     }
 
@@ -377,29 +377,30 @@ export const getDashboardSummaryController = async (
     for (const [, memCands] of CANDIDATE_STORE.entries()) {
       for (const mc of memCands) {
         if (mc && mc.id && (isSuperAdmin || sameOrg(mc.organizationId))) {
-          candStageMap.set(String(mc.id), 'Screening');
+          candStageMap.set(String(mc.id), 'Screened');
         }
       }
     }
 
-    // Evaluations stay in Screening until explicitly moved to Shortlisted by an Admin
+    // Evaluations stay in Screened until explicitly moved to Shortlisted
     for (const e of (evalsData || [])) {
       const cId = e.candidateId || e.id;
       if (!candStageMap.has(cId)) {
-        updateStage(cId, 'Screening');
+        updateStage(cId, 'Screened');
       }
     }
 
-    // Applications with stages
+    // Applications with stages mapped to Client Pipeline stages
     for (const a of (applicationsData || [])) {
-      const st = String(a.stage || '').toUpperCase();
+      const st = `${String(a.currentStage || a.stage || '')} ${String(a.currentRound || '')}`.toUpperCase();
       let mapped = '';
-      if (st.includes('JOIN')) mapped = 'Joined';
-      else if (st.includes('OFFER')) mapped = 'Offered';
-      else if (st.includes('SELECT')) mapped = 'Selected';
-      else if (st.includes('INTERVIEW')) mapped = 'Round 1 Phase';
-      else if (st.includes('SHORTLIST') || st.includes('TL_APPROVED')) mapped = 'Shortlisted';
-      else if (st.includes('SOURCED') || st.includes('SCREEN') || st.includes('REVIEW')) mapped = 'Screening';
+      if (st.includes('JOIN') || st.includes('HIRED')) mapped = 'Joined';
+      else if (st.includes('SELECT') || st.includes('OFFER')) mapped = 'Selected';
+      else if (st.includes('ROUND_3') || st.includes('ROUND 3') || st.includes('R3')) mapped = 'Round 3';
+      else if (st.includes('ROUND_2') || st.includes('ROUND 2') || st.includes('R2')) mapped = 'Round 2';
+      else if (st.includes('ROUND_1') || st.includes('ROUND 1') || st.includes('R1') || st.includes('INTERVIEW')) mapped = 'Round 1';
+      else if (st.includes('SHORTLIST') || st.includes('TL_APPROVED') || st.includes('SUBMITTED')) mapped = 'Shortlisted';
+      else if (st.includes('SOURCED') || st.includes('SCREEN') || st.includes('REVIEW') || st.includes('NEW_CV')) mapped = 'Screened';
 
       if (mapped) updateStage(a.candidate_id, mapped);
     }
@@ -409,13 +410,12 @@ export const getDashboardSummaryController = async (
       const actStatus = String(act.status || '').toUpperCase();
       const round = String(act.interviewRound || '').toLowerCase();
       let mapped = '';
-      if (actStatus.includes('JOIN')) mapped = 'Joined';
-      else if (actStatus.includes('OFFER')) mapped = 'Offered';
-      else if (actStatus.includes('SELECT')) mapped = 'Selected';
-      else if (actStatus.includes('INTERVIEW')) {
-        if (round.includes('hr') || round.includes('round 2') || round.includes('final')) mapped = 'Round 2 Phase';
-        else if (round.includes('recruiter')) mapped = 'Recruiter Name';
-        else mapped = 'Round 1 Phase';
+      if (actStatus.includes('JOIN') || actStatus.includes('HIRED')) mapped = 'Joined';
+      else if (actStatus.includes('SELECT') || actStatus.includes('OFFER')) mapped = 'Selected';
+      else if (actStatus.includes('INTERVIEW') || round.includes('round')) {
+        if (round.includes('round 3') || round.includes('round3') || round.includes('final')) mapped = 'Round 3';
+        else if (round.includes('round 2') || round.includes('round2') || round.includes('hr')) mapped = 'Round 2';
+        else mapped = 'Round 1';
       } else if (actStatus.includes('CLIENT') || actStatus.includes('SHORTLIST')) {
         mapped = 'Shortlisted';
       }
@@ -430,7 +430,7 @@ export const getDashboardSummaryController = async (
       }
     }
     const unmappedDbCandidates = Math.max(0, candidateCount - candStageMap.size);
-    counts['Screening'] = (counts['Screening'] || 0) + unmappedDbCandidates;
+    counts['Screened'] = (counts['Screened'] || 0) + unmappedDbCandidates;
 
     const funnel = FUNNEL_STAGES.map(stage => ({ stage, value: counts[stage] || 0 }));
 

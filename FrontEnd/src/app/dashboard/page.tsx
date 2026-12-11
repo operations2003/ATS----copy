@@ -53,9 +53,25 @@ const SCORE_BUCKETS = [
 ];
 
 const FUNNEL_STAGES = [
-  'Screening', 'Shortlisted', 'Recruiter Name',
-  'Round 1 Phase', 'Round 2 Phase', 'Selected', 'Offered', 'Joined',
+  'Screened',
+  'Shortlisted',
+  'Round 1',
+  'Round 2',
+  'Round 3',
+  'Selected',
+  'Joined',
 ];
+
+const normalizeFunnelStageName = (raw?: string | null): string => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'joined' || s.includes('join') || s.includes('hired')) return 'Joined';
+  if (s === 'selected' || s.includes('select') || s === 'offered' || s.includes('offer')) return 'Selected';
+  if (s.includes('round 3') || s === 'round3' || s === 'r3') return 'Round 3';
+  if (s.includes('round 2') || s === 'round2' || s === 'r2' || s.includes('hr')) return 'Round 2';
+  if (s.includes('round 1') || s === 'round1' || s === 'r1' || s.includes('recruiter name') || s.includes('recruiter screen') || s.includes('technical')) return 'Round 1';
+  if (s === 'shortlisted' || s.includes('shortlist')) return 'Shortlisted';
+  return 'Screened';
+};
 
 const scoreColor = (n: number | null) => {
   if (n === null || n === undefined) return 'text-slate-400';
@@ -131,14 +147,13 @@ export default function DashboardPage() {
     const currentApiFunnel = apiFunnel || apiFunnelRef.current;
 
     const STAGE_RANK: Record<string, number> = {
-      'Screening': 1,
+      'Screened': 1,
       'Shortlisted': 2,
-      'Recruiter Name': 3,
-      'Round 1 Phase': 4,
-      'Round 2 Phase': 5,
+      'Round 1': 3,
+      'Round 2': 4,
+      'Round 3': 5,
       'Selected': 6,
-      'Offered': 7,
-      'Joined': 8,
+      'Joined': 7,
     };
 
     const uniqueCandidates = new Map<string, any>();
@@ -219,13 +234,12 @@ export default function DashboardPage() {
           const status = String(act.status || '').toUpperCase();
           const round = String(act.interviewRound || '').toLowerCase();
           let actStage = '';
-          if (status.includes('JOIN')) actStage = 'Joined';
-          else if (status.includes('OFFER')) actStage = 'Offered';
-          else if (status.includes('SELECT')) actStage = 'Selected';
-          else if (status.includes('INTERVIEW')) {
-            if (round.includes('hr') || round.includes('round 2') || round.includes('final')) actStage = 'Round 2 Phase';
-            else if (round.includes('recruiter')) actStage = 'Recruiter Name';
-            else actStage = 'Round 1 Phase';
+          if (status.includes('JOIN') || status.includes('HIRED')) actStage = 'Joined';
+          else if (status.includes('SELECT') || status.includes('OFFER')) actStage = 'Selected';
+          else if (status.includes('INTERVIEW') || round.includes('round')) {
+            if (round.includes('round 3') || round.includes('round3') || round.includes('final')) actStage = 'Round 3';
+            else if (round.includes('round 2') || round.includes('round2') || round.includes('hr')) actStage = 'Round 2';
+            else actStage = 'Round 1';
           } else if (status.includes('CLIENT') || status.includes('SHORTLIST')) {
             actStage = 'Shortlisted';
           }
@@ -253,25 +267,22 @@ export default function DashboardPage() {
       const savedStage = stageOverrides.get(id) || String(candidate.stage || candidate.pipelineStage || '');
       const status = String(candidate.stageStatus || candidate.status || candidate.portalStatus || '').toUpperCase();
       const decision = String(candidate.decision || '').toUpperCase();
-      const rawScore = Number(candidate.atsScore ?? candidate.score ?? candidate.match ?? 0);
       const normalized = savedStage.toLowerCase();
 
-      if (normalized === 'joined' || status === 'JOINED' || status.includes('JOIN')) assignStage(id, 'Joined');
-      else if (normalized === 'offered' || status === 'OFFERED' || status.includes('OFFER')) assignStage(id, 'Offered');
-      else if (normalized === 'selected' || status === 'SELECTED' || status.includes('SELECT')) assignStage(id, 'Selected');
-      else if (normalized === 'round 2 phase' || normalized.includes('hr') || normalized.includes('round 2')) assignStage(id, 'Round 2 Phase');
-      else if (normalized === 'round 1 phase' || normalized.includes('technical') || normalized.includes('round 1') || status === 'INTERVIEWING') assignStage(id, 'Round 1 Phase');
-      else if (normalized === 'recruiter name' || normalized === 'recruiter screen' || normalized.includes('recruiter')) assignStage(id, 'Recruiter Name');
+      if (normalized === 'joined' || status === 'JOINED' || status.includes('JOIN') || status.includes('HIRED')) assignStage(id, 'Joined');
+      else if (normalized === 'selected' || normalized === 'offered' || status === 'SELECTED' || status === 'OFFERED' || status.includes('SELECT') || status.includes('OFFER')) assignStage(id, 'Selected');
+      else if (normalized === 'round 3' || normalized === 'round3' || normalized.includes('round 3')) assignStage(id, 'Round 3');
+      else if (normalized === 'round 2' || normalized === 'round2' || normalized === 'round 2 phase' || normalized.includes('hr') || normalized.includes('round 2')) assignStage(id, 'Round 2');
+      else if (normalized === 'round 1' || normalized === 'round1' || normalized === 'round 1 phase' || normalized === 'recruiter name' || normalized === 'recruiter screen' || normalized.includes('technical') || normalized.includes('round 1') || normalized.includes('recruiter') || status === 'INTERVIEWING') assignStage(id, 'Round 1');
       else if (
         normalized === 'shortlisted' ||
         ['SHORTLISTED', 'PENDING_TL_REVIEW', 'TL_APPROVED', 'OVERRIDDEN', 'SUBMIT'].includes(status) ||
         decision === 'SUBMIT' ||
-        rawScore >= 80 ||
         candidate.isRecruiterApproved === true
       ) {
         assignStage(id, 'Shortlisted');
       } else {
-        assignStage(id, 'Screening');
+        assignStage(id, 'Screened');
       }
     });
 
@@ -282,12 +293,12 @@ export default function DashboardPage() {
       interviews.forEach((interview: any, index: number) => {
         const round = String(interview?.round || '').toLowerCase();
         const candidateId = String(interview?.candidateId || interview?.id || `interview-${index}`);
-        const stage = round.includes('hr') || round.includes('round 2')
-          ? 'Round 2 Phase'
-          : round.includes('technical') || round.includes('round 1')
-          ? 'Round 1 Phase'
-          : round.includes('recruiter')
-          ? 'Recruiter Name'
+        const stage = round.includes('round 3') || round.includes('final')
+          ? 'Round 3'
+          : round.includes('hr') || round.includes('round 2')
+          ? 'Round 2'
+          : round.includes('technical') || round.includes('round 1') || round.includes('recruiter')
+          ? 'Round 1'
           : '';
         if (stage && interview.status !== 'cancelled') {
           assignStage(candidateId, stage);
@@ -302,12 +313,13 @@ export default function DashboardPage() {
       }
     });
 
-    // Merge with API funnel
+    // Merge with API funnel (normalizing any legacy backend stage names into client pipeline stages)
     const apiCounts: Record<string, number> = {};
     if (Array.isArray(currentApiFunnel) && currentApiFunnel.length > 0) {
       currentApiFunnel.forEach(item => {
         if (item && item.stage && typeof item.value === 'number') {
-          apiCounts[item.stage] = item.value;
+          const canon = normalizeFunnelStageName(item.stage);
+          apiCounts[canon] = (apiCounts[canon] || 0) + item.value;
         }
       });
     }
