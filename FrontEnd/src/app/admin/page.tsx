@@ -255,8 +255,11 @@ export default function AdminPage() {
       setEditMemberCustomTeam(currentTeam);
     }
 
-    const currentRole = (member.customRole || member.displayRole || (member.role === 'TEAM_LEAD' ? 'Team Lead' : 'General')).trim();
-    if (member.role === 'TEAM_LEAD' || currentRole.toLowerCase() === 'team lead') {
+    const currentRole = (member.customRole || member.displayRole || (member.role === 'MANAGER' ? 'Manager' : member.role === 'TEAM_LEAD' ? 'Team Lead' : 'Recruiter')).trim();
+    if (String(member.role || '').toUpperCase() === 'MANAGER' || currentRole.toLowerCase() === 'manager') {
+      setEditMemberRoleSelect('MANAGER');
+      setEditMemberCustomRole('');
+    } else if (member.role === 'TEAM_LEAD' || String(member.role || '').toUpperCase() === 'TEAM_LEADER' || currentRole.toLowerCase() === 'team lead') {
       setEditMemberRoleSelect('TEAM_LEAD');
       setEditMemberCustomRole('');
     } else if (currentRole.toLowerCase() === 'general' || currentRole.toLowerCase() === 'ta member' || currentRole.toLowerCase() === 'recruiter') {
@@ -308,8 +311,20 @@ export default function AdminPage() {
       const cleanOldEmail = memberToEdit.email.trim().toLowerCase();
 
       const finalTeam = (editMemberTeamSelect === '__CUSTOM__' ? editMemberCustomTeam.trim() : editMemberTeamSelect.trim()) || 'General';
-      const finalRoleBackend = editMemberRoleSelect === 'TEAM_LEAD' ? 'TEAM_LEADER' : 'MEMBER';
-      const finalCustomRole = (editMemberRoleSelect === '__CUSTOM__' ? editMemberCustomRole.trim() : (editMemberRoleSelect === 'TEAM_LEAD' ? 'Team Lead' : 'General')) || 'General';
+      const finalRoleBackend =
+        editMemberRoleSelect === 'MANAGER'
+          ? 'MANAGER'
+          : editMemberRoleSelect === 'TEAM_LEAD'
+          ? 'TEAM_LEADER'
+          : 'RECRUITER';
+      const finalCustomRole =
+        (editMemberRoleSelect === '__CUSTOM__'
+          ? editMemberCustomRole.trim()
+          : editMemberRoleSelect === 'MANAGER'
+          ? 'Manager'
+          : editMemberRoleSelect === 'TEAM_LEAD'
+          ? 'Team Lead'
+          : 'Recruiter') || 'Recruiter';
 
       // Call backend API update
       const updateEndpoint = `${backendUrl}/users/${encodeURIComponent(memberToEdit.id)}?email=${encodeURIComponent(cleanOldEmail)}`;
@@ -593,8 +608,20 @@ export default function AdminPage() {
     }
 
     const finalTeam = (newMemberTeamSelect === '__CUSTOM__' ? newMemberCustomTeam.trim() : newMemberTeamSelect.trim()) || 'General';
-    const finalRoleBackend = newMemberRoleSelect === 'TEAM_LEAD' ? 'TEAM_LEADER' : 'MEMBER';
-    const finalCustomRole = (newMemberRoleSelect === '__CUSTOM__' ? newMemberCustomRole.trim() : (newMemberRoleSelect === 'TEAM_LEAD' ? 'Team Lead' : 'General')) || 'General';
+    const finalRoleBackend =
+      newMemberRoleSelect === 'MANAGER'
+        ? 'MANAGER'
+        : newMemberRoleSelect === 'TEAM_LEAD'
+        ? 'TEAM_LEADER'
+        : 'RECRUITER';
+    const finalCustomRole =
+      (newMemberRoleSelect === '__CUSTOM__'
+        ? newMemberCustomRole.trim()
+        : newMemberRoleSelect === 'MANAGER'
+        ? 'Manager'
+        : newMemberRoleSelect === 'TEAM_LEAD'
+        ? 'Team Lead'
+        : 'Recruiter') || 'Recruiter';
 
     setAddMemberLoading(true);
     try {
@@ -1451,6 +1478,34 @@ export default function AdminPage() {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">RBAC Role Tier</label>
+                    <select
+                      value={newMemberRoleSelect}
+                      onChange={e => setNewMemberRoleSelect(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-orange/30"
+                    >
+                      <option value="General">Recruiter</option>
+                      <option value="TEAM_LEAD">Team Lead</option>
+                      <option value="MANAGER">Manager</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Assigned Team / Pod</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Tech Hiring"
+                      value={newMemberTeamSelect === '__CUSTOM__' ? newMemberCustomTeam : newMemberTeamSelect}
+                      onChange={e => {
+                        setNewMemberTeamSelect('__CUSTOM__');
+                        setNewMemberCustomTeam(e.target.value);
+                      }}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-orange/30"
+                    />
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 mt-5">
                   <button
                     type="button"
@@ -1577,6 +1632,34 @@ export default function AdminPage() {
                     >
                       {showEditMemberPassword ? 'Hide' : 'Show'}
                     </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">RBAC Role Tier</label>
+                    <select
+                      value={editMemberRoleSelect}
+                      onChange={e => setEditMemberRoleSelect(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-orange/30"
+                    >
+                      <option value="General">Recruiter</option>
+                      <option value="TEAM_LEAD">Team Lead</option>
+                      <option value="MANAGER">Manager</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Assigned Team / Pod</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Tech Hiring"
+                      value={editMemberTeamSelect === '__CUSTOM__' ? editMemberCustomTeam : editMemberTeamSelect}
+                      onChange={e => {
+                        setEditMemberTeamSelect('__CUSTOM__');
+                        setEditMemberCustomTeam(e.target.value);
+                      }}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-orange/30"
+                    />
                   </div>
                 </div>
 

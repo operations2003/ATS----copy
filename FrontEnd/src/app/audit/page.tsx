@@ -4,259 +4,585 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
-import { atsStore, AuditEvent } from '@/lib/atsStore';
 import { fetchApi } from '@/lib/api';
 
-type AuditLog = {
+type AuditLogRow = {
   id: string;
+  source?: string;
+  userId?: string | null;
+  userName?: string | null;
+  userEmail?: string | null;
+  userRole?: string | null;
   action: string;
   targetType?: string | null;
   targetId?: string | null;
-  details?: Record<string, any> | null;
-  createdAt: string;
-  user?: { name?: string | null; email?: string | null } | null;
-  organization?: { name?: string | null } | null;
+  recordAffected?: string | null;
+  summary?: string | null;
+  previousValue?: unknown;
+  newValue?: unknown;
+  timestamp: string;
 };
 
-const actionLabel = (action: string) => {
-  const labels: Record<string, string> = {
-    CREATE_JD: 'JD created',
-    DELETE_JD: 'JD removed',
-    CREATE_USER: 'User created',
-    DELETE_USER: 'User deleted',
-    JD_EVALUATED_CONSUMED: 'JD evaluated',
-    EVALUATION: 'Evaluation',
-    PLAN_CHANGE: 'Plan changed',
-    JOB_CREATED: 'Requisition Created',
-    RESUMES_UPLOADED: 'Resumes Uploaded',
-    SCREENING_SAVED: 'Screening Saved',
-    SENT_TO_TL_REVIEW: 'Sent to TL Review',
-    SCORE_OVERRIDE_APPROVED: 'Override Approved',
-    TL_APPROVED: 'TL Approved',
-    REQUISITION_REASSIGNED: 'Requisition Reassigned',
-    USER_ROLE_UPDATED: 'Role Updated',
-  };
-  return labels[action] || action.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase());
+type RolePermissionItem = {
+  roleCode: 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER';
+  name: string;
+  description: string;
+  permissions: string[];
 };
 
-const detailsText = (log: AuditLog) => {
-  const d = log.details || {};
-  if (d.position) return `${log.action === 'DELETE_JD' ? 'Removed' : 'Created'} requisition “${d.position}”${d.client ? ` for ${d.client}` : ''}${d.hadEvaluations ? ' (had candidate activity)' : ''}`;
-  if (d.createdUserEmail) return `Created team member ${d.createdUserEmail}${d.role ? ` · ${d.role}` : ''}`;
-  if (d.deletedUserEmail) return `Deleted team member ${d.deletedUserEmail}${d.role ? ` · ${d.role}` : ''}`;
-  if (d.description) return String(d.description);
-  if (d.reason) return String(d.reason);
-  if (log.targetType) return `${log.targetType}${log.targetId ? ` · ${log.targetId}` : ''}`;
-  return 'Workspace activity recorded';
+type SoftDeletedRecord = {
+  entityType: string;
+  id: string;
+  label: string;
+  deletedAt: string;
+  deletedById?: string | null;
+  deleteReason?: string | null;
 };
 
-const formatLocalEvent = (evt: AuditEvent): AuditLog => {
-  let createdIso = new Date().toISOString();
-  if (evt.timestamp) {
-    createdIso = new Date(evt.timestamp).toISOString();
-  } else if (evt.time && !isNaN(Date.parse(evt.time))) {
-    createdIso = new Date(evt.time).toISOString();
+const formatJsonInline = (val: unknown): string => {
+  if (val === null || val === undefined) return '—';
+  if (typeof val === 'string') return val;
+  try {
+    return JSON.stringify(val, null, 2);
+  } catch {
+    return String(val);
   }
-  return {
-    id: evt.id,
-    action: evt.action,
-    targetType: evt.target,
-    targetId: null,
-    details: { description: evt.detail },
-    createdAt: createdIso,
-    user: { name: evt.user, email: evt.user },
-    organization: { name: 'TaskNera Workspace' },
-  };
 };
 
 export default function AuditPage() {
   const { token, user } = useAuth();
-  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [activeTab, setActiveTab] = useState<'logs' | 'roles' | 'deleted'>('logs');
+
+  const [logs, setLogs] = useState<AuditLogRow[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [entityFilter, setEntityFilter] = useState('ALL');
+  const [loadingLogs, setLoadingLogs] = useState(true);
+  const [logsError, setLogsError] = useState('');
+
+  const [roles, setRoles] = useState<RolePermissionItem[]>([]);
+  const [catalog, setCatalog] = useState<string[]>([]);
+  const [selectedRoleCode, setSelectedRoleCode] = useState<'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER'>('MANAGER');
+  const [roleDraftPerms, setRoleDraftPerms] = useState<string[]>([]);
+  const [savingRole, setSavingRole] = useState(false);
+  const [roleBanner, setRoleBanner] = useState('');
+
+  const [deletedRecords, setDeletedRecords] = useState<SoftDeletedRecord[]>([]);
+  const [loadingDeleted, setLoadingDeleted] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [deletedBanner, setDeletedBanner] = useState('');
+
+  const callerRole = String(user?.role || '').toUpperCase().trim();
+  const isAdminUser =
+    ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'].includes(callerRole) ||
+    ['operations@tasknera.com', 'admin@gmail.com'].includes(String(user?.email || '').toLowerCase().trim());
+
+  const loadAuditLogs = async () => {
+    if (!token) {
+      setLoadingLogs(false);
+      return;
+    }
+    setLoadingLogs(true);
+    setLogsError('');
+    try {
+      const qs = new URLSearchParams({ limit: '250' });
+      if (actionFilter !== 'ALL') qs.set('action', actionFilter);
+      if (entityFilter !== 'ALL') qs.set('entityType', entityFilter);
+      if (searchQuery.trim()) qs.set('search', searchQuery.trim());
+      const res = await fetchApi<{ success?: boolean; logs?: AuditLogRow[]; error?: string }>(
+        `/audit/logs?${qs.toString()}`,
+        {},
+        token
+      );
+      setLogs(Array.isArray(res?.logs) ? res.logs : []);
+    } catch (err: any) {
+      setLogsError(err?.message || 'Unable to load audit logs (check RBAC permissions).');
+      setLogs([]);
+    } finally {
+      setLoadingLogs(false);
+    }
+  };
+
+  const loadRoles = async () => {
+    if (!token) return;
+    try {
+      const res = await fetchApi<{
+        success?: boolean;
+        roles?: RolePermissionItem[];
+        permissionCatalog?: string[];
+      }>('/audit/roles', {}, token);
+      if (Array.isArray(res?.roles)) {
+        setRoles(res.roles);
+        const current = res.roles.find((r) => r.roleCode === selectedRoleCode) || res.roles[0];
+        if (current) {
+          setSelectedRoleCode(current.roleCode);
+          setRoleDraftPerms(current.permissions || []);
+        }
+      }
+      if (Array.isArray(res?.permissionCatalog)) {
+        setCatalog(res.permissionCatalog);
+      }
+    } catch (err: any) {
+      setRoleBanner(err?.message || 'Unable to fetch role permissions.');
+    }
+  };
+
+  const loadDeletedRecords = async () => {
+    if (!token || !isAdminUser) return;
+    setLoadingDeleted(true);
+    setDeletedBanner('');
+    try {
+      const res = await fetchApi<{ success?: boolean; records?: SoftDeletedRecord[] }>(
+        '/audit/deleted',
+        {},
+        token
+      );
+      setDeletedRecords(Array.isArray(res?.records) ? res.records : []);
+    } catch (err: any) {
+      setDeletedBanner(err?.message || 'Unable to load archived records.');
+    } finally {
+      setLoadingDeleted(false);
+    }
+  };
 
   useEffect(() => {
-    let cancelled = false;
+    loadAuditLogs();
+  }, [token, actionFilter, entityFilter]);
 
-    const loadLogs = async () => {
-      setLoading(true);
-      setError('');
+  useEffect(() => {
+    if (activeTab === 'roles' && roles.length === 0) {
+      loadRoles();
+    } else if (activeTab === 'deleted' && isAdminUser) {
+      loadDeletedRecords();
+    }
+  }, [activeTab, token, isAdminUser]);
 
-      let serverLogs: AuditLog[] = [];
+  const uniqueActions = useMemo(
+    () => Array.from(new Set(logs.map((l) => l.action).filter(Boolean))).sort(),
+    [logs]
+  );
 
-      try {
-        const data = await fetchApi<{ success?: boolean; logs?: AuditLog[] }>(
-          '/users/audit-logs',
-          {},
-          token
-        );
-        if (data && Array.isArray(data.logs)) {
-          serverLogs = data.logs;
-        }
-      } catch (err: any) {
-        // Safe graceful degradation: if backend is unreachable or returns non-JSON, do not crash
-        console.warn('[AuditPage] Server audit logs fetch notice:', err?.message || err);
-      }
+  const uniqueEntities = useMemo(
+    () => Array.from(new Set(logs.map((l) => l.targetType).filter(Boolean) as string[])).sort(),
+    [logs]
+  );
 
-      // Convert local atsStore audit events to AuditLog format
-      const localEvents = atsStore.getAuditEvents() || [];
-      const localLogs: AuditLog[] = localEvents.map(formatLocalEvent);
-
-      // Merge server logs and local logs without duplicate IDs
-      const combined: AuditLog[] = [...serverLogs];
-      const existingIds = new Set(serverLogs.map(l => l.id));
-      for (const loc of localLogs) {
-        if (!existingIds.has(loc.id)) {
-          combined.push(loc);
-          existingIds.add(loc.id);
-        }
-      }
-
-      // Sort newest first
-      combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-      if (!cancelled) {
-        setLogs(combined);
-        setLoading(false);
-      }
-    };
-
-    loadLogs();
-
-    // Subscribe to real-time local workspace events (e.g. creating requisitions, uploading CVs)
-    const unsubscribe = atsStore.subscribe(() => {
-      const currentLocal = (atsStore.getAuditEvents() || []).map(formatLocalEvent);
-      setLogs(prev => {
-        const prevIds = new Set(prev.map(p => p.id));
-        const added = currentLocal.filter(l => !prevIds.has(l.id));
-        if (added.length === 0) return prev;
-        const merged = [...added, ...prev];
-        merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        return merged;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [token]);
-
-  const actions = useMemo(() => Array.from(new Set(logs.map(log => log.action))).sort(), [logs]);
   const visibleLogs = useMemo(() => {
-    return actionFilter === 'ALL' ? logs : logs.filter(log => log.action === actionFilter);
-  }, [actionFilter, logs]);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter((l) =>
+      [l.userId, l.userName, l.userEmail, l.action, l.recordAffected, l.summary, formatJsonInline(l.previousValue), formatJsonInline(l.newValue)]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [logs, searchQuery]);
+
+  const groupedCatalog = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const perm of catalog) {
+      const [mod] = perm.split('.');
+      const arr = groups.get(mod) || [];
+      arr.push(perm);
+      groups.set(mod, arr);
+    }
+    return Array.from(groups.entries());
+  }, [catalog]);
+
+  const handleSelectRole = (roleCode: 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'RECRUITER') => {
+    setSelectedRoleCode(roleCode);
+    setRoleBanner('');
+    const found = roles.find((r) => r.roleCode === roleCode);
+    setRoleDraftPerms(found?.permissions || []);
+  };
+
+  const handleSaveRolePermissions = async () => {
+    if (!token || !isAdminUser) return;
+    setSavingRole(true);
+    setRoleBanner('');
+    try {
+      await fetchApi(
+        `/audit/roles/${selectedRoleCode}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ permissions: roleDraftPerms }),
+        },
+        token
+      );
+      setRoleBanner(`Updated permissions for ${selectedRoleCode} and recorded audit log.`);
+      await loadRoles();
+      await loadAuditLogs();
+    } catch (err: any) {
+      setRoleBanner(err?.message || 'Failed to update role permissions.');
+    } finally {
+      setSavingRole(false);
+    }
+  };
+
+  const handleRestoreRecord = async (rec: SoftDeletedRecord) => {
+    if (!token || !isAdminUser) return;
+    setRestoringId(rec.id);
+    setDeletedBanner('');
+    try {
+      await fetchApi(
+        '/audit/restore',
+        {
+          method: 'POST',
+          body: JSON.stringify({ entityType: rec.entityType, id: rec.id }),
+        },
+        token
+      );
+      setDeletedBanner(`Restored ${rec.entityType} (${rec.label}) cleanly.`);
+      await Promise.all([loadDeletedRecords(), loadAuditLogs()]);
+    } catch (err: any) {
+      setDeletedBanner(err?.message || 'Failed to restore soft-deleted record.');
+    } finally {
+      setRestoringId(null);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FC] text-slate-900 flex flex-col font-sans">
+    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
       <Header />
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-14">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7">
+      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[.18em] text-slate-500">Governance</p>
-            <h1 className="mt-2 text-3xl font-extrabold tracking-tight">Security &amp; Audit Logs</h1>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500">
-              Workspace actions are recorded here, including job description, screening, and team member changes. Audit entries cannot be edited or deleted.
+            <h1 className="text-2xl font-bold text-slate-900">Security, RBAC &amp; Audit Logs</h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Track user actions with previous/new state diffs, manage 4-tier role permissions, and recover soft-deleted records.
             </p>
           </div>
-          <select
-            value={actionFilter}
-            onChange={e => setActionFilter(e.target.value)}
-            className="w-full sm:w-64 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-orange-200"
-          >
-            <option value="ALL">All actions ({logs.length})</option>
-            {actions.map(action => (
-              <option key={action} value={action}>
-                {actionLabel(action)}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTab('logs')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'logs' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Audit Logs ({visibleLogs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('roles')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'roles' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Role Permissions
+            </button>
+            {isAdminUser && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('deleted')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  activeTab === 'deleted' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Soft-Deleted Recovery
+              </button>
+            )}
+          </div>
         </div>
 
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-100 px-5 py-5 flex items-center justify-between">
-            <div>
-              <h2 className="font-semibold text-slate-900">Audit trail</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                {loading
-                  ? 'Loading recorded activity…'
-                  : `${visibleLogs.length} recorded ${visibleLogs.length === 1 ? 'entry' : 'entries'} in this workspace`}
-              </p>
+        {activeTab === 'logs' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center gap-3 shadow-xs">
+              <input
+                type="text"
+                placeholder="Search user ID, email, action, record, or diff values..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="flex-1 min-w-[220px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+              <select
+                value={actionFilter}
+                onChange={(e) => setActionFilter(e.target.value)}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+              >
+                <option value="ALL">All Actions</option>
+                {uniqueActions.map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={entityFilter}
+                onChange={(e) => setEntityFilter(e.target.value)}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+              >
+                <option value="ALL">All Records</option>
+                {uniqueEntities.map((ent) => (
+                  <option key={ent} value={ent}>
+                    {ent}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={loadAuditLogs}
+                className="px-3.5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 cursor-pointer"
+              >
+                Refresh
+              </button>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-100">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Live Workspace Audit Active
-            </span>
-          </div>
 
-          {error && (
-            <div role="alert" className="m-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              {error}
-            </div>
-          )}
+            {logsError && (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                {logsError}
+              </div>
+            )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-5 py-3 font-bold">When</th>
-                  <th className="px-5 py-3 font-bold">Action</th>
-                  <th className="px-5 py-3 font-bold">Detail</th>
-                  <th className="px-5 py-3 font-bold">Actor</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {!loading && !error && visibleLogs.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="px-5 py-12 text-center text-slate-500">
-                      No audit activity recorded yet. Creating or removing a JD, uploading resumes, or team member actions will appear here.
-                    </td>
-                  </tr>
-                )}
-                {visibleLogs.map(log => {
-                  const logDate = new Date(log.createdAt);
-                  const isValidDate = !isNaN(logDate.getTime());
-                  const formattedDate = isValidDate
-                    ? logDate.toLocaleString(undefined, {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : 'Recent activity';
-
-                  return (
-                    <tr key={log.id} className="align-top hover:bg-slate-50/70 transition-colors">
-                      <td className="whitespace-nowrap px-5 py-4 text-slate-500 text-xs font-medium">
-                        {formattedDate}
-                      </td>
-                      <td className="px-5 py-4">
-                        <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-slate-700 border border-slate-200/60">
-                          {actionLabel(log.action)}
-                        </span>
-                      </td>
-                      <td className="max-w-2xl px-5 py-4 text-slate-700 text-sm">
-                        {detailsText(log)}
-                      </td>
-                      <td className="whitespace-nowrap px-5 py-4 text-slate-500 text-xs">
-                        <span className="font-medium text-slate-700">
-                          {log.user?.email || log.user?.name || user?.email || 'Workspace System'}
-                        </span>
-                        {log.organization?.name && (
-                          <span className="block text-[11px] text-slate-400">
-                            {log.organization.name}
-                          </span>
-                        )}
-                      </td>
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Timestamp</th>
+                      <th className="py-3 px-4">User ID / Actor</th>
+                      <th className="py-3 px-4">Action</th>
+                      <th className="py-3 px-4">Record Affected</th>
+                      <th className="py-3 px-4">Previous Value</th>
+                      <th className="py-3 px-4">New Value</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {loadingLogs ? (
+                      <tr>
+                        <td colSpan={6} className="py-12 text-center text-slate-400">
+                          Loading audit trail...
+                        </td>
+                      </tr>
+                    ) : visibleLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-12 text-center text-slate-400">
+                          No audit log events match the selected filters.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-slate-50/70 align-top">
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                            {new Date(log.timestamp).toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">{log.userName || 'System'}</div>
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {log.userId ? `${log.userId.slice(0, 8)}...` : 'system'} · {log.userRole || 'ROLE'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              {log.action}
+                            </span>
+                            {log.summary && (
+                              <div className="text-[11px] text-slate-600 mt-1 max-w-xs">{log.summary}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                            {log.recordAffected || `${log.targetType || 'Record'}${log.targetId ? `:${log.targetId}` : ''}`}
+                          </td>
+                          <td className="py-3 px-4 max-w-[220px]">
+                            <pre className="text-[10px] font-mono bg-rose-50/70 text-rose-800 border border-rose-100 rounded-lg p-2 overflow-x-auto max-h-28">
+                              {formatJsonInline(log.previousValue)}
+                            </pre>
+                          </td>
+                          <td className="py-3 px-4 max-w-[220px]">
+                            <pre className="text-[10px] font-mono bg-emerald-50/70 text-emerald-800 border border-emerald-100 rounded-lg p-2 overflow-x-auto max-h-28">
+                              {formatJsonInline(log.newValue)}
+                            </pre>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </section>
+        )}
+
+        {activeTab === 'roles' && (
+          <div className="space-y-4">
+            {roleBanner && (
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-800">
+                {roleBanner}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+              <div className="space-y-2">
+                {roles.map((r) => (
+                  <button
+                    key={r.roleCode}
+                    type="button"
+                    onClick={() => handleSelectRole(r.roleCode)}
+                    className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+                      selectedRoleCode === r.roleCode
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                        : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-sm">{r.name}</div>
+                    <div
+                      className={`text-[11px] mt-1 ${
+                        selectedRoleCode === r.roleCode ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {r.description}
+                    </div>
+                    <div className="text-[10px] font-mono mt-2 opacity-80">
+                      {(r.permissions || []).length} permissions enabled
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-5 space-y-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Module Permissions — {selectedRoleCode}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {isAdminUser
+                        ? selectedRoleCode === 'ADMIN'
+                          ? 'Administrator retains full system access.'
+                          : 'Toggle module permissions and save to enforce on backend APIs immediately.'
+                        : 'Read-only view of configured RBAC policy.'}
+                    </p>
+                  </div>
+                  {isAdminUser && selectedRoleCode !== 'ADMIN' && (
+                    <button
+                      type="button"
+                      disabled={savingRole}
+                      onClick={handleSaveRolePermissions}
+                      className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingRole ? 'Saving Policy...' : 'Save Role Policy'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {groupedCatalog.map(([modName, perms]) => (
+                    <div key={modName} className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/50">
+                      <div className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-2">
+                        {modName}
+                      </div>
+                      <div className="space-y-1.5">
+                        {perms.map((perm) => {
+                          const checked = roleDraftPerms.includes(perm);
+                          const disabled = !isAdminUser || selectedRoleCode === 'ADMIN';
+                          return (
+                            <label
+                              key={perm}
+                              className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setRoleDraftPerms((prev) => Array.from(new Set([...prev, perm])));
+                                  } else {
+                                    setRoleDraftPerms((prev) => prev.filter((p) => p !== perm));
+                                  }
+                                }}
+                                className="rounded border-slate-300"
+                              />
+                              <span className="font-mono text-[11px]">{perm.split('.').slice(1).join('.')}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'deleted' && isAdminUser && (
+          <div className="space-y-4">
+            {deletedBanner && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+                {deletedBanner}
+              </div>
+            )}
+
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Soft-Deleted Records (Admin Recovery)</h2>
+                  <p className="text-xs text-slate-500">
+                    Important records deleted from active views are archived safely here and can be restored anytime.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadDeletedRecords}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Refresh Archive
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Entity</th>
+                      <th className="py-3 px-4">Record</th>
+                      <th className="py-3 px-4">Deleted At</th>
+                      <th className="py-3 px-4">Reason</th>
+                      <th className="py-3 px-4 text-right">Recovery</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {loadingDeleted ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-slate-400">
+                          Loading soft-deleted archive...
+                        </td>
+                      </tr>
+                    ) : deletedRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-slate-400">
+                          Archive is clean — no soft-deleted records pending recovery.
+                        </td>
+                      </tr>
+                    ) : (
+                      deletedRecords.map((rec) => (
+                        <tr key={`${rec.entityType}:${rec.id}`} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 font-mono text-[11px] font-bold text-slate-700">
+                            {rec.entityType}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-900">{rec.label}</td>
+                          <td className="py-3 px-4 text-slate-500">
+                            {new Date(rec.deletedAt).toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">{rec.deleteReason || '—'}</td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              disabled={restoringId === rec.id}
+                              onClick={() => handleRestoreRecord(rec)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                            >
+                              {restoringId === rec.id ? 'Restoring...' : 'Restore'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
       <Footer />
     </div>
