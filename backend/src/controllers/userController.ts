@@ -5,7 +5,8 @@ import { AuthRequest, UserRole, invalidateAuthCache } from '../middleware/authMi
 import { checkUserQuota, getOrganizationQuota, changeSubscriptionPlan } from '../services/organizationService';
 import { getRecruiterPerformance, getAllRecruitersPerformance } from '../services/recruiterPerformanceService';
 import { buildOrgFilter, isSuperAdminUser } from '../utils/orgUtils';
-import { recordActivityLog } from '../services/activityHistoryService';
+import { computeRecordDiff, recordActivityLog } from '../services/activityHistoryService';
+import { invalidateRolePermissionCache } from '../services/rbacService';
 
 const AUDIT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -30,7 +31,7 @@ export const createMember = async (req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    const { name, email, password, teamId, role, team, customRole, organizationId: bodyOrgId } = req.body;
+    const { name, email, password, teamId, role, team, assignedTeams, managerId, customRole, organizationId: bodyOrgId } = req.body;
 
     // 2. Validate required fields
     if (!email || !password) {
@@ -69,7 +70,9 @@ export const createMember = async (req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    if (requestedRole === 'TEAM_LEADER' || requestedRole === 'TEAM_LEAD') {
+    if (requestedRole === 'MANAGER') {
+      assignedRole = 'MANAGER';
+    } else if (requestedRole === 'TEAM_LEADER' || requestedRole === 'TEAM_LEAD') {
       assignedRole = 'TEAM_LEADER';
     } else if (requestedRole === 'MEMBER') {
       assignedRole = 'MEMBER';
@@ -100,6 +103,12 @@ export const createMember = async (req: AuthRequest, res: Response): Promise<voi
           isActive: true,
           teamId: teamId || null,
           team: team ? String(team).trim() : 'General',
+          assignedTeams: Array.isArray(assignedTeams)
+            ? assignedTeams.map((t: any) => String(t || '').trim()).filter(Boolean)
+            : team
+            ? [String(team).trim()]
+            : [],
+          managerId: managerId && AUDIT_UUID_REGEX.test(String(managerId)) ? String(managerId) : null,
           customRole: customRole ? String(customRole).trim() : null,
           organizationId: targetOrgId
         } as any,
@@ -111,6 +120,8 @@ export const createMember = async (req: AuthRequest, res: Response): Promise<voi
           isActive: true,
           teamId: true,
           team: true,
+          assignedTeams: true,
+          managerId: true,
           customRole: true,
           organizationId: true,
           createdAt: true,
@@ -818,7 +829,7 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
     const rawId = String(req.params.id || '').trim();
     const queryEmail = req.query.email ? String(req.query.email).toLowerCase().trim() : '';
     const bodyCurrentEmail = req.body.currentEmail ? String(req.body.currentEmail).toLowerCase().trim() : '';
-    const { name, email, password, role, teamId, team, customRole, isActive } = req.body;
+    const { name, email, password, role, teamId, team, assignedTeams, managerId, customRole, isActive } = req.body;
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
 
@@ -871,6 +882,14 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
       updateData.team = team.trim();
     }
 
+    if (Array.isArray(assignedTeams)) {
+      updateData.assignedTeams = assignedTeams.map((t: any) => String(t || '').trim()).filter(Boolean);
+    }
+
+    if (managerId !== undefined) {
+      updateData.managerId = managerId && AUDIT_UUID_REGEX.test(String(managerId)) ? String(managerId) : null;
+    }
+
     if (customRole !== undefined) {
       updateData.customRole = typeof customRole === 'string' && customRole.trim().length > 0 ? customRole.trim() : null;
     }
@@ -909,10 +928,14 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
         res.status(403).json({ error: 'Forbidden: Client Administrators cannot grant administrator privileges.' });
         return;
       }
-      if (normalizedRole === 'TEAM_LEAD' || normalizedRole === 'TEAM_LEADER') {
+      if (normalizedRole === 'MANAGER') {
+        updateData.role = 'MANAGER';
+      } else if (normalizedRole === 'TEAM_LEAD' || normalizedRole === 'TEAM_LEADER') {
         updateData.role = 'TEAM_LEADER';
       } else if (normalizedRole === 'RECRUITER' || normalizedRole === 'MEMBER' || normalizedRole === 'RECRUITER_MEMBER') {
         updateData.role = normalizedRole === 'MEMBER' ? 'MEMBER' : 'RECRUITER';
+      } else if (normalizedRole === 'ADMIN' && isSuperAdmin) {
+        updateData.role = 'ADMIN';
       }
     }
 
@@ -930,12 +953,52 @@ export const updateMember = async (req: AuthRequest, res: Response): Promise<voi
         role: true,
         isActive: true,
         team: true,
+        assignedTeams: true,
+        managerId: true,
         customRole: true,
         organizationId: true,
         teamId: true,
         updatedAt: true
       } as any
     });
+
+    invalidateAuthCache(targetUser.id);
+
+    const userDiff = computeRecordDiff(
+      {
+        name: targetUser.name,
+        email: targetUser.email,
+        role: targetUser.role,
+        isActive: targetUser.isActive,
+        team: targetUser.team,
+        assignedTeams: (targetUser as any).assignedTeams,
+        managerId: (targetUser as any).managerId,
+        customRole: targetUser.customRole,
+      },
+      {
+        name: updatedUser.name,
+        email: updatedUser.email,
+        role: updatedUser.role,
+        isActive: updatedUser.isActive,
+        team: updatedUser.team,
+        assignedTeams: (updatedUser as any).assignedTeams,
+        managerId: (updatedUser as any).managerId,
+        customRole: updatedUser.customRole,
+      }
+    );
+
+    await recordActivityLog({
+      organizationId: targetOrg,
+      actorId: AUDIT_UUID_REGEX.test(String(req.user.userId || '')) ? req.user.userId : null,
+      actorEmail: req.user.email || null,
+      actorRole: req.user.role || null,
+      action: 'USER_UPDATED',
+      entityType: 'User',
+      entityId: targetUser.id,
+      summary: `Updated member ${updatedUser.name || updatedUser.email} (${updatedUser.role})`,
+      previousValue: userDiff.previousValue,
+      newValue: userDiff.newValue,
+    }).catch(() => null);
 
     res.status(200).json({
       success: true,

@@ -28,7 +28,8 @@ const normalizeRole = (role?: string | null): UserRole => {
   if (role === 'SUPER_ADMIN') return 'SUPER_ADMIN';
   if (role === 'CLIENT_ADMIN') return 'CLIENT_ADMIN';
   if (role === 'ADMIN') return 'ADMIN';
-  if (role === 'TEAM_LEADER') return 'TEAM_LEADER';
+  if (role === 'MANAGER') return 'MANAGER';
+  if (role === 'TEAM_LEADER' || role === 'TEAM_LEAD') return 'TEAM_LEADER';
   if (role === 'RECRUITER') return 'RECRUITER';
   return (role as UserRole) || 'MEMBER';
 };

@@ -2,6 +2,12 @@ import { Response } from 'express';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { CANDIDATE_STORE } from './candidateController';
+import {
+  AnalyticsFilterInput,
+  buildHireIqAnalytics,
+  generateMisCsvExport,
+} from '../services/dashboardReportsService';
+import { recordActivityLog } from '../services/activityHistoryService';
 
 /**
  * Optimized Dashboard Summary Controller
@@ -36,7 +42,7 @@ export const getDashboardSummaryController = async (
     };
 
     // 1. Build Scoped Where Clauses
-    const jobWhere: any = {};
+    const jobWhere: any = { deletedAt: null };
     if (!isSuperAdmin) {
       jobWhere.organizationId = orgFilter;
       if (!isClientAdmin) {
@@ -77,7 +83,7 @@ export const getDashboardSummaryController = async (
       }
     }
 
-    const candidateWhere: any = {};
+    const candidateWhere: any = { deletedAt: null };
     if (!isSuperAdmin) {
       candidateWhere.organizationId = userOrgId;
       if (!isClientAdmin) {
@@ -414,6 +420,114 @@ export const getDashboardSummaryController = async (
       error: 'Failed to retrieve dashboard summary statistics',
       details: error.message || 'Unknown error'
     });
+  }
+};
+
+function extractAnalyticsFilters(req: AuthRequest): AnalyticsFilterInput {
+  const q = req.query || {};
+  return {
+    datePreset: q.datePreset ? String(q.datePreset) : q.days ? String(q.days) : undefined,
+    dateFrom: q.dateFrom ? String(q.dateFrom) : undefined,
+    dateTo: q.dateTo ? String(q.dateTo) : undefined,
+    recruiterId: q.recruiterId ? String(q.recruiterId) : undefined,
+    team: q.team ? String(q.team) : undefined,
+    clientId: q.clientId ? String(q.clientId) : undefined,
+    jobId: q.jobId ? String(q.jobId) : undefined,
+    status: q.status ? String(q.status) : undefined,
+  };
+}
+
+/**
+ * GET /api/dashboard/analytics & GET /api/reports/analytics
+ * Computes all 6 HireIQ operational & MIS sections strictly from persisted database records.
+ */
+export const getDashboardAnalyticsController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const analytics = await buildHireIqAnalytics(
+      {
+        userId: req.user.userId,
+        role: req.user.role,
+        email: req.user.email,
+        organizationId: req.user.organizationId,
+        team: req.user.team,
+        assignedTeams: req.user.assignedTeams,
+        managerId: req.user.managerId,
+      },
+      extractAnalyticsFilters(req)
+    );
+
+    res.status(200).json({ success: true, ...analytics });
+  } catch (err: any) {
+    console.error('[HireIQ Analytics Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to compute HireIQ analytics' });
+  }
+};
+
+/**
+ * GET /api/reports/mis/export & GET /api/dashboard/mis/export
+ * Generates Daily, Weekly, or Monthly CSV MIS reports strictly from database records.
+ */
+export const exportMisReportController = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const rawPeriod = String(req.query.period || 'daily').toLowerCase().trim();
+    const period: 'daily' | 'weekly' | 'monthly' =
+      rawPeriod === 'weekly' ? 'weekly' : rawPeriod === 'monthly' ? 'monthly' : 'daily';
+
+    const { fileName, csv, data } = await generateMisCsvExport(
+      {
+        userId: req.user.userId,
+        role: req.user.role,
+        email: req.user.email,
+        organizationId: req.user.organizationId,
+        team: req.user.team,
+        assignedTeams: req.user.assignedTeams,
+        managerId: req.user.managerId,
+      },
+      {
+        ...extractAnalyticsFilters(req),
+        period,
+      }
+    );
+
+    await recordActivityLog({
+      organizationId: req.user.organizationId || 'org-tasknera',
+      actorId: req.user.userId,
+      actorEmail: req.user.email || null,
+      actorRole: req.user.role || null,
+      action: 'MIS_REPORT_EXPORTED',
+      entityType: 'Report',
+      summary: `Exported ${period.toUpperCase()} MIS report (${fileName})`,
+      newValue: { period, fileName },
+    }).catch(() => null);
+
+    if (String(req.query.format || '').toLowerCase() === 'json') {
+      res.status(200).json({ success: true, period, fileName, csv, data });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-MIS-File-Name', fileName);
+    res.status(200).send(csv);
+  } catch (err: any) {
+    console.error('[MIS Export Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to export MIS report' });
   }
 };
 

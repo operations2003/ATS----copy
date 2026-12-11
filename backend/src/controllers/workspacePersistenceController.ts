@@ -3,6 +3,7 @@ import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as isSameLogicalOrg, buildOrgFilter, resolveAuditOrgId } from '../utils/orgUtils';
 import { withIdentityLock } from '../services/candidateLifecycleService';
+import { triggerTaskForStageTransition } from '../services/taskService';
 
 const isSuperAdminUser = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
@@ -629,6 +630,21 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
         ...(notes !== undefined ? { notes } : {}),
       },
     });
+
+    if (isUuid(candidateId) && targetJobId) {
+      await triggerTaskForStageTransition({
+        targetStage: dbStage,
+        candidateId,
+        jobId: targetJobId,
+        organizationId: candOrg,
+        actor: {
+          userId: req.user.userId,
+          email: req.user.email,
+          role: req.user.role,
+          organizationId: candOrg,
+        },
+      }).catch(() => null);
+    }
 
     res.status(200).json({ success: true, state: savedLog.details });
   } catch (err: any) {

@@ -12,6 +12,12 @@ import {
   transitionApplicationStage,
 } from '../services/pipelineService';
 import { normalizeToApplicationStage, resolveAuthorizedApplication } from '../services/applicationService';
+import {
+  maskEmailAddress,
+  maskPhoneNumber,
+  resolveAccessScope,
+  userHasPermission,
+} from '../services/rbacService';
 
 /**
  * GET /api/pipeline/applications
@@ -30,6 +36,7 @@ export const getPipelineApplicationsController = async (req: AuthRequest, res: R
 
     const where: any = {
       status: { not: 'archived_orphan' },
+      deletedAt: null,
     };
 
     if (!superAdmin) {
@@ -85,89 +92,130 @@ export const getPipelineApplicationsController = async (req: AuthRequest, res: R
     const search = String(req.query.search || '').trim().toLowerCase();
     const overdueOnly = String(req.query.overdueOnly || '').toLowerCase() === 'true';
 
-    const [applications, orgUsers, orgJobs] = await Promise.all([
-      prisma.candidateApplication.findMany({
-        where,
-        orderBy: [{ updated_at: 'desc' }],
-        take: 400,
-        include: {
-          candidate: {
-            select: {
-              id: true,
-              candidateCode: true,
-              name: true,
-              email: true,
-              phone: true,
-              location: true,
-              total_experience: true,
-              current_title: true,
-              current_company: true,
-              resume_file_url: true,
+    const [scope, canViewPii, [applications, orgUsers, orgJobs]] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+      Promise.all([
+        prisma.candidateApplication.findMany({
+          where,
+          orderBy: [{ updated_at: 'desc' }],
+          take: 400,
+          include: {
+            candidate: {
+              select: {
+                id: true,
+                candidateCode: true,
+                name: true,
+                email: true,
+                phone: true,
+                location: true,
+                total_experience: true,
+                current_title: true,
+                current_company: true,
+                resume_file_url: true,
+                created_by: true,
+                deletedAt: true,
+              },
+            },
+            job: {
+              select: {
+                id: true,
+                jobCode: true,
+                position: true,
+                client: true,
+                clientId: true,
+                location: true,
+                work_mode: true,
+                status: true,
+                created_by: true,
+                ownerId: true,
+                deletedAt: true,
+                recruiters: { select: { userId: true } },
+              },
+            },
+            assignedRecruiter: {
+              select: { id: true, name: true, email: true, role: true },
+            },
+            evaluations: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                id: true,
+                score: true,
+                atsScore: true,
+                matchLevel: true,
+                decision: true,
+                mandatoryFailed: true,
+                currentVersion: true,
+              },
+            },
+            events: {
+              orderBy: { createdAt: 'desc' },
+              take: 15,
+              select: {
+                id: true,
+                eventType: true,
+                fromStage: true,
+                toStage: true,
+                title: true,
+                description: true,
+                actorId: true,
+                actorName: true,
+                actorRole: true,
+                metadata: true,
+                createdAt: true,
+              },
             },
           },
-          job: {
-            select: {
-              id: true,
-              jobCode: true,
-              position: true,
-              client: true,
-              clientId: true,
-              location: true,
-              work_mode: true,
-              status: true,
-            },
+        }),
+        prisma.user.findMany({
+          where: {
+            ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
+            isActive: true,
           },
-          assignedRecruiter: {
-            select: { id: true, name: true, email: true, role: true },
+          select: { id: true, name: true, email: true, role: true },
+          orderBy: { name: 'asc' },
+        }),
+        prisma.job.findMany({
+          where: {
+            ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
+            deletedAt: null,
           },
-          evaluations: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-            select: {
-              id: true,
-              score: true,
-              atsScore: true,
-              matchLevel: true,
-              decision: true,
-              mandatoryFailed: true,
-              currentVersion: true,
-            },
-          },
-          events: {
-            orderBy: { createdAt: 'desc' },
-            take: 15,
-            select: {
-              id: true,
-              eventType: true,
-              fromStage: true,
-              toStage: true,
-              title: true,
-              description: true,
-              actorId: true,
-              actorName: true,
-              actorRole: true,
-              metadata: true,
-              createdAt: true,
-            },
-          },
-        },
-      }),
-      prisma.user.findMany({
-        where: {
-          ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
-          isActive: true,
-        },
-        select: { id: true, name: true, email: true, role: true },
-        orderBy: { name: 'asc' },
-      }),
-      prisma.job.findMany({
-        where: superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) },
-        select: { id: true, jobCode: true, position: true, client: true, clientId: true, status: true },
-        orderBy: { created_at: 'desc' },
-      }),
+          select: { id: true, jobCode: true, position: true, client: true, clientId: true, status: true },
+          orderBy: { created_at: 'desc' },
+        }),
+      ]),
     ]);
 
-    const mapped = applications
+    const scopedApps = applications.filter((app) => {
+      if (app.candidate?.deletedAt || app.job?.deletedAt) return false;
+      if (scope.isAdmin) return true;
+      const appRec = app.assignedRecruiterId ? String(app.assignedRecruiterId) : '';
+      const jobRecs = Array.isArray(app.job?.recruiters) ? app.job!.recruiters.map((r) => String(r.userId)) : [];
+      const jobCreator = app.job?.created_by ? String(app.job.created_by) : '';
+      const jobOwner = app.job?.ownerId ? String(app.job.ownerId) : '';
+      const candCreator = app.candidate?.created_by ? String(app.candidate.created_by) : '';
+      if (scope.isRecruiter) {
+        return (
+          appRec === scope.userId ||
+          jobRecs.includes(scope.userId) ||
+          jobCreator === scope.userId ||
+          jobOwner === scope.userId ||
+          candCreator === scope.userId
+        );
+      }
+      const hasOwner = Boolean(appRec || jobRecs.length > 0 || jobCreator || jobOwner || candCreator);
+      if (!hasOwner) return true;
+      return (
+        (appRec && scope.teamUserIds.has(appRec)) ||
+        jobRecs.some((id) => scope.teamUserIds.has(id)) ||
+        (jobCreator && scope.teamUserIds.has(jobCreator)) ||
+        (jobOwner && scope.teamUserIds.has(jobOwner)) ||
+        (candCreator && scope.teamUserIds.has(candCreator))
+      );
+    });
+
+    const mapped = scopedApps
       .map((app) => {
         const dbStage = String(app.currentStage || app.stage || 'NEW_CV');
         const normalizedStage = normalizeToApplicationStage(dbStage);
@@ -188,8 +236,13 @@ export const getPipelineApplicationsController = async (req: AuthRequest, res: R
           candidateId: app.candidate_id,
           candidateCode: app.candidate?.candidateCode || null,
           candidateName: app.candidate?.name || 'Candidate',
-          candidateEmail: app.candidate?.email || '',
-          candidatePhone: app.candidate?.phone || '',
+          candidateEmail: canViewPii
+            ? app.candidate?.email || ''
+            : maskEmailAddress(app.candidate?.email) || '',
+          candidatePhone: canViewPii
+            ? app.candidate?.phone || ''
+            : maskPhoneNumber(app.candidate?.phone) || '',
+          sensitiveDataMasked: !canViewPii,
           candidateLocation: app.candidate?.location || '',
           candidateTitle: app.candidate?.current_title || '',
           candidateCompany: app.candidate?.current_company || '',
@@ -332,8 +385,12 @@ export const transitionPipelineStageController = async (req: AuthRequest, res: R
       actor: {
         userId: req.user.userId,
         email: req.user.email,
+        name: req.user.name,
         role: req.user.role,
         organizationId: req.user.organizationId,
+        team: req.user.team,
+        assignedTeams: req.user.assignedTeams,
+        managerId: req.user.managerId,
       },
       reason: req.body?.reason ?? req.body?.rejectionReason,
       note: req.body?.note,
@@ -380,8 +437,12 @@ export const bulkPipelineStageController = async (req: AuthRequest, res: Respons
       actor: {
         userId: req.user.userId,
         email: req.user.email,
+        name: req.user.name,
         role: req.user.role,
         organizationId: req.user.organizationId,
+        team: req.user.team,
+        assignedTeams: req.user.assignedTeams,
+        managerId: req.user.managerId,
       },
       reason: req.body?.reason ?? req.body?.rejectionReason,
       note: req.body?.note,
@@ -421,9 +482,38 @@ export const getApplicationTimelineController = async (req: AuthRequest, res: Re
       res.status(403).json({ error: 'Forbidden: Application belongs to another organization.' });
       return;
     }
-    if (!app) {
+    if (!app || app.deletedAt) {
       res.status(404).json({ error: 'Application not found.' });
       return;
+    }
+    const scope = await resolveAccessScope(req.user);
+    if (!scope.isAdmin) {
+      const appRec = app.assignedRecruiterId ? String(app.assignedRecruiterId) : '';
+      const candRec = await prisma.candidate.findUnique({ where: { id: app.candidate_id }, select: { created_by: true } });
+      const jobRec = await prisma.job.findUnique({
+        where: { id: app.job_id },
+        select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } },
+      });
+      const jobRecs = Array.isArray(jobRec?.recruiters) ? jobRec!.recruiters.map((r) => String(r.userId)) : [];
+      const jobCreator = jobRec?.created_by ? String(jobRec.created_by) : '';
+      const jobOwner = jobRec?.ownerId ? String(jobRec.ownerId) : '';
+      const candCreator = candRec?.created_by ? String(candRec.created_by) : '';
+      const allowed = scope.isRecruiter
+        ? appRec === scope.userId ||
+          jobRecs.includes(scope.userId) ||
+          jobCreator === scope.userId ||
+          jobOwner === scope.userId ||
+          candCreator === scope.userId
+        : !Boolean(appRec || jobRecs.length > 0 || jobCreator || jobOwner || candCreator) ||
+          (appRec && scope.teamUserIds.has(appRec)) ||
+          jobRecs.some((id) => scope.teamUserIds.has(id)) ||
+          (jobCreator && scope.teamUserIds.has(jobCreator)) ||
+          (jobOwner && scope.teamUserIds.has(jobOwner)) ||
+          (candCreator && scope.teamUserIds.has(candCreator));
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden: Application is outside your assigned records or team scope.' });
+        return;
+      }
     }
 
     const events = await prisma.applicationEvent.findMany({

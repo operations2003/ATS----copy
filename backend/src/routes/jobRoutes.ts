@@ -26,6 +26,7 @@ import {
   assignJobRecruitersController
 } from '../controllers/jobController';
 import { protect, optionalProtect, authorize, checkJdUploadPermission } from '../middleware/authMiddleware';
+import { requirePermission } from '../services/rbacService';
 
 const upload = createDocumentUpload({ maxFileSizeMb: 25, maxFiles: 50 });
 
@@ -72,21 +73,21 @@ router.post('/hiring-reality/simulate', protect, simulateJobHiringRealityControl
 router.get('/:id/hiring-reality', protect, getJobHiringRealityController);
 
 // Database routes
-router.post('/', protect, checkJdUploadPermission, createJob);
-router.get('/', protect, getAllJobs);
-router.get('/:id', protect, getJobById);
-router.post('/:id/public-link', protect, getOrCreateJobPublicLink);
-router.get('/:id/public-link', protect, getJobPublicLink);
-router.patch('/:id/public-link', protect, toggleJobPublicLink);
-router.post('/:id/normalize-ai', protect, normalizeJobWithAiController);
-router.post('/:id/document', protect, checkJdUploadPermission, upload.single('file'), uploadJobDocumentController);
-router.get('/:id/document', protect, getJobDocumentController);
-router.put('/:id', protect, updateJob);
-router.patch('/:id/status', protect, patchJobStatusController);
-router.post('/:id/duplicate', protect, duplicateJobController);
-router.get('/:id/recruiters', protect, getJobRecruitersController);
-router.put('/:id/recruiters', protect, assignJobRecruitersController);
-router.delete('/:id', protect, deleteJob);
+router.post('/', protect, requirePermission('JOBS.CREATE'), checkJdUploadPermission, createJob);
+router.get('/', protect, requirePermission('JOBS.READ'), getAllJobs);
+router.get('/:id', protect, requirePermission('JOBS.READ'), getJobById);
+router.post('/:id/public-link', protect, requirePermission('JOBS.EDIT'), getOrCreateJobPublicLink);
+router.get('/:id/public-link', protect, requirePermission('JOBS.READ'), getJobPublicLink);
+router.patch('/:id/public-link', protect, requirePermission('JOBS.EDIT'), toggleJobPublicLink);
+router.post('/:id/normalize-ai', protect, requirePermission('JOBS.EDIT'), normalizeJobWithAiController);
+router.post('/:id/document', protect, requirePermission('JOBS.EDIT'), checkJdUploadPermission, upload.single('file'), uploadJobDocumentController);
+router.get('/:id/document', protect, requirePermission('JOBS.READ'), getJobDocumentController);
+router.put('/:id', protect, requirePermission('JOBS.EDIT'), updateJob);
+router.patch('/:id/status', protect, requirePermission('JOBS.EDIT'), patchJobStatusController);
+router.post('/:id/duplicate', protect, requirePermission('JOBS.CREATE'), duplicateJobController);
+router.get('/:id/recruiters', protect, requirePermission('JOBS.READ'), getJobRecruitersController);
+router.put('/:id/recruiters', protect, requirePermission('JOBS.ASSIGN_RECRUITERS'), assignJobRecruitersController);
+router.delete('/:id', protect, requirePermission('JOBS.DELETE'), deleteJob);
 
 // Requirement CRUD & Confirmation API Routes
 router.get('/:jobId/requirements', protect, getRequirements);
@@ -106,29 +107,29 @@ import {
 } from '../controllers/candidateSummaryController';
 
 // Candidate CV Upload, Extraction & Status Routes
-router.post('/:jobId/candidates/upload', protect, upload.any(), uploadCandidateCVs);
+router.post('/:jobId/candidates/upload', protect, requirePermission('CANDIDATES.CREATE'), upload.any(), uploadCandidateCVs);
 // ── Durable Bulk CV Upload & Background Processing Routes ───────────────────
-router.post('/:jobId/candidates/batch', protect, createBulkBatch);
-router.post('/:jobId/candidates/batch/:batchId/upload', protect, upload.any(), uploadFilesToBatch);
-router.get('/:jobId/candidates/batch/:batchId', protect, getBatchStatus);
-router.post('/:jobId/candidates/batch/:batchId/items/:itemId/retry', protect, retryBatchItem);
-router.post('/:jobId/candidates/batch/:batchId/retry-failed', protect, retryAllFailedInBatch);
+router.post('/:jobId/candidates/batch', protect, requirePermission('CANDIDATES.CREATE'), createBulkBatch);
+router.post('/:jobId/candidates/batch/:batchId/upload', protect, requirePermission('CANDIDATES.CREATE'), upload.any(), uploadFilesToBatch);
+router.get('/:jobId/candidates/batch/:batchId', protect, requirePermission('CANDIDATES.READ'), getBatchStatus);
+router.post('/:jobId/candidates/batch/:batchId/items/:itemId/retry', protect, requirePermission('CANDIDATES.CREATE'), retryBatchItem);
+router.post('/:jobId/candidates/batch/:batchId/retry-failed', protect, requirePermission('CANDIDATES.CREATE'), retryAllFailedInBatch);
 
-router.get('/:jobId/candidates', protect, getCandidatesForJob);
-router.get('/:jobId/candidates/:candidateId/cv', protect, downloadCandidateCv);
-router.get('/:jobId/candidates/:candidateId', protect, getCandidateById);
-router.patch('/:jobId/candidates/:candidateId/decision', protect, updateCandidateDecision);
-router.get('/:jobId/candidates/:candidateId/evaluation', protect, getCandidateEvaluation);
-router.get('/:jobId/candidates/:candidateId/decision-intelligence', protect, getCandidateDecisionIntelligenceController);
+router.get('/:jobId/candidates', protect, requirePermission('CANDIDATES.READ'), getCandidatesForJob);
+router.get('/:jobId/candidates/:candidateId/cv', protect, requirePermission('CANDIDATES.DOWNLOAD_CV'), downloadCandidateCv);
+router.get('/:jobId/candidates/:candidateId', protect, requirePermission('CANDIDATES.READ'), getCandidateById);
+router.patch('/:jobId/candidates/:candidateId/decision', protect, requirePermission('CANDIDATES.EDIT'), updateCandidateDecision);
+router.get('/:jobId/candidates/:candidateId/evaluation', protect, requirePermission('CANDIDATES.READ'), getCandidateEvaluation);
+router.get('/:jobId/candidates/:candidateId/decision-intelligence', protect, requirePermission('CANDIDATES.READ'), getCandidateDecisionIntelligenceController);
 
 // Candidate Executive Summary & Downloadable Reports (Job-specific)
-router.get('/:jobId/candidates/:candidateId/summary', protect, getCandidateSummaryController);
-router.post('/:jobId/candidates/:candidateId/summary', protect, generateCandidateSummaryController);
-router.get('/:jobId/candidates/:candidateId/summary/pdf', protect, downloadCandidateSummaryPdfController);
-router.get('/:jobId/candidates/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
+router.get('/:jobId/candidates/:candidateId/summary', protect, requirePermission('CANDIDATES.READ'), getCandidateSummaryController);
+router.post('/:jobId/candidates/:candidateId/summary', protect, requirePermission('CANDIDATES.EDIT'), generateCandidateSummaryController);
+router.get('/:jobId/candidates/:candidateId/summary/pdf', protect, requirePermission('CANDIDATES.EXPORT'), downloadCandidateSummaryPdfController);
+router.get('/:jobId/candidates/:candidateId/summary/docx', protect, requirePermission('CANDIDATES.EXPORT'), downloadCandidateSummaryDocxController);
 
-router.post('/:jobId/candidates/:candidateId/evaluate', protect, evaluateCandidateController);
-router.post('/:jobId/candidates/:candidateId/retry', protect, retryCandidateParsing);
-router.delete('/:jobId/candidates/:candidateId', protect, deleteCandidate);
+router.post('/:jobId/candidates/:candidateId/evaluate', protect, requirePermission('CANDIDATES.EDIT'), evaluateCandidateController);
+router.post('/:jobId/candidates/:candidateId/retry', protect, requirePermission('CANDIDATES.CREATE'), retryCandidateParsing);
+router.delete('/:jobId/candidates/:candidateId', protect, requirePermission('CANDIDATES.DELETE'), deleteCandidate);
 
 export default router;

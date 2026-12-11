@@ -10,10 +10,11 @@ datasource db {
 enum UserRole {
   SUPER_ADMIN
   CLIENT_ADMIN
+  MANAGER
+  TEAM_LEADER
   RECRUITER
   ADMIN
   MEMBER
-  TEAM_LEADER
 }
 
 enum ParsingStatus {
@@ -74,6 +75,7 @@ enum OfferStatus {
   WITHDRAWN
   JOINED
   NO_SHOW
+  DROPPED
 }
 
 model RoleDefinition {
@@ -106,6 +108,8 @@ model User {
   isActive             Boolean                @default(true) @map("is_active")
   teamId               String?                @map("team_id")
   team                 String?                @default("General")
+  assignedTeams        String[]               @default([]) @map("assigned_teams")
+  managerId            String?                @map("manager_id")
   customRole           String?                @map("custom_role")
   organizationId       String?                @default("org-tasknera") @map("organization_id")
   allowJdUpload        Boolean                @default(true) @map("allow_jd_upload")
@@ -179,6 +183,9 @@ model Client {
   notes                 String?
   status                String           @default("active")
   portalId              String?          @map("portal_id")
+  deletedAt             DateTime?        @map("deleted_at")
+  deletedById           String?          @map("deleted_by_id")
+  deleteReason          String?          @map("delete_reason")
   createdAt             DateTime         @default(now()) @map("created_at")
   updatedAt             DateTime         @updatedAt @map("updated_at")
 
@@ -186,10 +193,13 @@ model Client {
   jobs                  Job[]
   submissions           Submission[]
   feedbacks             ClientFeedback[]
+  tasks                 Task[]
+  offersPlacements      OfferPlacement[]
 
   @@unique([organizationId, normalizedName], map: "uniq_clients_org_norm_name")
   @@index([organizationId, status], map: "idx_clients_org_status")
   @@index([organizationId, portalId], map: "idx_clients_org_portal")
+  @@index([organizationId, deletedAt], map: "idx_clients_org_deleted")
   @@map("clients")
 }
 
@@ -227,6 +237,9 @@ model Job {
   targetClosureDate     DateTime?                 @map("target_closure_date")
   pausedAt              DateTime?                 @map("paused_at")
   closedAt              DateTime?                 @map("closed_at")
+  deletedAt             DateTime?                 @map("deleted_at")
+  deletedById           String?                   @map("deleted_by_id")
+  deleteReason          String?                   @map("delete_reason")
   created_at            DateTime                  @default(now()) @map("created_at")
   updated_at            DateTime                  @updatedAt @map("updated_at")
 
@@ -262,6 +275,7 @@ model Job {
   @@index([organizationId, created_at], map: "idx_jobs_org_created_at")
   @@index([targetClosureDate], map: "idx_jobs_target_closure")
   @@index([publicToken], map: "idx_jobs_public_token")
+  @@index([organizationId, deletedAt], map: "idx_jobs_org_deleted")
   @@map("jobs")
 }
 
@@ -345,6 +359,9 @@ model Candidate {
   error_message       String?                    @map("error_message")
   last_evaluated_at   DateTime?                  @map("last_evaluated_at")
   source              String?                    @default("manual_upload")
+  deletedAt           DateTime?                  @map("deleted_at")
+  deletedById         String?                    @map("deleted_by_id")
+  deleteReason        String?                    @map("delete_reason")
   created_by          String                     @map("created_by")
   created_at          DateTime                   @default(now()) @map("created_at")
   updated_at          DateTime                   @updatedAt @map("updated_at")
@@ -387,6 +404,7 @@ model Candidate {
   @@index([organizationId, isBlacklisted], map: "idx_candidates_org_blacklisted")
   @@index([parsing_status], map: "idx_candidates_parsing_status")
   @@index([source], map: "idx_candidates_source")
+  @@index([organizationId, deletedAt], map: "idx_candidates_org_deleted")
   @@map("candidates")
 }
 
@@ -412,6 +430,9 @@ model CandidateApplication {
   offeredAt           DateTime?          @map("offered_at")
   joinedAt            DateTime?          @map("joined_at")
   closedAt            DateTime?          @map("closed_at")
+  deletedAt           DateTime?          @map("deleted_at")
+  deletedById         String?            @map("deleted_by_id")
+  deleteReason        String?            @map("delete_reason")
   created_at          DateTime           @default(now()) @map("created_at")
   updated_at          DateTime           @updatedAt @map("updated_at")
 
@@ -444,6 +465,7 @@ model CandidateApplication {
   @@index([organizationId, outcome], map: "idx_app_org_outcome")
   @@index([assignedRecruiterId], map: "idx_app_assigned_recruiter")
   @@index([organizationId, created_at], map: "idx_app_org_created_at")
+  @@index([organizationId, deletedAt], map: "idx_app_org_deleted")
   @@map("candidate_applications")
 }
 
@@ -725,29 +747,43 @@ model ClientFeedback {
 }
 
 model Task {
-  id             String                @id @default(uuid()) @map("_id")
-  organizationId String                @default("org-tasknera") @map("organization_id")
-  jobId          String?               @map("job_id")
-  candidateId    String?               @map("candidate_id")
-  applicationId  String?               @map("application_id")
-  assignedToId   String?               @map("assigned_to_id")
-  createdById    String                @map("created_by_id")
-  title          String
-  description    String?
-  taskType       String                @default("FOLLOW_UP") @map("task_type")
-  priority       TaskPriority          @default(MEDIUM)
-  status         TaskStatus            @default(OPEN)
-  dueAt          DateTime?             @map("due_at")
-  completedAt    DateTime?             @map("completed_at")
-  createdAt      DateTime              @default(now()) @map("created_at")
-  updatedAt      DateTime              @updatedAt @map("updated_at")
+  id                  String                @id @default(uuid()) @map("_id")
+  taskCode            String?               @map("task_code")
+  organizationId      String                @default("org-tasknera") @map("organization_id")
+  jobId               String?               @map("job_id")
+  candidateId         String?               @map("candidate_id")
+  applicationId       String?               @map("application_id")
+  clientId            String?               @map("client_id")
+  assignedToId        String?               @map("assigned_to_id")
+  createdById         String                @map("created_by_id")
+  title               String
+  description         String?
+  taskType            String                @default("FOLLOW_UP") @map("task_type")
+  priority            TaskPriority          @default(MEDIUM)
+  status              TaskStatus            @default(OPEN)
+  dueAt               DateTime?             @map("due_at")
+  completedAt         DateTime?             @map("completed_at")
+  completionNotes     String?               @map("completion_notes")
+  triggerType         String?               @default("MANUAL") @map("trigger_type")
+  triggerKey          String?               @map("trigger_key")
+  reminderEnabled     Boolean               @default(true) @map("reminder_enabled")
+  reminderAt          DateTime?             @map("reminder_at")
+  reminderOffsetHours Int?                  @default(24) @map("reminder_offset_hours")
+  reminderChannel     String?               @default("IN_APP") @map("reminder_channel")
+  reminderSentAt      DateTime?             @map("reminder_sent_at")
+  deletedAt           DateTime?             @map("deleted_at")
+  deletedById         String?               @map("deleted_by_id")
+  deleteReason        String?               @map("delete_reason")
+  createdAt           DateTime              @default(now()) @map("created_at")
+  updatedAt           DateTime              @updatedAt @map("updated_at")
 
-  organization   Organization?         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  job            Job?                  @relation(fields: [jobId], references: [id], onDelete: SetNull)
-  candidate      Candidate?            @relation(fields: [candidateId], references: [id], onDelete: SetNull)
-  application    CandidateApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
-  assignedTo     User?                 @relation("TaskAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
-  createdBy      User                  @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  organization        Organization?         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  job                 Job?                  @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  candidate           Candidate?            @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+  application         CandidateApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  client              Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  assignedTo          User?                 @relation("TaskAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy           User                  @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
 
   @@index([organizationId, status, dueAt], map: "idx_tasks_org_status_due")
   @@index([assignedToId, status], map: "idx_tasks_assignee_status")
@@ -755,42 +791,73 @@ model Task {
   @@index([createdById], map: "idx_tasks_creator")
   @@index([applicationId], map: "idx_tasks_application_id")
   @@index([jobId], map: "idx_tasks_job_id")
+  @@index([clientId], map: "idx_tasks_client_id")
+  @@index([organizationId, triggerKey], map: "idx_tasks_org_trigger_key")
+  @@index([organizationId, taskType, status], map: "idx_tasks_org_type_status")
+  @@index([reminderEnabled, reminderAt, status], map: "idx_tasks_reminder_due")
+  @@index([organizationId, deletedAt], map: "idx_tasks_org_deleted")
   @@map("tasks")
 }
 
 model OfferPlacement {
-  id                  String               @id @default(uuid()) @map("_id")
-  organizationId      String               @default("org-tasknera") @map("organization_id")
-  applicationId       String               @unique @map("application_id")
-  candidateId         String               @map("candidate_id")
-  jobId               String               @map("job_id")
-  createdById         String?              @map("created_by_id")
-  offerStatus         OfferStatus          @default(DRAFT) @map("offer_status")
-  placementStatus     String               @default("PENDING") @map("placement_status")
-  offeredCtc          String?              @map("offered_ctc")
-  billRate            String?              @map("bill_rate")
-  payRate             String?              @map("pay_rate")
-  currency            String               @default("INR")
-  offerDate           DateTime?            @map("offer_date")
-  expectedJoiningDate DateTime?            @map("expected_joining_date")
-  actualJoiningDate   DateTime?            @map("actual_joining_date")
-  bgvStatus           String               @default("NOT_STARTED") @map("bgv_status")
-  declineReason       String?              @map("decline_reason")
-  notes               String?
-  createdAt           DateTime             @default(now()) @map("created_at")
-  updatedAt           DateTime             @updatedAt @map("updated_at")
+  id                    String               @id @default(uuid()) @map("_id")
+  placementCode         String?              @map("placement_code")
+  organizationId        String               @default("org-tasknera") @map("organization_id")
+  applicationId         String               @unique @map("application_id")
+  candidateId           String               @map("candidate_id")
+  jobId                 String               @map("job_id")
+  clientId              String?              @map("client_id")
+  createdById           String?              @map("created_by_id")
+  offerStatus           OfferStatus          @default(DRAFT) @map("offer_status")
+  placementStatus       String               @default("PENDING") @map("placement_status")
+  offeredCtc            String?              @map("offered_ctc")
+  billRate              String?              @map("bill_rate")
+  payRate               String?              @map("pay_rate")
+  currency              String               @default("INR")
+  offerDate             DateTime?            @map("offer_date")
+  acceptedAt            DateTime?            @map("accepted_at")
+  rejectedAt            DateTime?            @map("rejected_at")
+  expectedJoiningDate   DateTime?            @map("expected_joining_date")
+  actualJoiningDate     DateTime?            @map("actual_joining_date")
+  noShowAt              DateTime?            @map("no_show_at")
+  droppedAt             DateTime?            @map("dropped_at")
+  bgvStatus             String               @default("NOT_STARTED") @map("bgv_status")
+  declineReason         String?              @map("decline_reason")
+  noShowReason          String?              @map("no_show_reason")
+  dropoutReason         String?              @map("dropout_reason")
+  replacementPeriodDays Int?                 @map("replacement_period_days")
+  replacementStartDate  DateTime?            @map("replacement_start_date")
+  replacementEndDate    DateTime?            @map("replacement_end_date")
+  replacementStatus     String               @default("NOT_APPLICABLE") @map("replacement_status")
+  replacementNotes      String?              @map("replacement_notes")
+  invoiceStatus         String               @default("NOT_APPLICABLE") @map("invoice_status")
+  invoiceNumber         String?              @map("invoice_number")
+  invoiceAmount         String?              @map("invoice_amount")
+  invoiceDate           DateTime?            @map("invoice_date")
+  invoicePaidDate       DateTime?            @map("invoice_paid_date")
+  notes                 String?
+  deletedAt             DateTime?            @map("deleted_at")
+  deletedById           String?              @map("deleted_by_id")
+  deleteReason          String?              @map("delete_reason")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
 
-  organization        Organization?        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  application         CandidateApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
-  candidate           Candidate            @relation(fields: [candidateId], references: [id], onDelete: Cascade)
-  job                 Job                  @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  createdBy           User?                @relation("OfferCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  organization          Organization?        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  application           CandidateApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  candidate             Candidate            @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  job                   Job                  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  client                Client?              @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  createdBy             User?                @relation("OfferCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([organizationId, offerStatus], map: "idx_offers_org_status")
   @@index([organizationId, placementStatus], map: "idx_offers_org_placement_status")
+  @@index([organizationId, replacementStatus], map: "idx_offers_org_replacement_status")
+  @@index([organizationId, invoiceStatus], map: "idx_offers_org_invoice_status")
   @@index([candidateId], map: "idx_offers_candidate_id")
   @@index([jobId], map: "idx_offers_job_id")
+  @@index([clientId], map: "idx_offers_client_id")
   @@index([createdById], map: "idx_offers_creator")
+  @@index([organizationId, deletedAt], map: "idx_offers_org_deleted")
   @@map("offers_placements")
 }
 
@@ -838,6 +905,8 @@ model ActivityLog {
   entityType     String        @map("entity_type")
   entityId       String?       @map("entity_id")
   summary        String
+  previousValue  Json?         @map("previous_value")
+  newValue       Json?         @map("new_value")
   changes        Json?
   ipAddress      String?       @map("ip_address")
   userAgent      String?       @map("user_agent")

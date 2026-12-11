@@ -16,6 +16,7 @@ import {
   syncJobRecruiters,
 } from '../services/jobManagementService';
 import { deleteCandidate } from './candidateController';
+import { triggerTaskForStageTransition } from '../services/taskService';
 
 export type ClientJdWorkflowStatus =
   | 'PENDING_REVIEW'
@@ -1892,6 +1893,24 @@ export const updateClientJdCandidateDecision = async (req: AuthRequest, res: Res
       where: { jobId: resolvedJobId, candidateId },
       data: { decision: evalDecision, updatedAt: new Date() },
     }).catch(() => null);
+
+    if (nextStatus === 'SENT_FOR_INTERVIEW' || nextStatus === 'SELECTED') {
+      const appRec = await prisma.candidateApplication
+        .findUnique({ where: { job_id_candidate_id: { job_id: resolvedJobId, candidate_id: candidateId } }, select: { id: true } })
+        .catch(() => null);
+      await triggerTaskForStageTransition({
+        targetStage: nextStatus === 'SELECTED' ? 'SELECTED' : 'SUBMITTED_TO_CLIENT',
+        applicationId: appRec?.id || null,
+        candidateId,
+        jobId: resolvedJobId,
+        organizationId: portal.organizationId || req.user?.organizationId || 'org-tasknera',
+        actor: {
+          userId: req.user?.userId || '',
+          email: req.user?.email || null,
+          role: req.user?.role || null,
+        },
+      }).catch(() => null);
+    }
 
     res.status(200).json({
       success: true,

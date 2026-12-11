@@ -13,11 +13,12 @@ import { getResolvedBackendUrl } from '@/lib/backendUrl';
 interface InterviewNotification {
   id: string;
   interviewId?: string;
-  kind: 'today' | 'reminder' | 'quota';
+  kind: 'today' | 'reminder' | 'quota' | 'task';
   title: string;
   description: string;
   timeLabel: string;
   startAt?: string;
+  href?: string;
 }
 
 const INTERVIEW_STORAGE_KEY = 'tasknera_interviews_frontend_v1';
@@ -35,6 +36,7 @@ const Header: React.FC = () => {
   const [cachedEmail, setCachedEmail] = useState('');
   const [interviewNotifications, setInterviewNotifications] = useState<InterviewNotification[]>([]);
   const [quotaNotifications, setQuotaNotifications] = useState<InterviewNotification[]>([]);
+  const [taskNotifications, setTaskNotifications] = useState<InterviewNotification[]>([]);
   const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(new Set());
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationPanelRef = useRef<HTMLDivElement>(null);
@@ -178,11 +180,73 @@ const Header: React.FC = () => {
     return () => { cancelled = true; window.clearInterval(poll); window.removeEventListener('focus', refreshQuotaNotifications); };
   }, [isAuthenticated, token, user?.organizationId]);
 
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      setTaskNotifications([]);
+      return;
+    }
+    let cancelled = false;
+    const refreshTaskReminders = async () => {
+      try {
+        const api = getResolvedBackendUrl().replace(/\/$/, '');
+        let response = await fetch(`${api}/tasks/reminders`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        }).catch(() => null);
+        if (!response || (api !== '/api' && !response.ok)) {
+          const fb = await fetch('/api/tasks/reminders', {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+          }).catch(() => null);
+          if (fb) response = fb;
+        }
+        if (!response || !response.ok) return;
+        const payload = await response.json();
+        if (cancelled) return;
+        const list = Array.isArray(payload?.reminders) ? payload.reminders : [];
+        const mapped: InterviewNotification[] = list.slice(0, 12).map((t: any) => ({
+          id: `task:${t.id}`,
+          kind: 'task' as const,
+          title: t.isOverdue ? `Overdue Task: ${t.title}` : `Task Reminder: ${t.title}`,
+          description: [
+            t.candidate?.name ? `Candidate: ${t.candidate.name}` : null,
+            t.job?.position ? `Job: ${t.job.position}` : null,
+            t.priority ? `Priority: ${t.priority}` : null,
+          ]
+            .filter(Boolean)
+            .join(' • ') || 'Follow-up task reminder',
+          timeLabel: t.isOverdue
+            ? `Overdue (${t.daysOverdue || 1}d)`
+            : t.dueAt
+            ? `Due ${new Date(t.dueAt).toLocaleString()}`
+            : 'Due soon',
+          href: t.isOverdue ? '/tasks?dueFilter=overdue' : '/tasks',
+        }));
+        setTaskNotifications(mapped);
+      } catch {
+        // Non-fatal supplementary task reminders
+      }
+    };
+    refreshTaskReminders();
+    const poll = window.setInterval(refreshTaskReminders, 60_000);
+    window.addEventListener('focus', refreshTaskReminders);
+    window.addEventListener('tasknera:tasks-updated', refreshTaskReminders);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+      window.removeEventListener('focus', refreshTaskReminders);
+      window.removeEventListener('tasknera:tasks-updated', refreshTaskReminders);
+    };
+  }, [isAuthenticated, token]);
+
   const currentRole = user?.role || cachedRole || 'RECRUITER_MEMBER';
 
   const isSuperAdmin = currentRole === 'SUPER_ADMIN';
   const isClientAdmin = currentRole === 'CLIENT_ADMIN' || currentRole === 'ADMIN';
   const isAdmin = isSuperAdmin || isClientAdmin;
+  const isManager = currentRole === 'MANAGER';
+  const isTeamLead = currentRole === 'TEAM_LEADER' || currentRole === 'TEAM_LEAD';
+  const canViewAudit = isAdmin || isManager || isTeamLead;
 
   // Determine if this is a workspace route where the left sidebar should render
   const isPublicLanding = pathname === '/home' || (!isAuthenticated && pathname === '/');
@@ -254,7 +318,7 @@ const Header: React.FC = () => {
     }
   };
 
-  const allNotifications = [...interviewNotifications, ...quotaNotifications];
+  const allNotifications = [...taskNotifications, ...interviewNotifications, ...quotaNotifications];
   const unreadNotificationCount = allNotifications.filter(notification => !readNotificationIds.has(notification.id)).length;
 
   const markNotificationsRead = () => {
@@ -322,6 +386,24 @@ const Header: React.FC = () => {
       icon: (
         <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+        </svg>
+      ),
+    },
+    {
+      label: 'My Tasks',
+      href: '/tasks',
+      icon: (
+        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+        </svg>
+      ),
+    },
+    {
+      label: 'Offers & Placements',
+      href: '/offers',
+      icon: (
+        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       ),
     },
@@ -470,14 +552,26 @@ const Header: React.FC = () => {
           {(user as any)?.organizationName || 'TaskNera Demo Workspace'}
         </div>
         <div suppressHydrationWarning className="text-[9px] uppercase font-bold text-[#98A2B3] tracking-wider mt-0.5">
-          {isSuperAdmin ? 'SUPER ADMIN' : isClientAdmin ? 'ORG ADMIN' : 'RECRUITER'}
+          {isSuperAdmin
+            ? 'SUPER ADMIN'
+            : isClientAdmin
+            ? 'ORG ADMIN'
+            : isManager
+            ? 'MANAGER'
+            : isTeamLead
+            ? 'TEAM LEAD'
+            : 'RECRUITER'}
         </div>
       </div>
 
       {/* Navigation Groups */}
       <div className="px-3 space-y-4 flex-1 pb-4">
         {renderNavSection('RECRUITMENT WORKSPACE', recruitmentWorkspaceItems)}
-        {isAdmin && renderNavSection('ADMINISTRATION', administrationItems)}
+        {isAdmin
+          ? renderNavSection('ADMINISTRATION', administrationItems)
+          : canViewAudit
+          ? renderNavSection('GOVERNANCE & AUDIT', administrationItems.filter((it) => it.href === '/audit'))
+          : null}
       </div>
 
       {/* Profile & Logout Pinned to Bottom */}
@@ -661,9 +755,11 @@ const Header: React.FC = () => {
                     const isRead = readNotificationIds.has(notification.id);
                     return (
                       <div key={notification.id} className={`flex gap-3 border-b border-slate-100 px-4 py-3.5 last:border-b-0 ${isRead ? 'bg-white' : 'bg-[#FCFBFF]'}`}>
-                        <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${notification.kind === 'quota' ? 'bg-amber-50 text-amber-600' : 'bg-[#F7F2FB] text-[#62347B]'}`}>
+                        <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${notification.kind === 'quota' ? 'bg-amber-50 text-amber-600' : notification.kind === 'task' ? 'bg-rose-50 text-rose-600' : 'bg-[#F7F2FB] text-[#62347B]'}`}>
                           {notification.kind === 'quota' ? (
                             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M10.3 3.9 2.5 17.4A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.6L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
+                          ) : notification.kind === 'task' ? (
+                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2m-6 9l2 2 4-4" /></svg>
                           ) : notification.kind === 'reminder' ? (
                             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="8.5" strokeWidth="1.8" /><path strokeLinecap="round" strokeWidth="1.8" d="M12 7v5l3 2" /></svg>
                           ) : (
@@ -672,8 +768,18 @@ const Header: React.FC = () => {
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-2">
-                            <p className="text-xs font-bold leading-5 text-slate-800">{notification.title}</p>
-                            {!isRead && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notification.kind === 'quota' ? 'bg-amber-500' : 'bg-[#5436C8]'}`} aria-label="Unread" />}
+                            {notification.href ? (
+                              <Link
+                                href={notification.href}
+                                onClick={() => setNotificationsOpen(false)}
+                                className="text-xs font-bold leading-5 text-slate-800 hover:text-[#3563E9] hover:underline"
+                              >
+                                {notification.title}
+                              </Link>
+                            ) : (
+                              <p className="text-xs font-bold leading-5 text-slate-800">{notification.title}</p>
+                            )}
+                            {!isRead && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notification.kind === 'quota' ? 'bg-amber-500' : notification.kind === 'task' ? 'bg-rose-500' : 'bg-[#5436C8]'}`} aria-label="Unread" />}
                           </div>
                           <p className="mt-0.5 text-[11px] leading-[1.45] text-slate-500">{notification.description}</p>
                           <p className="mt-1 text-[10px] font-medium text-slate-400">{notification.timeLabel}</p>

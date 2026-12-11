@@ -332,11 +332,16 @@ export async function syncJobRecruiters(params: {
 /**
  * Computes live recruitment & closure metrics for a Job Details page.
  */
-export async function buildJobDetailsOverview(jobId: string, organizationId: string) {
+export async function buildJobDetailsOverview(
+  jobId: string,
+  organizationId: string,
+  options?: { canViewSensitivePii?: boolean }
+) {
+  const canViewPii = options?.canViewSensitivePii !== false;
   const [applications, submissions, offers, activityLogs] = await Promise.all([
     prisma.candidateApplication
       .findMany({
-        where: { job_id: jobId, status: { not: 'archived_orphan' } },
+        where: { job_id: jobId, deletedAt: null, status: { not: 'archived_orphan' } },
         include: {
           candidate: {
             select: {
@@ -431,8 +436,16 @@ export async function buildJobDetailsOverview(jobId: string, organizationId: str
       candidateId: a.candidate_id,
       candidateCode: a.candidate?.candidateCode || null,
       candidateName: a.candidate?.name || 'Candidate',
-      candidateEmail: a.candidate?.email || null,
-      candidatePhone: a.candidate?.phone || null,
+      candidateEmail: canViewPii
+        ? a.candidate?.email || null
+        : a.candidate?.email
+        ? `${String(a.candidate.email).slice(0, 1)}***@${String(a.candidate.email).split('@')[1] || '***'}`
+        : null,
+      candidatePhone: canViewPii
+        ? a.candidate?.phone || null
+        : a.candidate?.phone
+        ? `****${String(a.candidate.phone).slice(-4)}`
+        : null,
       location: a.candidate?.location || null,
       experience: a.candidate?.total_experience || null,
       currentTitle: a.candidate?.current_title || null,
@@ -460,6 +473,8 @@ export async function recordJobActivity(params: {
   actorRole?: string | null;
   action: string;
   summary: string;
+  previousValue?: unknown;
+  newValue?: unknown;
   changes?: Record<string, unknown>;
 }) {
   await recordActivityLog({
@@ -471,6 +486,8 @@ export async function recordJobActivity(params: {
     entityType: 'Job',
     entityId: params.jobId,
     summary: params.summary,
+    previousValue: params.previousValue,
+    newValue: params.newValue,
     changes: params.changes,
   });
 }

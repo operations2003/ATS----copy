@@ -51,6 +51,8 @@ import {
 } from '../controllers/candidateDetailsController';
 
 import { protect, optionalProtect } from '../middleware/authMiddleware';
+import { requirePermission } from '../services/rbacService';
+import { exportCandidatesCsvController } from '../controllers/auditRbacController';
 
 const upload = createDocumentUpload({ maxFileSizeMb: 25, maxFiles: 50 });
 const ALLOWED_DETAIL_FILE_EXTS = new Set(['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp']);
@@ -69,9 +71,10 @@ const detailFileUpload = multer({
 
 const router = Router();
 
-// Retrieve all candidates in central candidate pool (scoped to organization)
-router.get('/', protect, getAllCandidates);
-router.post('/', protect, createCandidateManually);
+// Retrieve all candidates in central candidate pool (scoped to organization + RBAC)
+router.get('/export', protect, requirePermission('CANDIDATES.EXPORT'), exportCandidatesCsvController);
+router.get('/', protect, requirePermission('CANDIDATES.READ'), getAllCandidates);
+router.post('/', protect, requirePermission('CANDIDATES.CREATE'), createCandidateManually);
 
 // Safe duplicate candidate detection preview & cleanup (identity-verified, never name-only)
 router.get('/duplicates/preview', protect, previewDuplicateCandidates);
@@ -88,10 +91,10 @@ router.get('/:candidateId/submission-details', protect, getCandidateSubmissionDe
 router.post('/:candidateId/submission-details', protect, saveCandidateSubmissionDetails);
 
 // Bulk upload CVs directly to candidate pool
-router.post('/upload', protect, upload.any(), uploadCandidateCVs);
+router.post('/upload', protect, requirePermission('CANDIDATES.CREATE'), upload.any(), uploadCandidateCVs);
 // ── Durable Bulk CV Upload & Background Processing Routes (Talent Pool) ───────
-router.post('/batch', protect, createBulkBatch);
-router.post('/batch/:batchId/upload', protect, upload.any(), uploadFilesToBatch);
+router.post('/batch', protect, requirePermission('CANDIDATES.CREATE'), createBulkBatch);
+router.post('/batch/:batchId/upload', protect, requirePermission('CANDIDATES.CREATE'), upload.any(), uploadFilesToBatch);
 router.get('/batch/:batchId', protect, getBatchStatus);
 router.post('/batch/:batchId/items/:itemId/retry', protect, retryBatchItem);
 router.post('/batch/:batchId/retry-failed', protect, retryAllFailedInBatch);
@@ -131,19 +134,19 @@ router.get('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxCo
 router.post('/:candidateId/summary/docx', protect, downloadCandidateSummaryDocxController);
 
 // Single candidate profile, edit, documents, recruiter notes, CV upload/download & delete
-router.get('/:candidateId/profile', protect, getCandidateProfileFull);
-router.post('/:candidateId/documents', protect, detailFileUpload.any(), uploadCandidateDocument);
-router.get('/:candidateId/documents/:docId', protect, downloadCandidateDocument);
-router.delete('/:candidateId/documents/:docId', protect, deleteCandidateDocument);
-router.post('/:candidateId/notes', protect, createCandidateNote);
-router.patch('/:candidateId/notes/:noteId', protect, updateCandidateNote);
-router.delete('/:candidateId/notes/:noteId', protect, deleteCandidateNote);
-router.get('/:candidateId/cv', protect, downloadCandidateCv);
-router.post('/:candidateId/cv', protect, detailFileUpload.single('file'), uploadCandidateOriginalCv);
-router.get('/:candidateId', protect, getCandidateById);
-router.patch('/:candidateId', protect, updateCandidateProfile);
-router.put('/:candidateId', protect, updateCandidateProfile);
-router.patch('/:candidateId/decision', protect, updateCandidateDecision);
-router.delete('/:candidateId', protect, deleteCandidate);
+router.get('/:candidateId/profile', protect, requirePermission('CANDIDATES.READ'), getCandidateProfileFull);
+router.post('/:candidateId/documents', protect, requirePermission('CANDIDATES.EDIT'), detailFileUpload.any(), uploadCandidateDocument);
+router.get('/:candidateId/documents/:docId', protect, requirePermission('CANDIDATES.READ'), downloadCandidateDocument);
+router.delete('/:candidateId/documents/:docId', protect, requirePermission('CANDIDATES.DELETE'), deleteCandidateDocument);
+router.post('/:candidateId/notes', protect, requirePermission('CANDIDATES.EDIT'), createCandidateNote);
+router.patch('/:candidateId/notes/:noteId', protect, requirePermission('CANDIDATES.EDIT'), updateCandidateNote);
+router.delete('/:candidateId/notes/:noteId', protect, requirePermission('CANDIDATES.DELETE'), deleteCandidateNote);
+router.get('/:candidateId/cv', protect, requirePermission('CANDIDATES.DOWNLOAD_CV'), downloadCandidateCv);
+router.post('/:candidateId/cv', protect, requirePermission('CANDIDATES.EDIT'), detailFileUpload.single('file'), uploadCandidateOriginalCv);
+router.get('/:candidateId', protect, requirePermission('CANDIDATES.READ'), getCandidateById);
+router.patch('/:candidateId', protect, requirePermission('CANDIDATES.EDIT'), updateCandidateProfile);
+router.put('/:candidateId', protect, requirePermission('CANDIDATES.EDIT'), updateCandidateProfile);
+router.patch('/:candidateId/decision', protect, requirePermission('CANDIDATES.EDIT'), updateCandidateDecision);
+router.delete('/:candidateId', protect, requirePermission('CANDIDATES.DELETE'), deleteCandidate);
 
 export default router;

@@ -55,6 +55,15 @@ import {
   generateNextCandidateCode,
   parseNoticePeriodDays,
 } from './candidateDatabaseController';
+import { recordActivityLog } from '../services/activityHistoryService';
+import {
+  buildCandidateScopeWhere,
+  canAccessCandidateRecord,
+  canAccessJobRecord,
+  resolveAccessScope,
+  sanitizeCandidateForCaller,
+  userHasPermission,
+} from '../services/rbacService';
 
 export interface CandidateRecord extends CandidateParsedProfile {
   id: string;
@@ -582,12 +591,21 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
     const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '250'), 10) || 250, 1), 500);
     const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
+    const [scope, canViewPii] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+    ]);
+
     let dbQueryFailed = false;
     let totalCount = 0;
 
     try {
       const andConditions: any[] = [];
-      const poolWhere: any = {};
+      const poolWhere: any = { deletedAt: null };
+      const scopeWhere = buildCandidateScopeWhere(scope);
+      if (scopeWhere) {
+        andConditions.push(scopeWhere);
+      }
       if (!isSuperAdmin) {
         poolWhere.organizationId = buildOrgFilter(userOrgId);
       } else if (req.query.organizationId) {
@@ -749,7 +767,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
               }
             },
             applications: {
-              where: { status: { not: 'archived_orphan' } },
+              where: { deletedAt: null, status: { not: 'archived_orphan' } },
               orderBy: { updated_at: 'desc' as const },
               take: 10,
               select: {
@@ -788,8 +806,9 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     if (dbQueryFailed) {
       const filePool = loadPersistentPool(isSuperAdmin ? undefined : userOrgId);
       for (const c of filePool) {
+        if ((c as any).deletedAt) continue;
         if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-        if (!isSuperAdmin && !isClientAdmin && currentUserId && (c.uploadedBy || c.createdBy) !== currentUserId) continue;
+        if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
         if (!combinedMap.has(c.id)) {
           combinedMap.set(c.id, c);
         }
@@ -799,7 +818,9 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     if (!hasSpecificFilter && pageParam === 1) {
       for (const [, list] of CANDIDATE_STORE.entries()) {
         for (const c of list) {
+          if ((c as any).deletedAt) continue;
           if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
+          if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
           if (!combinedMap.has(c.id)) {
             combinedMap.set(c.id, c);
           }
@@ -807,7 +828,9 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       }
 
       for (const c of GLOBAL_CANDIDATES.values()) {
+        if ((c as any).deletedAt) continue;
         if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
+        if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
         if (!combinedMap.has(c.id)) {
           combinedMap.set(c.id, c);
         }
@@ -827,7 +850,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
-        resultList.push(c);
+        resultList.push(sanitizeCandidateForCaller(c, canViewPii));
       }
     }
 
@@ -867,28 +890,42 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
+    const [scope, canViewPii] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+    ]);
+
     // Verify job belongs to user's organization
     let checkJob: any = null;
     if (isJobUuid) {
-      checkJob = await prisma.job.findUnique({ where: { id: jobId }, select: { created_by: true, organizationId: true, user: { select: { role: true, email: true } } } });
+      checkJob = await prisma.job.findUnique({
+        where: { id: jobId },
+        select: {
+          created_by: true,
+          ownerId: true,
+          organizationId: true,
+          deletedAt: true,
+          recruiters: { select: { userId: true } },
+          user: { select: { role: true, email: true } },
+        },
+      });
     } else {
       checkJob = GLOBAL_JOB_STORE.get(jobId);
     }
 
     if (checkJob) {
+      if (checkJob.deletedAt) {
+        res.status(404).json({ error: `Job with ID "${jobId}" not found.` });
+        return;
+      }
       const jobOrg = checkJob.organizationId || 'org-tasknera';
       if (!isSuperAdmin && !isSameOrgOrInternalTasknera(jobOrg, userOrgId)) {
         res.status(403).json({ error: 'Forbidden: Access denied to other organization job candidates.' });
         return;
       }
-      if (!isSuperAdmin && !isClientAdmin) {
-        const jobOwner = checkJob.created_by || checkJob.createdBy;
-        const creatorRole = checkJob.user?.role;
-        const isCreatedByAdmin = creatorRole === 'SUPER_ADMIN' || creatorRole === 'CLIENT_ADMIN' || creatorRole === 'ADMIN' || checkJob.user?.email === 'operations@tasknera.com' || checkJob.user?.email === 'admin@gmail.com';
-        if (jobOwner && jobOwner !== currentUserId && !isCreatedByAdmin) {
-          res.status(403).json({ error: 'Forbidden: Access restricted to the requisition owner.' });
-          return;
-        }
+      if (!canAccessJobRecord(scope, checkJob)) {
+        res.status(403).json({ error: 'Forbidden: This job requisition is outside your assigned team or ownership scope.' });
+        return;
       }
     } else if (isJobUuid) {
       res.status(404).json({ error: `Job with ID "${jobId}" not found.` });
@@ -919,6 +956,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
         source: true,
         created_at: true,
         organizationId: true,
+        deletedAt: true,
         created_by: true,
         user: {
           select: { id: true, name: true, email: true }
@@ -974,11 +1012,11 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       const seenCandIds = new Set<string>();
 
       if (isJobUuid) {
-        const appWhere: any = { job_id: jobId };
-        const directWhere: any = { job_id: jobId };
+        const appWhere: any = { job_id: jobId, deletedAt: null, candidate: { deletedAt: null } };
+        const directWhere: any = { job_id: jobId, deletedAt: null };
         if (!isSuperAdmin) {
           directWhere.organizationId = jobOrgFilter;
-          appWhere.candidate = { organizationId: jobOrgFilter };
+          appWhere.candidate.organizationId = jobOrgFilter;
         }
 
         const [apps, directCands] = await Promise.all([
@@ -1034,7 +1072,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
 
       for (const ev of evalMatches) {
         const cand = (ev as any)?.candidate;
-        if (cand && cand.id && !seenCandIds.has(cand.id)) {
+        if (cand && cand.id && !cand.deletedAt && !seenCandIds.has(cand.id)) {
           seenCandIds.add(cand.id);
           combinedCands.push(cand);
         }
@@ -1386,7 +1424,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       parsedCount: enrichedList.filter(c => c.parsingStatus === 'PARSED').length,
       processingCount: enrichedList.filter(c => c.parsingStatus === 'PROCESSING' || c.parsingStatus === 'UPLOADED').length,
       failedCount: enrichedList.filter(c => c.parsingStatus === 'FAILED').length,
-      candidates: enrichedList
+      candidates: enrichedList.map((item) => sanitizeCandidateForCaller(item, canViewPii))
     });
   } catch (error: any) {
     console.error('Error fetching candidates:', error);
@@ -1406,20 +1444,32 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
     const callerRole = req.user?.role || 'MEMBER';
     const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user?.email?.toLowerCase().trim() === 'admin@gmail.com';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const [scope, canViewPii] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+    ]);
 
     // Check memory store
     const candidates = CANDIDATE_STORE.get(jobId);
     const candidate = candidates?.find(c => c.id === candidateId) || GLOBAL_CANDIDATES.get(candidateId);
 
     if (candidate) {
+      if ((candidate as any).deletedAt) {
+        res.status(404).json({ error: 'Candidate profile not found' });
+        return;
+      }
       if (!isSuperAdmin && (candidate.organizationId || 'org-tasknera') !== userOrgId) {
         res.status(403).json({ error: 'Forbidden: Candidate profile belongs to another organization.' });
+        return;
+      }
+      if (!canAccessCandidateRecord(scope, candidate as any)) {
+        res.status(403).json({ error: 'Forbidden: Candidate profile is outside your assigned records or team scope.' });
         return;
       }
       res.json({
         success: true,
         jobId,
-        candidate
+        candidate: sanitizeCandidateForCaller(candidate, canViewPii),
       });
       return;
     }
@@ -1438,16 +1488,29 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
             languages: true,
             projects: true,
             user: true,
+            job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+            applications: {
+              where: { deletedAt: null },
+              select: {
+                deletedAt: true,
+                assignedRecruiterId: true,
+                job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+              },
+            },
           }
         });
-        if (c) {
+        if (c && !c.deletedAt) {
           const candOrg = c.organizationId || (c as any).user?.organizationId || 'org-tasknera';
           if (!isSuperAdmin && candOrg !== userOrgId) {
             res.status(403).json({ error: 'Forbidden: Candidate profile belongs to another organization.' });
             return;
           }
+          if (!canAccessCandidateRecord(scope, c as any)) {
+            res.status(403).json({ error: 'Forbidden: Candidate profile is outside your assigned records or team scope.' });
+            return;
+          }
           const record = mapDbCandidateToRecord(c, jobId);
-          res.json({ success: true, jobId, candidate: record });
+          res.json({ success: true, jobId, candidate: sanitizeCandidateForCaller(record, canViewPii) });
           return;
         }
       } catch (e) {
@@ -3178,13 +3241,25 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     }
 
     // Check candidate ownership in DB, memory, or persistent pool
+    const scope = await resolveAccessScope(req.user);
     let existingCandidate: any = null;
     const isCandUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateId);
     if (isCandUuid) {
       try {
         existingCandidate = await prisma.candidate.findUnique({
           where: { id: candidateId },
-          include: { user: true }
+          include: {
+            user: true,
+            job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+            applications: {
+              where: { deletedAt: null },
+              select: {
+                deletedAt: true,
+                assignedRecruiterId: true,
+                job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+              },
+            },
+          }
         });
       } catch (err) {
         console.warn('[Delete Candidate] Prisma find error:', err);
@@ -3211,11 +3286,20 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
       existingCandidate = poolItems.find(c => c.id === candidateId);
     }
 
-    // If candidate exists, verify ownership
-    if (existingCandidate && !isSuperAdmin) {
+    if (existingCandidate?.deletedAt) {
+      res.status(404).json({ error: 'Candidate profile is already deleted.' });
+      return;
+    }
+
+    // If candidate exists, verify ownership & team/record scope
+    if (existingCandidate) {
       const candOrgId = existingCandidate.organizationId || existingCandidate.user?.organizationId || 'org-tasknera';
-      if (!isSameOrg(candOrgId, userOrgId)) {
+      if (!isSuperAdmin && !isSameOrg(candOrgId, userOrgId)) {
         res.status(403).json({ error: 'Unauthorized: Cannot delete candidate from another organization' });
+        return;
+      }
+      if (!canAccessCandidateRecord(scope, existingCandidate)) {
+        res.status(403).json({ error: 'Forbidden: Candidate profile is outside your assigned records or team scope.' });
         return;
       }
     }
@@ -3261,48 +3345,49 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
 
     const targetIdsArr = Array.from(dbTargetIds);
     const uuidTargets = targetIdsArr.filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+    const now = new Date();
+    const callerId = isUuid(req.user?.userId) ? req.user?.userId || null : null;
+    const deleteReason = String(req.body?.reason || req.query?.reason || 'Soft deleted by authorized user').trim() || null;
+
     if (uuidTargets.length > 0) {
-      // Explicitly delete ALL child and cross-reference records in parallel before deleting Candidate rows
+      // Soft-delete Candidate & child active operational records while preserving history/audit trails for recovery
       await Promise.all([
-        prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateProject.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
-        prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
-        prisma.candidateHiringActivity.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
-        prisma.bulkCvItem.updateMany({ where: { candidateId: { in: uuidTargets } }, data: { candidateId: null } }).catch(() => null),
-        prisma.evaluation.deleteMany({
-          where: {
-            OR: [
-              { candidateId: { in: uuidTargets } },
-              { candidateJobId: { in: uuidTargets } },
-              { candidateJobId: candidateId }
-            ]
-          }
+        prisma.candidate.updateMany({
+          where: { id: { in: uuidTargets }, deletedAt: null },
+          data: { deletedAt: now, deletedById: callerId, deleteReason },
+        }),
+        prisma.candidateApplication.updateMany({
+          where: { candidate_id: { in: uuidTargets }, deletedAt: null },
+          data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
         }).catch(() => null),
-        prisma.auditLog.deleteMany({
-          where: {
-            targetType: {
-              in: [
-                'CANDIDATE_SUBMISSION_DETAILS',
-                'CANDIDATE_RESUME',
-                'PIPELINE_CANDIDATE_STATE',
-                'CANDIDATE_DETAIL_FILE',
-                'INTERVIEW_ENTRY',
-                'INTERVIEW_OUTCOME',
-              ],
-            },
-            OR: uuidTargets.flatMap(tid => [
-              { targetId: tid },
-              { targetId: { startsWith: `${tid}::` } },
-            ])
-          }
+        prisma.task.updateMany({
+          where: { candidateId: { in: uuidTargets }, deletedAt: null },
+          data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
         }).catch(() => null),
       ]);
-      await prisma.candidate.deleteMany({ where: { id: { in: uuidTargets } } });
+
+      await recordActivityLog({
+        organizationId: existingCandidate?.organizationId || userOrgId,
+        actorId: callerId,
+        actorEmail: req.user?.email || null,
+        actorRole: req.user?.role || null,
+        action: 'CANDIDATE_SOFT_DELETED',
+        entityType: 'Candidate',
+        entityId: candidateId,
+        summary: `Soft-deleted candidate ${existingCandidate?.candidateCode || ''} (${existingCandidate?.name || candidateId})`.trim(),
+        previousValue: {
+          deletedAt: null,
+          name: existingCandidate?.name || null,
+          email: existingCandidate?.email || null,
+          phone: existingCandidate?.phone || null,
+        },
+        newValue: {
+          deletedAt: now.toISOString(),
+          deletedById: callerId,
+          deleteReason,
+          softDeletedIds: uuidTargets,
+        },
+      });
     }
 
     // 2. Delete from memory store (across all jobs and talent pool, including normalized filename duplicates)
@@ -3334,7 +3419,8 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
 
     res.json({
       success: true,
-      message: 'Candidate and CV deleted successfully from database and candidate pool',
+      softDeleted: true,
+      message: 'Candidate moved to archive/recovery bin cleanly (soft deleted with full audit trail)',
       candidateId,
       deletedIds: targetIdsArr
     });
@@ -3682,6 +3768,7 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
     const isSuperAdmin = String(user.role || '').toUpperCase() === 'SUPER_ADMIN';
     const userOrgId = user.organizationId || 'org-tasknera';
 
+    const scope = await resolveAccessScope(user);
     let dbCandidate: any = null;
     if (isUuid(candidateId)) {
       dbCandidate = await prisma.candidate.findUnique({
@@ -3700,6 +3787,17 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
           organizationId: true,
           file_hash: true,
           resume_file_url: true,
+          deletedAt: true,
+          created_by: true,
+          job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+          applications: {
+            where: { deletedAt: null },
+            select: {
+              deletedAt: true,
+              assignedRecruiterId: true,
+              job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+            },
+          },
           skills: { select: { skill: true } },
           experiences: {
             select: { title: true, company: true, duration: true, start_date: true, end_date: true, description: true },
@@ -3714,13 +3812,18 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
     const memCandidate = await findCandidateRecord(candidateId, jobId, isSuperAdmin ? undefined : userOrgId);
     const resolvedOrg = dbCandidate?.organizationId || memCandidate?.organizationId || 'org-tasknera';
 
-    if (!dbCandidate && !memCandidate) {
+    if ((!dbCandidate && !memCandidate) || dbCandidate?.deletedAt) {
       res.status(404).json({ error: 'Candidate not found' });
       return;
     }
 
     if (!isSuperAdmin && !isSameOrg(resolvedOrg, userOrgId)) {
       res.status(403).json({ error: 'Unauthorized: Cannot download CV from another organization' });
+      return;
+    }
+
+    if (!canAccessCandidateRecord(scope, (dbCandidate || memCandidate) as any)) {
+      res.status(403).json({ error: 'Forbidden: Candidate CV is outside your assigned records or team scope.' });
       return;
     }
 

@@ -72,6 +72,19 @@ export default function ApplicationDetailPage() {
   const [updateNote, setUpdateNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [evaluatingApp, setEvaluatingApp] = useState(false);
+  const [offerStatus, setOfferStatus] = useState('DRAFT');
+  const [offeredCtc, setOfferedCtc] = useState('');
+  const [offerDate, setOfferDate] = useState('');
+  const [expectedJoiningDate, setExpectedJoiningDate] = useState('');
+  const [actualJoiningDate, setActualJoiningDate] = useState('');
+  const [offerReason, setOfferReason] = useState('');
+  const [replacementPeriodDays, setReplacementPeriodDays] = useState('90');
+  const [replacementStatus, setReplacementStatus] = useState('');
+  const [invoiceStatus, setInvoiceStatus] = useState('NOT_APPLICABLE');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [invoiceAmount, setInvoiceAmount] = useState('');
+  const [offerNotes, setOfferNotes] = useState('');
+  const [savingOffer, setSavingOffer] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -98,6 +111,43 @@ export default function ApplicationDetailPage() {
         setSource(a.source || 'manual_assignment');
         setCurrentRound(a.currentRound || '');
         setRejectionReason(a.rejectionReason || '');
+        if (a.offerPlacement) {
+          setOfferStatus(a.offerPlacement.offerStatus || 'DRAFT');
+          setOfferedCtc(a.offerPlacement.offeredCtc || '');
+          setOfferDate(a.offerPlacement.offerDate ? String(a.offerPlacement.offerDate).slice(0, 10) : '');
+          setExpectedJoiningDate(
+            a.offerPlacement.expectedJoiningDate ? String(a.offerPlacement.expectedJoiningDate).slice(0, 10) : ''
+          );
+          setActualJoiningDate(
+            a.offerPlacement.actualJoiningDate ? String(a.offerPlacement.actualJoiningDate).slice(0, 10) : ''
+          );
+          setOfferReason(
+            a.offerPlacement.declineReason || a.offerPlacement.noShowReason || a.offerPlacement.dropoutReason || ''
+          );
+          setReplacementPeriodDays(
+            a.offerPlacement.replacementPeriodDays !== null && a.offerPlacement.replacementPeriodDays !== undefined
+              ? String(a.offerPlacement.replacementPeriodDays)
+              : '90'
+          );
+          setReplacementStatus(a.offerPlacement.replacementStatus || '');
+          setInvoiceStatus(a.offerPlacement.invoiceStatus || 'NOT_APPLICABLE');
+          setInvoiceNumber(a.offerPlacement.invoiceNumber || '');
+          setInvoiceAmount(a.offerPlacement.invoiceAmount || '');
+          setOfferNotes(a.offerPlacement.notes || '');
+        } else {
+          setOfferStatus('DRAFT');
+          setOfferedCtc('');
+          setOfferDate('');
+          setExpectedJoiningDate('');
+          setActualJoiningDate('');
+          setOfferReason('');
+          setReplacementPeriodDays('90');
+          setReplacementStatus('');
+          setInvoiceStatus('NOT_APPLICABLE');
+          setInvoiceNumber('');
+          setInvoiceAmount('');
+          setOfferNotes('');
+        }
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load application details');
@@ -144,6 +194,47 @@ export default function ApplicationDetailPage() {
       showToast(err?.message || 'Could not update application');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !data?.application?.id) return;
+    setSavingOffer(true);
+    try {
+      const payload: Record<string, any> = {
+        offerStatus,
+        offeredCtc: offeredCtc.trim() || null,
+        offerDate: offerDate || null,
+        expectedJoiningDate: expectedJoiningDate || null,
+        actualJoiningDate: actualJoiningDate || null,
+        replacementPeriodDays: replacementPeriodDays !== '' ? Number(replacementPeriodDays) : undefined,
+        ...(replacementStatus ? { replacementStatus } : {}),
+        invoiceStatus,
+        invoiceNumber: invoiceNumber.trim() || null,
+        invoiceAmount: invoiceAmount.trim() || null,
+        notes: offerNotes.trim() || null,
+      };
+      if (offerStatus === 'DECLINED' || offerStatus === 'WITHDRAWN') payload.declineReason = offerReason.trim() || null;
+      if (offerStatus === 'NO_SHOW') payload.noShowReason = offerReason.trim() || null;
+      if (offerStatus === 'DROPPED') payload.dropoutReason = offerReason.trim() || null;
+
+      await fetchApi(
+        `/api/applications/${encodeURIComponent(data.application.id)}/offer`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        authToken
+      );
+      showToast('Offer & joining status updated (follow-up triggers synced)');
+      await loadApplication();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not update offer details');
+    } finally {
+      setSavingOffer(false);
     }
   };
 
@@ -572,6 +663,212 @@ export default function ApplicationDetailPage() {
                     {saving ? 'Saving Updates...' : 'Save Application Update'}
                   </button>
                 </form>
+
+                {/* Offer & Placement Management (linked strictly to this application) */}
+                <form onSubmit={handleSaveOffer} className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm space-y-3.5">
+                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-bold text-slate-900">Offer &amp; Placement Tracker</h2>
+                        {app.offerPlacement?.placementCode && (
+                          <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                            {app.offerPlacement.placementCode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Accepting creates a joining task; Joined starts placement &amp; replacement tracking.
+                      </p>
+                    </div>
+                    <Link href="/offers" className="text-[11px] font-bold text-[#3563E9] hover:underline shrink-0">
+                      Console →
+                    </Link>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Offer Status</label>
+                      <select
+                        value={offerStatus}
+                        onChange={(e) => setOfferStatus(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-bold text-slate-900"
+                      >
+                        {['DRAFT', 'EXTENDED', 'ACCEPTED', 'DECLINED', 'WITHDRAWN', 'JOINED', 'NO_SHOW', 'DROPPED'].map((st) => (
+                          <option key={st} value={st}>{st.replace(/_/g, ' ')}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Offered CTC / Package</label>
+                      <input
+                        type="text"
+                        value={offeredCtc}
+                        onChange={(e) => setOfferedCtc(e.target.value)}
+                        placeholder="e.g. 16 LPA Fixed"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Offer Date</label>
+                      <input
+                        type="date"
+                        value={offerDate}
+                        onChange={(e) => setOfferDate(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Expected Join</label>
+                      <input
+                        type="date"
+                        value={expectedJoiningDate}
+                        onChange={(e) => setExpectedJoiningDate(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Actual Join</label>
+                      <input
+                        type="date"
+                        value={actualJoiningDate}
+                        onChange={(e) => setActualJoiningDate(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  {['DECLINED', 'WITHDRAWN', 'NO_SHOW', 'DROPPED'].includes(offerStatus) && (
+                    <div className="text-xs">
+                      <label className="block font-bold text-rose-700 mb-1">
+                        {offerStatus === 'NO_SHOW' ? 'No-Show Reason' : offerStatus === 'DROPPED' ? 'Dropout Reason' : 'Rejection Reason'}
+                      </label>
+                      <input
+                        type="text"
+                        value={offerReason}
+                        onChange={(e) => setOfferReason(e.target.value)}
+                        placeholder="Reason for offer decline / no-show / dropout..."
+                        className="w-full rounded-xl border border-rose-200 bg-rose-50/40 px-3 py-2"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Replacement (Days)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={730}
+                        value={replacementPeriodDays}
+                        onChange={(e) => setReplacementPeriodDays(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Replacement Status</label>
+                      <select
+                        value={replacementStatus}
+                        onChange={(e) => setReplacementStatus(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-semibold"
+                      >
+                        <option value="">Auto</option>
+                        <option value="NOT_APPLICABLE">Not Applicable</option>
+                        <option value="ACTIVE">Active</option>
+                        <option value="COMPLETED">Completed</option>
+                        <option value="REPLACEMENT_REQUESTED">Requested</option>
+                        <option value="REPLACED">Replaced</option>
+                        <option value="WAIVED">Waived</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Invoice Status</label>
+                      <select
+                        value={invoiceStatus}
+                        onChange={(e) => setInvoiceStatus(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 font-semibold"
+                      >
+                        <option value="NOT_APPLICABLE">N/A</option>
+                        <option value="PENDING">Pending</option>
+                        <option value="RAISED">Raised</option>
+                        <option value="PAID">Paid</option>
+                        <option value="OVERDUE">Overdue</option>
+                        <option value="CANCELLED">Cancelled</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Invoice #</label>
+                      <input
+                        type="text"
+                        value={invoiceNumber}
+                        onChange={(e) => setInvoiceNumber(e.target.value)}
+                        placeholder="INV-001"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Amount</label>
+                      <input
+                        type="text"
+                        value={invoiceAmount}
+                        onChange={(e) => setInvoiceAmount(e.target.value)}
+                        placeholder="1.5L INR"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingOffer}
+                    className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingOffer ? 'Saving Offer & Placement...' : 'Save Offer & Placement'}
+                  </button>
+                </form>
+
+                {/* Linked Follow-up Tasks */}
+                <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Follow-up Tasks ({Array.isArray(app.tasks) ? app.tasks.length : 0})
+                    </h2>
+                    <Link
+                      href={`/tasks?create=1&applicationId=${encodeURIComponent(app.id)}&candidateId=${encodeURIComponent(cand?.id || '')}&jobId=${encodeURIComponent(job?.id || '')}`}
+                      className="text-xs font-bold text-[#3563E9] hover:underline"
+                    >
+                      + Add Task
+                    </Link>
+                  </div>
+                  {!Array.isArray(app.tasks) || app.tasks.length === 0 ? (
+                    <p className="text-xs text-slate-400 italic">No follow-up tasks linked yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {app.tasks.map((tk: any) => (
+                        <Link
+                          key={tk.id}
+                          href="/tasks"
+                          className="block p-3 rounded-2xl bg-slate-50 hover:bg-blue-50/40 border border-slate-200 transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 truncate">{tk.title}</span>
+                            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-700 shrink-0">
+                              {tk.status}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-1">
+                            {tk.taskType?.replace(/_/g, ' ')} • {tk.dueAt ? `Due ${new Date(tk.dueAt).toLocaleDateString()}` : 'No due date'}
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
                 {/* Other Independent Applications for Same Candidate */}
                 <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm">

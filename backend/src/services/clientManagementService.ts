@@ -4,6 +4,7 @@ import { buildOrgFilter, isSameOrg, isUuid } from '../utils/orgUtils';
 import { recordActivityLog, recordApplicationEvent } from './activityHistoryService';
 import { normalizeToApplicationStage } from './applicationService';
 import { transitionApplicationStage } from './pipelineService';
+import { triggerTaskForStageTransition } from './taskService';
 
 export interface ClientContactPerson {
   id: string;
@@ -220,20 +221,28 @@ export async function resolveAuthorizedClient(
       .catch(() => null);
   }
 
-  if (!found) return { client: null, forbidden: false };
+  if (!found || found.deletedAt) return { client: null, forbidden: false };
   if (!isSuperAdmin && !isSameOrg(found.organizationId, callerOrg)) {
     return { client: null, forbidden: true };
   }
   return { client: found, forbidden: false };
 }
 
-export async function buildClientDetailsPayload(client: any, callerOrg: string, isSuperAdmin: boolean) {
+export async function buildClientDetailsPayload(
+  client: any,
+  callerOrg: string,
+  isSuperAdmin: boolean,
+  options?: { canViewSensitivePii?: boolean; canViewCommercials?: boolean }
+) {
+  const canViewPii = options?.canViewSensitivePii !== false;
+  const canViewCommercials = options?.canViewCommercials !== false;
   const orgFilter = isSuperAdmin ? undefined : buildOrgFilter(client.organizationId || callerOrg);
 
   // Fetch all Jobs linked by clientId or matching client name in org
   const jobs = await prisma.job.findMany({
     where: {
       ...(orgFilter ? { organizationId: orgFilter } : {}),
+      deletedAt: null,
       OR: [
         { clientId: client.id },
         { client: { equals: client.name, mode: 'insensitive' } },
@@ -256,6 +265,7 @@ export async function buildClientDetailsPayload(client: any, callerOrg: string, 
       ? prisma.candidateApplication.findMany({
           where: {
             job_id: { in: jobIds },
+            deletedAt: null,
             status: { not: 'archived_orphan' },
           },
           include: {
@@ -340,8 +350,8 @@ export async function buildClientDetailsPayload(client: any, callerOrg: string, 
       candidateId: sub.candidateId,
       candidateCode: sub.candidate?.candidateCode || null,
       candidateName: sub.candidateName || sub.candidate?.name || 'Candidate',
-      candidateEmail: sub.email || sub.candidate?.email || '',
-      candidatePhone: sub.contactNumber || sub.candidate?.phone || '',
+      candidateEmail: canViewPii ? (sub.email || sub.candidate?.email || '') : (sub.email || sub.candidate?.email ? '***' : ''),
+      candidatePhone: canViewPii ? (sub.contactNumber || sub.candidate?.phone || '') : (sub.contactNumber || sub.candidate?.phone ? '****' : ''),
       jobId: sub.jobId || sub.job?.id || null,
       jobCode: sub.job?.jobCode || null,
       jobTitle: sub.jobTitle || sub.job?.position || 'Position',
@@ -713,6 +723,21 @@ export async function createClientSubmissionAndSync(params: {
     changes: { clientId: params.client.id, applicationId, candidateId: candidate.id, jobId: job.id },
   }).catch(() => null);
 
+  await triggerTaskForStageTransition({
+    targetStage: ApplicationStage.SUBMITTED_TO_CLIENT,
+    applicationId,
+    candidateId: candidate.id,
+    jobId: job.id,
+    submissionId: submission.id,
+    organizationId: params.organizationId,
+    actor: {
+      userId: params.actor.userId,
+      email: params.actor.email,
+      role: params.actor.role,
+      organizationId: params.organizationId,
+    },
+  }).catch(() => null);
+
   return submission;
 }
 
@@ -803,6 +828,20 @@ export async function recordClientFeedbackAndSync(params: {
         },
         reason: cleanRejReason || cleanComments || `Client response: ${decisionUpper}`,
       });
+    } else if (decisionUpper === 'SELECTED') {
+      await triggerTaskForStageTransition({
+        targetStage: ApplicationStage.SELECTED,
+        applicationId: resolvedAppId,
+        candidateId: params.candidateId,
+        jobId: params.jobId,
+        organizationId: params.organizationId,
+        actor: {
+          userId: params.actor.userId,
+          email: params.actor.email,
+          role: params.actor.role,
+          organizationId: params.organizationId,
+        },
+      }).catch(() => null);
     }
   }
 

@@ -20,7 +20,13 @@ import {
   syncCandidateChildRelations,
   loadResumeBinary,
 } from '../services/candidateLifecycleService';
-import { recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
+import { computeRecordDiff, recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
+import {
+  canAccessCandidateRecord,
+  resolveAccessScope,
+  sanitizeCandidateForCaller,
+  userHasPermission,
+} from '../services/rbacService';
 import { generateNextApplicationCode } from '../services/applicationService';
 import {
   evaluateAndEnrichCandidateRecord,
@@ -140,8 +146,21 @@ async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest,
     res.status(400).json({ error: 'Invalid candidate ID' });
     return null;
   }
-  const candidate = await prisma.candidate.findUnique({ where: { id: candidateId } });
-  if (!candidate) {
+  const candidate = await prisma.candidate.findUnique({
+    where: { id: candidateId },
+    include: {
+      applications: {
+        where: { deletedAt: null },
+        select: {
+          deletedAt: true,
+          assignedRecruiterId: true,
+          job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+        },
+      },
+      job: { select: { created_by: true, ownerId: true, recruiters: { select: { userId: true } } } },
+    },
+  });
+  if (!candidate || candidate.deletedAt) {
     res.status(404).json({ error: 'Candidate profile not found' });
     return null;
   }
@@ -149,6 +168,11 @@ async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest,
   const candOrg = candidate.organizationId || 'org-tasknera';
   if (!isSuperAdminUser(req.user) && !isSameOrg(candOrg, callerOrg)) {
     res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
+    return null;
+  }
+  const scope = await resolveAccessScope(req.user);
+  if (!canAccessCandidateRecord(scope, candidate)) {
+    res.status(403).json({ error: 'Forbidden: This candidate profile is outside your assigned records or team scope.' });
     return null;
   }
   return candidate;
@@ -333,9 +357,19 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       actorEmail: req.user?.email || null,
       actorRole: req.user?.role || null,
       action: 'CANDIDATE_CREATED_MANUALLY',
-      entityType: 'CANDIDATE',
+      entityType: 'Candidate',
       entityId: created.id,
       summary: `Created candidate ${candidateCode} (${name})`,
+      previousValue: null,
+      newValue: {
+        candidateCode,
+        name,
+        email: normEmail,
+        phone: phoneRaw || null,
+        location,
+        source,
+        targetJobId,
+      },
       changes: { source, targetJobId, skillsCount: skills.length },
     });
 
@@ -474,9 +508,9 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
       }
     }
 
-    res.json({
-      success: true,
-      candidate: {
+    const canViewPii = await userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII');
+    const sanitizedCandidate = sanitizeCandidateForCaller(
+      {
         ...mapped,
         candidateCode: candFull.candidateCode || null,
         currentCtc: candFull.currentCtc || null,
@@ -488,7 +522,13 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
         hasOriginalCvBinary: Boolean(resumeCheck?.buffer),
         originalCvFileName: resumeCheck?.fileName || candFull.resume_file_url || null,
       },
-      applications: candFull.applications || [],
+      canViewPii
+    );
+
+    res.json({
+      success: true,
+      candidate: sanitizedCandidate,
+      applications: (candFull.applications || []).filter((a: any) => !a.deletedAt),
       evaluations: candFull.evaluations || [],
       documents: [...(candFull.documents || []), ...legacyDetailFiles],
       notes: candFull.notes || [],
@@ -612,15 +652,52 @@ export const updateCandidateProfile = async (req: AuthRequest, res: Response): P
       }
     }
 
+    const diff = computeRecordDiff(
+      {
+        name: existing.name,
+        email: existing.email,
+        phone: existing.phone,
+        location: existing.location,
+        total_experience: existing.total_experience,
+        relevant_experience: existing.relevant_experience,
+        current_title: existing.current_title,
+        current_company: existing.current_company,
+        currentCtc: existing.currentCtc,
+        expectedCtc: existing.expectedCtc,
+        noticePeriod: existing.noticePeriod,
+        source: existing.source,
+        linkedinUrl: existing.linkedinUrl,
+        isBlacklisted: existing.isBlacklisted,
+      },
+      {
+        name: updated.name,
+        email: updated.email,
+        phone: updated.phone,
+        location: updated.location,
+        total_experience: updated.total_experience,
+        relevant_experience: updated.relevant_experience,
+        current_title: updated.current_title,
+        current_company: updated.current_company,
+        currentCtc: updated.currentCtc,
+        expectedCtc: updated.expectedCtc,
+        noticePeriod: updated.noticePeriod,
+        source: updated.source,
+        linkedinUrl: updated.linkedinUrl,
+        isBlacklisted: updated.isBlacklisted,
+      }
+    );
+
     await recordActivityLog({
       organizationId: (await resolveAuditOrgId(prisma, orgId)) || orgId,
       actorId: isUuid(req.user?.userId) ? req.user?.userId : null,
       actorEmail: req.user?.email || null,
       actorRole: req.user?.role || null,
       action: 'CANDIDATE_UPDATED',
-      entityType: 'CANDIDATE',
+      entityType: 'Candidate',
       entityId: candidateId,
       summary: `Updated candidate profile ${candidateCode} (${updated.name})`,
+      previousValue: diff.previousValue,
+      newValue: diff.newValue,
       changes: { updatedFields: Object.keys(body || {}) },
     });
 
@@ -636,9 +713,13 @@ export const updateCandidateProfile = async (req: AuthRequest, res: Response): P
       },
     });
 
+    const canViewPii = await userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII');
     res.json({
       success: true,
-      candidate: mapDbCandidateToRecord(refreshed || updated, updated.job_id || 'pool'),
+      candidate: sanitizeCandidateForCaller(
+        mapDbCandidateToRecord(refreshed || updated, updated.job_id || 'pool'),
+        canViewPii
+      ),
     });
   } catch (err: any) {
     console.error('[Update Candidate Profile Error]:', err);

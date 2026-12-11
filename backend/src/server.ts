@@ -14,6 +14,9 @@ import clientPortalRoutes from './routes/clientPortalRoutes';
 import clientRoutes from './routes/clientRoutes';
 import workspaceRoutes from './routes/workspaceRoutes';
 import applicationRoutes from './routes/applicationRoutes';
+import taskRoutes from './routes/taskRoutes';
+import offerRoutes from './routes/offerRoutes';
+import auditRoutes from './routes/auditRoutes';
 import {
   securityHeadersMiddleware,
   globalErrorHandler,
@@ -124,6 +127,12 @@ app.use('/api/client-portals', clientPortalRoutes);
 app.use('/client-portals', clientPortalRoutes);
 app.use('/api/clients', clientRoutes);
 app.use('/clients', clientRoutes);
+app.use('/api/tasks', taskRoutes);
+app.use('/tasks', taskRoutes);
+app.use('/api/offers', offerRoutes);
+app.use('/offers', offerRoutes);
+app.use('/api/audit', auditRoutes);
+app.use('/audit', auditRoutes);
 app.use('/api', workspaceRoutes);
 
 // Evaluation Endpoints (Secured by database-level ownership)

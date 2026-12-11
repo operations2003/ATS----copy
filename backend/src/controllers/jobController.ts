@@ -40,6 +40,12 @@ import {
   syncJobRecruiters,
   syncSkillRequirementsOnJob,
 } from "../services/jobManagementService";
+import { computeRecordDiff } from "../services/activityHistoryService";
+import {
+  canAccessJobRecord,
+  resolveAccessScope,
+  userHasPermission,
+} from "../services/rbacService";
 
 // Standard 36-character UUID format regex
 const UUID_REGEX =
@@ -1261,7 +1267,7 @@ export const getAllJobs = async (
   try {
     const { status, client, search } = req.query;
 
-    const whereClause: any = {};
+    const whereClause: any = { deletedAt: null };
 
     if (status && typeof status === "string") {
       whereClause.status = status.toLowerCase().trim();
@@ -1292,8 +1298,7 @@ export const getAllJobs = async (
 
     const callerRole = req.user.role || "MEMBER";
     const isSuperAdmin = callerRole === "SUPER_ADMIN";
-    const isClientAdmin =
-      callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN";
+    const scope = await resolveAccessScope(req.user);
 
     // Strictly scope by tenant organization (supporting TaskNera internal org alias)
     if (!isSuperAdmin) {
@@ -1302,21 +1307,36 @@ export const getAllJobs = async (
       whereClause.organizationId = buildOrgFilter(String(req.query.organizationId));
     }
 
-    // Recruiters see jobs they created, own, are assigned to via JobRecruiter, plus admin JDs in org
-    if (!isSuperAdmin && !isClientAdmin) {
-      whereClause.AND = [
-        ...(whereClause.AND || []),
-        {
-          OR: [
-            { created_by: req.user.userId },
-            { ownerId: req.user.userId },
-            { recruiters: { some: { userId: req.user.userId, isActive: true } } },
-            {
-              user: { role: { in: ["SUPER_ADMIN", "CLIENT_ADMIN", "ADMIN"] } },
-            },
-          ],
-        },
-      ];
+    // Scope jobs by RBAC tier:
+    // - Admin: org-wide
+    // - Manager / Team Lead: monitored teams + own + unassigned/admin JDs
+    // - Recruiter: only created, owned, or assigned via JobRecruiter
+    if (!scope.isAdmin) {
+      const scopedIds = Array.from(scope.teamUserIds).filter((id) => UUID_REGEX.test(id));
+      if (scope.isRecruiter) {
+        whereClause.AND = [
+          ...(whereClause.AND || []),
+          {
+            OR: [
+              { created_by: scope.userId },
+              { ownerId: scope.userId },
+              { recruiters: { some: { userId: scope.userId, isActive: true } } },
+            ],
+          },
+        ];
+      } else if (scopedIds.length > 0) {
+        whereClause.AND = [
+          ...(whereClause.AND || []),
+          {
+            OR: [
+              { created_by: { in: scopedIds } },
+              { ownerId: { in: scopedIds } },
+              { recruiters: { some: { userId: { in: scopedIds }, isActive: true } } },
+              { user: { role: { in: ["SUPER_ADMIN", "CLIENT_ADMIN", "ADMIN"] } } },
+            ],
+          },
+        ];
+      }
     }
 
     const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '200'), 10) || 200, 1), 500);
@@ -1603,14 +1623,8 @@ export const getAllJobs = async (
           if (!isSameOrg(jobOrg, req.user.organizationId)) {
             continue;
           }
-          if (!isClientAdmin) {
-            const jobOwner = gJob.created_by || gJob.createdBy;
-            if (
-              !jobOwner ||
-              (jobOwner !== req.user.userId && jobOwner !== req.user.id)
-            ) {
-              continue;
-            }
+          if (!canAccessJobRecord(scope, gJob)) {
+            continue;
           }
         }
 
@@ -1898,9 +1912,13 @@ export const getJobById = async (
       });
 
       if (job) {
+        if ((job as any).deletedAt) {
+          res.status(404).json({ error: `Job with ID "${jobId}" not found` });
+          return;
+        }
         // Enforce Multi-Tenancy & RBAC (including assigned JobRecruiters)
         const jobOrg = job.organizationId || "org-tasknera";
-        const isAssignedRecruiter = Array.isArray(job.recruiters) && job.recruiters.some((r: any) => r.userId === req.user?.userId && r.isActive);
+        const scope = await resolveAccessScope(req.user);
         if (!isSuperAdmin) {
           if (!isSameOrg(jobOrg, userOrgId)) {
             res.status(403).json({
@@ -1909,21 +1927,12 @@ export const getJobById = async (
             });
             return;
           }
-          if (!isClientAdmin && job.created_by !== req.user?.userId && job.ownerId !== req.user?.userId && !isAssignedRecruiter) {
-            const creatorRole = job.user?.role;
-            const isCreatedByAdmin =
-              creatorRole === "SUPER_ADMIN" ||
-              creatorRole === "CLIENT_ADMIN" ||
-              creatorRole === "ADMIN" ||
-              job.user?.email === "operations@tasknera.com" ||
-              job.user?.email === "admin@gmail.com";
-            if (!isCreatedByAdmin) {
-              res.status(403).json({
-                error:
-                  "Forbidden: You do not have permission to view this requisition.",
-              });
-              return;
-            }
+          if (!canAccessJobRecord(scope, job as any)) {
+            res.status(403).json({
+              error:
+                "Forbidden: You do not have permission to view this requisition.",
+            });
+            return;
           }
         }
 
@@ -2313,6 +2322,7 @@ export const updateJob = async (
     const isAssignedRecruiter = (existingJob.recruiters || []).some(
       (r) => r.userId === req.user?.userId && r.isActive,
     );
+    const scope = await resolveAccessScope(req.user);
     if (!isSuperAdmin) {
       if (!isSameOrg(jobOrg, userOrgId)) {
         res.status(403).json({
@@ -2321,12 +2331,7 @@ export const updateJob = async (
         });
         return;
       }
-      if (
-        !isClientAdmin &&
-        existingJob.created_by !== req.user?.userId &&
-        existingJob.ownerId !== req.user?.userId &&
-        !isAssignedRecruiter
-      ) {
+      if (!canAccessJobRecord(scope, existingJob as any)) {
         res.status(403).json({
           error: "Forbidden: You can only edit requisitions owned or assigned to you.",
         });
@@ -2453,6 +2458,31 @@ export const updateJob = async (
       });
     }
 
+    const jobDiff = computeRecordDiff(
+      {
+        client: existingJob.client,
+        position: existingJob.position,
+        status: existingJob.status,
+        openingsCount: existingJob.openingsCount,
+        priority: existingJob.priority,
+        location: existingJob.location,
+        work_mode: existingJob.work_mode,
+        salary: existingJob.salary,
+        ownerId: existingJob.ownerId,
+      },
+      {
+        client: updatedJob.client,
+        position: updatedJob.position,
+        status: updatedJob.status,
+        openingsCount: updatedJob.openingsCount,
+        priority: updatedJob.priority,
+        location: updatedJob.location,
+        work_mode: updatedJob.work_mode,
+        salary: updatedJob.salary,
+        ownerId: updatedJob.ownerId,
+      }
+    );
+
     await recordJobActivity({
       organizationId: jobOrg,
       jobId,
@@ -2461,6 +2491,8 @@ export const updateJob = async (
       actorRole: req.user?.role,
       action: status !== undefined && existingJob.status !== updateData.status ? `JOB_STATUS_${String(updateData.status).toUpperCase()}` : "UPDATE_JOB",
       summary: `Updated requisition ${updatedJob.jobCode || updatedJob.position}`,
+      previousValue: jobDiff.previousValue,
+      newValue: jobDiff.newValue,
       changes: updateData,
     });
 
@@ -2518,11 +2550,12 @@ export const deleteJob = async (
       },
     });
 
-    if (!existingJob) {
+    if (!existingJob || existingJob.deletedAt) {
       res.status(404).json({ error: `Job with ID "${jobId}" not found` });
       return;
     }
     const jobOrg = existingJob.organizationId || "org-tasknera";
+    const scope = await resolveAccessScope(req.user);
 
     // Enforce Tenant Isolation & RBAC
     if (!isSuperAdmin) {
@@ -2533,9 +2566,9 @@ export const deleteJob = async (
         });
         return;
       }
-      if (!isClientAdmin && existingJob.created_by !== req.user?.userId) {
+      if (!canAccessJobRecord(scope, existingJob as any)) {
         res.status(403).json({
-          error: "Forbidden: You can only delete requisitions created by you.",
+          error: "Forbidden: You can only delete requisitions within your ownership or team scope.",
         });
         return;
       }
@@ -2586,8 +2619,52 @@ export const deleteJob = async (
     // Note: If hasBeenEvaluated is false (0 CVs uploaded/evaluated), markJdAsConsumed is NOT called.
     // Deleting the empty JD leaves the consumed JD counter untouched (it does not increase).
 
-    // Delete job-scoped relations without deleting shared/pool Candidate records
-    await cascadeDeleteJobsFromDb([jobId]);
+    // Soft-delete Job & child active applications/tasks instead of destroying records so Admin can audit & restore
+    const now = new Date();
+    const callerId = UUID_REGEX.test(String(req.user?.userId)) ? req.user?.userId || null : null;
+    const deleteReason = String(req.body?.reason || req.query?.reason || 'Soft deleted by authorized user').trim() || null;
+
+    await Promise.all([
+      prisma.job.update({
+        where: { id: jobId },
+        data: {
+          deletedAt: now,
+          deletedById: callerId,
+          deleteReason,
+          status: 'deleted',
+        },
+      }),
+      prisma.candidateApplication.updateMany({
+        where: { job_id: jobId, deletedAt: null },
+        data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent job soft-deleted' },
+      }).catch(() => null),
+      prisma.task.updateMany({
+        where: { jobId, deletedAt: null },
+        data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent job soft-deleted' },
+      }).catch(() => null),
+    ]);
+
+    await recordJobActivity({
+      organizationId: jobOrg,
+      jobId,
+      actorId: callerId,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'JOB_SOFT_DELETED',
+      summary: `Soft-deleted requisition ${existingJob.jobCode || existingJob.position}`,
+      previousValue: {
+        deletedAt: null,
+        status: existingJob.status,
+        position: existingJob.position,
+        client: existingJob.client,
+      },
+      newValue: {
+        deletedAt: now.toISOString(),
+        deletedById: callerId,
+        deleteReason,
+        status: 'deleted',
+      },
+    });
 
     // Clean up matching Client Portal JD entry so getAllJobs doesn't resurrect it
     await removeJobFromClientPortals(jobId);
@@ -2602,7 +2679,8 @@ export const deleteJob = async (
 
     res.status(200).json({
       success: true,
-      message: "Job deleted successfully",
+      softDeleted: true,
+      message: "Job moved to archive/recovery bin cleanly (soft deleted)",
     });
   } catch (error: any) {
     console.error("Delete Job Error:", error);
@@ -2898,18 +2976,18 @@ export const patchJobStatusController = async (
       where: { id: jobId },
       include: { recruiters: true },
     });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: `Job "${jobId}" not found.` });
       return;
     }
     const jobOrg = existing.organizationId || "org-tasknera";
-    const isAssigned = (existing.recruiters || []).some((r) => r.userId === req.user?.userId && r.isActive);
+    const scope = await resolveAccessScope(req.user);
     if (!isSuperAdmin) {
       if (!isSameOrg(jobOrg, userOrgId)) {
         res.status(403).json({ error: "Forbidden: Cross-organization job modification blocked." });
         return;
       }
-      if (!isClientAdmin && existing.created_by !== req.user?.userId && existing.ownerId !== req.user?.userId && !isAssigned) {
+      if (!canAccessJobRecord(scope, existing as any)) {
         res.status(403).json({ error: "Forbidden: Insufficient permission to change job status." });
         return;
       }
@@ -2939,6 +3017,8 @@ export const patchJobStatusController = async (
       actorRole: req.user?.role,
       action: `JOB_STATUS_${rawStatus.toUpperCase()}`,
       summary: `Changed status of ${existing.jobCode || existing.position} from "${existing.status}" to "${rawStatus}"`,
+      previousValue: { status: existing.status, pausedAt: existing.pausedAt, closedAt: existing.closedAt },
+      newValue: { status: updated.status, pausedAt: updated.pausedAt, closedAt: updated.closedAt },
       changes: { fromStatus: existing.status, toStatus: rawStatus },
     });
 
@@ -3137,22 +3217,22 @@ export const assignJobRecruitersController = async (
     }
     const job = await prisma.job.findUnique({
       where: { id: jobId },
-      select: { id: true, organizationId: true, position: true, jobCode: true, ownerId: true, created_by: true },
+      select: { id: true, organizationId: true, position: true, jobCode: true, ownerId: true, created_by: true, deletedAt: true },
     });
-    if (!job) {
+    if (!job || job.deletedAt) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
     const jobOrg = job.organizationId || "org-tasknera";
     const callerRole = req.user?.role || "MEMBER";
     const isSuperAdmin = callerRole === "SUPER_ADMIN";
-    const isClientAdmin = callerRole === "CLIENT_ADMIN" || callerRole === "ADMIN" || callerRole === "TEAM_LEADER";
+    const scope = await resolveAccessScope(req.user);
     if (!isSuperAdmin && !isSameOrg(jobOrg, req.user?.organizationId)) {
       res.status(403).json({ error: "Forbidden: Cross-organization access denied." });
       return;
     }
-    if (!isSuperAdmin && !isClientAdmin && job.created_by !== req.user?.userId && job.ownerId !== req.user?.userId) {
-      res.status(403).json({ error: "Forbidden: Only Administrators, Team Leaders, or Job Owners can reassign recruiters." });
+    if (!isSuperAdmin && !scope.isAdmin && !scope.isManager && !scope.isTeamLead && job.created_by !== req.user?.userId && job.ownerId !== req.user?.userId) {
+      res.status(403).json({ error: "Forbidden: Only Administrators, Managers, Team Leaders, or Job Owners can reassign recruiters." });
       return;
     }
 

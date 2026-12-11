@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { verifyJwtToken } from '../utils/jwtUtils';
 
-export type UserRole = 'SUPER_ADMIN' | 'CLIENT_ADMIN' | 'RECRUITER' | 'ADMIN' | 'MEMBER' | 'TEAM_LEADER';
+export type UserRole = 'SUPER_ADMIN' | 'CLIENT_ADMIN' | 'MANAGER' | 'TEAM_LEADER' | 'RECRUITER' | 'ADMIN' | 'MEMBER';
 
 const INTERNAL_ORG_IDS = ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c'];
 
@@ -11,7 +11,11 @@ export interface AuthRequest extends Request {
     userId: string;
     id?: string;
     email: string;
+    name?: string | null;
     role?: UserRole;
+    team?: string | null;
+    assignedTeams?: string[];
+    managerId?: string | null;
     organizationId?: string;
     allowJdUpload?: boolean;
     createdAt?: Date | string;
@@ -30,7 +34,11 @@ interface CachedAuthIdentity {
   expiresAt: number;
   userId: string;
   email: string;
+  name?: string | null;
   role: UserRole;
+  team?: string | null;
+  assignedTeams: string[];
+  managerId?: string | null;
   organizationId: string;
   allowJdUpload: boolean;
   createdAt?: Date | string;
@@ -95,7 +103,11 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
         userId: cached.userId,
         id: cached.userId,
         email: cached.email,
+        name: cached.name,
         role: cached.role,
+        team: cached.team,
+        assignedTeams: cached.assignedTeams,
+        managerId: cached.managerId,
         organizationId: cached.organizationId,
         allowJdUpload: cached.allowJdUpload,
         createdAt: cached.createdAt,
@@ -120,6 +132,9 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
         email: true,
         name: true,
         role: true,
+        team: true,
+        assignedTeams: true,
+        managerId: true,
         isActive: true,
         organizationId: true,
         allowJdUpload: true,
@@ -170,7 +185,11 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
       expiresAt: now + AUTH_CACHE_TTL_MS,
       userId: dbUser.id,
       email: dbUser.email,
+      name: dbUser.name,
       role: userRole,
+      team: dbUser.team || 'General',
+      assignedTeams: Array.isArray((dbUser as any).assignedTeams) ? (dbUser as any).assignedTeams : [],
+      managerId: (dbUser as any).managerId || null,
       organizationId: orgId,
       allowJdUpload,
       createdAt: dbUser.createdAt,
@@ -191,7 +210,11 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
       userId: dbUser.id,
       id: dbUser.id,
       email: dbUser.email,
+      name: dbUser.name,
       role: userRole,
+      team: dbUser.team || 'General',
+      assignedTeams: Array.isArray((dbUser as any).assignedTeams) ? (dbUser as any).assignedTeams : [],
+      managerId: (dbUser as any).managerId || null,
       organizationId: orgId,
       allowJdUpload,
       createdAt: dbUser.createdAt,

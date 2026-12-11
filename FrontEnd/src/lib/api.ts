@@ -6,7 +6,17 @@ export function getApiBaseUrl(): string {
 
 const API_BASE_URL = getApiBaseUrl();
 
-export type UserRole = 'SUPER_ADMIN' | 'CLIENT_ADMIN' | 'RECRUITER' | 'ADMIN' | 'MEMBER' | 'TEAM_LEADER' | 'USER' | 'TEAM_LEAD' | 'RECRUITER_MEMBER';
+export type UserRole =
+  | 'SUPER_ADMIN'
+  | 'CLIENT_ADMIN'
+  | 'ADMIN'
+  | 'MANAGER'
+  | 'TEAM_LEADER'
+  | 'TEAM_LEAD'
+  | 'RECRUITER'
+  | 'MEMBER'
+  | 'USER'
+  | 'RECRUITER_MEMBER';
 
 export interface SubscriptionStatus {
   isSubscribed: boolean;
@@ -26,6 +36,9 @@ export interface User {
   organizationId?: string;
   avatarUrl?: string | null;
   teamName?: string;
+  team?: string | null;
+  assignedTeams?: string[];
+  managerId?: string | null;
   createdAt?: string;
   updatedAt?: string;
   password?: string;

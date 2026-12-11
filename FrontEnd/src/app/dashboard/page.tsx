@@ -6,6 +6,7 @@ import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
+import HireIqDashboardAnalytics from '@/components/analytics/HireIqDashboardAnalytics';
 import { computeComprehensiveMatchScore } from '@/utils/requirementUtils';
 import { atsStore } from '@/lib/atsStore';
 import {
@@ -835,26 +836,20 @@ export default function DashboardPage() {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 pb-16 flex-1 w-full">
 
-        {/* Clean, Simple Header */}
-        <div className="mb-6">
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Hiring Dashboard</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Welcome back, {user?.name || user?.email?.split('@')[0] || 'Recruiter'}. Track open positions and candidate matches.
-          </p>
+        <div className="mb-10">
+          <HireIqDashboardAnalytics
+            heading="Hiring Dashboard"
+            subtitle={`Welcome back, ${user?.name || user?.email?.split('@')[0] || 'Recruiter'}. Real-time database operational queue, funnel conversion, team performance, and MIS exports.`}
+            showReportsLink={true}
+          />
         </div>
 
-        {/* Performance Stats Grid (Transferred from Reports) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 sm:gap-4 mb-8">
-          {stats.map((s, i) => (
-            <div key={i} className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs transition-all hover:shadow-sm">
-              <div className={`text-2xl sm:text-3xl font-black mb-1 ${s.color}`}>{s.value}</div>
-              <div className="text-slate-800 text-xs font-bold">{s.label}</div>
-              <div className="text-slate-500 text-[11px] mt-0.5">{s.sub}</div>
-            </div>
-          ))}
+        {/* Evaluation Score & Volume Trend Charts */}
+        <div className="mb-4">
+          <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-600">
+            Evaluation Trends &amp; Score Distribution
+          </h2>
         </div>
-
-        {/* Dashboard analytics */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-8">
           <section className="min-w-0 overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-5 py-4">

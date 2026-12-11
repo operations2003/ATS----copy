@@ -3,7 +3,8 @@ import { AuthRequest } from '../middleware/authMiddleware';
 import prisma from '../config/prisma';
 import { buildOrgFilter, isSuperAdminUser, isUuid } from '../utils/orgUtils';
 import { isAdminUser } from './clientPortalController';
-import { recordActivityLog } from '../services/activityHistoryService';
+import { computeRecordDiff, recordActivityLog } from '../services/activityHistoryService';
+import { userHasPermission } from '../services/rbacService';
 import {
   buildClientDetailsPayload,
   createClientSubmissionAndSync,
@@ -34,34 +35,39 @@ export const listClientsController = async (req: AuthRequest, res: Response): Pr
     const search = String(req.query.search || '').trim().toLowerCase();
     const statusFilter = String(req.query.status || '').trim().toLowerCase();
 
-    const clients = await prisma.client.findMany({
-      where: {
-        ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
-        ...(statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {}),
-      },
-      include: {
-        jobs: {
-          select: {
-            id: true,
-            status: true,
-            openingsCount: true,
-            applications: {
-              where: { status: { not: 'archived_orphan' } },
-              select: { id: true, currentStage: true, stage: true, submittedAt: true, match_score: true },
+    const [clients, canViewCommercials] = await Promise.all([
+      prisma.client.findMany({
+        where: {
+          ...(superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) }),
+          ...(statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {}),
+          deletedAt: null,
+        },
+        include: {
+          jobs: {
+            where: { deletedAt: null },
+            select: {
+              id: true,
+              status: true,
+              openingsCount: true,
+              applications: {
+                where: { deletedAt: null, status: { not: 'archived_orphan' } },
+                select: { id: true, currentStage: true, stage: true, submittedAt: true, match_score: true },
+              },
             },
           },
-        },
-        submissions: {
-          select: {
-            id: true,
-            status: true,
-            feedbacks: { select: { id: true } },
+          submissions: {
+            select: {
+              id: true,
+              status: true,
+              feedbacks: { select: { id: true } },
+            },
           },
+          feedbacks: { select: { id: true } },
         },
-        feedbacks: { select: { id: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+      }),
+      userHasPermission(req.user, 'CLIENTS.VIEW_COMMERCIALS'),
+    ]);
 
     const formatted = clients
       .map((c) => {
@@ -106,9 +112,9 @@ export const listClientsController = async (req: AuthRequest, res: Response): Pr
           email: c.email || contacts[0]?.email || null,
           phone: c.phone || contacts[0]?.phone || null,
           contacts,
-          agreementStatus: c.agreementStatus || 'ACTIVE',
-          paymentTerms: c.paymentTerms || 'Net 30',
-          commercialTerms: c.commercialTerms,
+          agreementStatus: canViewCommercials ? (c.agreementStatus || 'ACTIVE') : 'Restricted (RBAC)',
+          paymentTerms: canViewCommercials ? (c.paymentTerms || 'Net 30') : 'Restricted (RBAC)',
+          commercialTerms: canViewCommercials ? c.commercialTerms : (c.commercialTerms ? 'Restricted (RBAC)' : null),
           replacementPeriodDays: c.replacementPeriodDays ?? 90,
           status: c.status,
           stats: {
@@ -151,11 +157,6 @@ export const createClientController = async (req: AuthRequest, res: Response): P
   try {
     if (!req.user?.userId) {
       res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const roleUpper = String(req.user.role || '').toUpperCase().trim();
-    if (!isAdminUser(req.user) && roleUpper !== 'TEAM_LEADER') {
-      res.status(403).json({ error: 'Only Administrators or Team Leaders can create client profiles.' });
       return;
     }
 
@@ -240,6 +241,14 @@ export const createClientController = async (req: AuthRequest, res: Response): P
       entityType: 'Client',
       entityId: created.id,
       summary: `Created client ${clientCode} - ${created.name}`,
+      previousValue: null,
+      newValue: {
+        clientCode,
+        name: created.name,
+        paymentTerms: created.paymentTerms,
+        replacementPeriodDays,
+        status: created.status,
+      },
       changes: { clientCode, name: created.name, paymentTerms: created.paymentTerms, replacementPeriodDays },
     }).catch(() => null);
 
@@ -280,7 +289,22 @@ export const getClientDetailsController = async (req: AuthRequest, res: Response
       return;
     }
 
-    const details = await buildClientDetailsPayload(client, callerOrg, superAdmin);
+    const [canViewPii, canViewCommercials] = await Promise.all([
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+      userHasPermission(req.user, 'CLIENTS.VIEW_COMMERCIALS'),
+    ]);
+    const details = await buildClientDetailsPayload(client, callerOrg, superAdmin, {
+      canViewSensitivePii: canViewPii,
+      canViewCommercials,
+    });
+    if (!canViewCommercials && details?.overview) {
+      details.overview = {
+        ...details.overview,
+        gstNumber: details.overview.gstNumber ? 'Restricted (RBAC)' : null,
+        paymentTerms: 'Restricted (RBAC)',
+        commercialTerms: details.overview.commercialTerms ? 'Restricted (RBAC)' : null,
+      };
+    }
     res.status(200).json({
       success: true,
       ...details,
@@ -299,11 +323,6 @@ export const updateClientController = async (req: AuthRequest, res: Response): P
   try {
     if (!req.user?.userId) {
       res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const roleUpper = String(req.user.role || '').toUpperCase().trim();
-    if (!isAdminUser(req.user) && roleUpper !== 'TEAM_LEADER') {
-      res.status(403).json({ error: 'Only Administrators or Team Leaders can edit client profiles.' });
       return;
     }
 
@@ -397,6 +416,33 @@ export const updateClientController = async (req: AuthRequest, res: Response): P
         .catch(() => null);
     }
 
+    const diff = computeRecordDiff(
+      {
+        name: existing.name,
+        industry: existing.industry,
+        location: existing.location,
+        contactName: existing.contactName,
+        email: existing.email,
+        phone: existing.phone,
+        agreementStatus: existing.agreementStatus,
+        paymentTerms: existing.paymentTerms,
+        replacementPeriodDays: existing.replacementPeriodDays,
+        status: existing.status,
+      },
+      {
+        name: updated.name,
+        industry: updated.industry,
+        location: updated.location,
+        contactName: updated.contactName,
+        email: updated.email,
+        phone: updated.phone,
+        agreementStatus: updated.agreementStatus,
+        paymentTerms: updated.paymentTerms,
+        replacementPeriodDays: updated.replacementPeriodDays,
+        status: updated.status,
+      }
+    );
+
     await recordActivityLog({
       organizationId: existing.organizationId,
       actorId: req.user.userId,
@@ -406,6 +452,8 @@ export const updateClientController = async (req: AuthRequest, res: Response): P
       entityType: 'Client',
       entityId: updated.id,
       summary: `Updated client profile ${updated.clientCode || ''} - ${updated.name}`,
+      previousValue: diff.previousValue,
+      newValue: diff.newValue,
       changes: updateData,
     }).catch(() => null);
 
@@ -416,6 +464,66 @@ export const updateClientController = async (req: AuthRequest, res: Response): P
   } catch (err: any) {
     console.error('[Update Client Error]:', err);
     res.status(500).json({ error: err?.message || 'Failed to update client' });
+  }
+};
+
+/**
+ * DELETE /api/clients/:id
+ * Soft-deletes a client profile while retaining jobs, feedback, and audit history for recovery.
+ */
+export const deleteClientController = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const callerOrg = req.user.organizationId || 'org-tasknera';
+    const superAdmin = isSuperAdminUser(req.user);
+    const idOrCode = decodeURIComponent(String(req.params.id || '').trim());
+    const { client: existing, forbidden } = await resolveAuthorizedClient(idOrCode, callerOrg, superAdmin);
+
+    if (forbidden) {
+      res.status(403).json({ error: 'Forbidden: Client belongs to another organization.' });
+      return;
+    }
+    if (!existing || existing.deletedAt) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+
+    const now = new Date();
+    const deleteReason = String(req.body?.reason || req.query?.reason || 'Soft deleted by admin').trim() || null;
+    await prisma.client.update({
+      where: { id: existing.id },
+      data: {
+        deletedAt: now,
+        deletedById: req.user.userId,
+        deleteReason,
+        status: 'deleted',
+      },
+    });
+
+    await recordActivityLog({
+      organizationId: existing.organizationId || callerOrg,
+      actorId: req.user.userId,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'CLIENT_SOFT_DELETED',
+      entityType: 'Client',
+      entityId: existing.id,
+      summary: `Soft-deleted client ${existing.clientCode || ''} - ${existing.name}`,
+      previousValue: { deletedAt: null, status: existing.status, name: existing.name },
+      newValue: { deletedAt: now.toISOString(), deletedById: req.user.userId, deleteReason, status: 'deleted' },
+    }).catch(() => null);
+
+    res.status(200).json({
+      success: true,
+      softDeleted: true,
+      message: `Client ${existing.name} moved to archive/recovery bin.`,
+    });
+  } catch (err: any) {
+    console.error('[Delete Client Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to soft delete client' });
   }
 };
 

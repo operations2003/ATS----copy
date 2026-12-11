@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
+import HireIqDashboardAnalytics from '@/components/analytics/HireIqDashboardAnalytics';
 
 interface CandidateRecord {
   id: string;
@@ -226,7 +227,7 @@ export default function ReportsPage() {
         console.warn('[Reports] Falling back to local workspace cache:', err);
       }
       if (!cancelled) {
-        setData(readWorkspaceData());
+        setData(EMPTY_REPORT_DATA);
         setIsLoaded(true);
       }
     };
@@ -350,11 +351,19 @@ export default function ReportsPage() {
         }
       `}</style>
       <main className="min-h-screen bg-[#F7F8FC] px-5 pb-12 pt-24 sm:px-7 lg:px-8 print:bg-white print:px-0 print:pt-0">
+        <div className="mb-10 print:hidden">
+          <HireIqDashboardAnalytics
+            heading="HireIQ MIS & Executive Reports"
+            subtitle="Daily, weekly, and monthly MIS reporting across pipeline conversion, recruiter performance, client delays, and placement outcomes — sourced strictly from live database records."
+            showReportsLink={false}
+          />
+        </div>
+
         <div className="mb-6 flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between print:hidden">
           <div>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.18em] text-slate-500">Reports</p>
-            <h1 className="text-3xl font-bold tracking-tight text-[#172033] sm:text-[34px]">Recruitment reports</h1>
-            <p className="mt-1.5 text-sm text-slate-500 sm:text-base">Every report is generated from stored records in this workspace. Export the current filtered view.</p>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.18em] text-slate-500">Detailed Evaluation Audit</p>
+            <h2 className="text-2xl font-bold tracking-tight text-[#172033]">Rubric &amp; Candidate Audit Breakdown</h2>
+            <p className="mt-1 text-xs text-slate-500 sm:text-sm">Detailed requisition evaluation matrix and mandatory knockout logs from stored database records.</p>
           </div>
           <div className="flex w-full flex-col gap-2 sm:flex-row xl:w-auto">
             <select value={requisitionFilter} onChange={event => setRequisitionFilter(event.target.value)} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-brand-orange sm:min-w-[270px] xl:w-[275px]">

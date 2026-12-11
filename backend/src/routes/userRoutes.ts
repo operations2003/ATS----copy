@@ -20,6 +20,13 @@ import {
   saveRecruiterTargetController,
 } from '../controllers/workspacePersistenceController';
 import { protect, optionalProtect, authorize } from '../middleware/authMiddleware';
+import { requirePermission } from '../services/rbacService';
+import {
+  getUnifiedAuditLogsController,
+  getMyPermissionsController,
+  listRoleDefinitionsController,
+  updateRoleDefinitionController,
+} from '../controllers/auditRbacController';
 
 const router = Router();
 
@@ -29,9 +36,14 @@ router.put('/settings', protect, authorize('ADMIN'), saveOrgSettingsController);
 router.get('/targets', protect, getRecruiterTargetsController);
 router.post('/targets', protect, authorize('ADMIN'), saveRecruiterTargetController);
 
+// RBAC & Audit endpoints under /api/users
+router.get('/me/permissions', protect, getMyPermissionsController);
+router.get('/roles', protect, listRoleDefinitionsController);
+router.put('/roles/:roleCode', protect, requirePermission('ADMIN.MANAGE_ROLES'), updateRoleDefinitionController);
+
 // GET /api/users/quota - Get organization quota and user slots
 router.get('/quota', protect, getUserQuotaController);
-router.get('/audit-logs', protect, authorize('ADMIN'), getOrganizationAuditLogs);
+router.get('/audit-logs', protect, requirePermission('AUDIT.VIEW'), getUnifiedAuditLogsController);
 
 // POST /api/users/subscription - Update subscription plan (Starter: 500, Professional: 2500)
 router.post('/subscription', protect, authorize('ADMIN'), updateSubscriptionPlanController);

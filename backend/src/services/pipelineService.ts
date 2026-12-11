@@ -13,6 +13,15 @@ import {
   normalizeToApplicationStage,
   recordAppStageOrMutationEvents,
 } from './applicationService';
+import { recordActivityLog } from './activityHistoryService';
+import {
+  AccessScopeContext,
+  resolveAccessScope,
+  resolveCanonicalRoleTier,
+  sanitizeCandidateForCaller,
+  userHasPermission,
+} from './rbacService';
+import { triggerTaskForStageTransition } from './taskService';
 
 export interface PipelineStageDefinition {
   id: string;
@@ -231,13 +240,66 @@ export function computeStageTiming(stageEnteredAt?: Date | string | null, dbStag
 }
 
 export function isPipelineApprovalAuthorized(role?: string | null): boolean {
-  const r = String(role || '').toUpperCase().trim();
-  return ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN', 'TEAM_LEADER'].includes(r);
+  const tier = resolveCanonicalRoleTier(role);
+  return tier === 'ADMIN' || tier === 'MANAGER' || tier === 'TEAM_LEAD';
 }
 
 export function canPerformBulkPipelineActions(role?: string | null): boolean {
-  const r = String(role || '').toUpperCase().trim();
-  return ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN', 'TEAM_LEADER', 'RECRUITER', 'MEMBER'].includes(r);
+  const tier = resolveCanonicalRoleTier(role);
+  return tier === 'ADMIN' || tier === 'MANAGER' || tier === 'TEAM_LEAD';
+}
+
+const FINAL_APPROVAL_STAGES = new Set<string>([
+  ApplicationStage.SELECTED,
+  ApplicationStage.OFFERED,
+  ApplicationStage.JOINED,
+]);
+
+function canScopeAccessApplication(
+  scope: AccessScopeContext,
+  existing: {
+    assignedRecruiterId?: string | null;
+    candidate?: { created_by?: string | null } | null;
+    job?: {
+      created_by?: string | null;
+      ownerId?: string | null;
+      recruiters?: Array<{ userId: string }>;
+    } | null;
+  }
+): boolean {
+  if (scope.isAdmin) return true;
+  const allowedIds = scope.teamUserIds;
+  const appRecruiter = existing.assignedRecruiterId ? String(existing.assignedRecruiterId) : '';
+  const jobRecruiters = Array.isArray(existing.job?.recruiters)
+    ? existing.job!.recruiters.map((r) => String(r.userId))
+    : [];
+  const jobCreator = existing.job?.created_by ? String(existing.job.created_by) : '';
+  const jobOwner = existing.job?.ownerId ? String(existing.job.ownerId) : '';
+  const candCreator = existing.candidate?.created_by ? String(existing.candidate.created_by) : '';
+
+  if (scope.isRecruiter) {
+    return (
+      appRecruiter === scope.userId ||
+      jobRecruiters.includes(scope.userId) ||
+      jobCreator === scope.userId ||
+      jobOwner === scope.userId ||
+      candCreator === scope.userId
+    );
+  }
+
+  // Manager / Team Lead: allow records owned/assigned within their team or unassigned legacy org records
+  const hasExplicitOwner = Boolean(
+    appRecruiter || jobRecruiters.length > 0 || jobCreator || jobOwner || candCreator
+  );
+  if (!hasExplicitOwner) return true;
+
+  return Boolean(
+    (appRecruiter && allowedIds.has(appRecruiter)) ||
+    jobRecruiters.some((id) => allowedIds.has(id)) ||
+    (jobCreator && allowedIds.has(jobCreator)) ||
+    (jobOwner && allowedIds.has(jobOwner)) ||
+    (candCreator && allowedIds.has(candCreator))
+  );
 }
 
 export interface TransitionStageParams {
@@ -249,6 +311,9 @@ export interface TransitionStageParams {
     name?: string | null;
     role?: string | null;
     organizationId?: string | null;
+    team?: string | null;
+    assignedTeams?: string[] | null;
+    managerId?: string | null;
   };
   reason?: string | null;
   note?: string | null;
@@ -272,13 +337,24 @@ export async function transitionApplicationStage(params: TransitionStageParams) 
   const existing = await prisma.candidateApplication.findUnique({
     where: { id: applicationId },
     include: {
-      candidate: { select: { id: true, candidateCode: true, name: true, email: true } },
-      job: { select: { id: true, jobCode: true, position: true, client: true } },
+      candidate: { select: { id: true, candidateCode: true, name: true, email: true, created_by: true, deletedAt: true } },
+      job: {
+        select: {
+          id: true,
+          jobCode: true,
+          position: true,
+          client: true,
+          created_by: true,
+          ownerId: true,
+          deletedAt: true,
+          recruiters: { select: { userId: true } },
+        },
+      },
       assignedRecruiter: { select: { id: true, name: true, email: true, role: true } },
     },
   });
 
-  if (!existing) {
+  if (!existing || existing.deletedAt) {
     throw new PipelineError(404, 'Application not found.', 'APPLICATION_NOT_FOUND');
   }
 
@@ -290,17 +366,47 @@ export async function transitionApplicationStage(params: TransitionStageParams) 
     throw new PipelineError(403, 'Forbidden: Application belongs to another organization.', 'ORG_FORBIDDEN');
   }
 
+  const scope = await resolveAccessScope(actor as any);
+  if (!canScopeAccessApplication(scope, existing)) {
+    throw new PipelineError(
+      403,
+      'Forbidden: This application is outside your assigned records or team scope.',
+      'APPLICATION_SCOPE_FORBIDDEN'
+    );
+  }
+
   const nextStage = normalizeToApplicationStage(targetStage);
   const prevStage = normalizeToApplicationStage(existing.currentStage || existing.stage);
   const cleanReason = String(reason || '').trim();
   const cleanNote = String(note || '').trim();
 
-  if (PROTECTED_APPROVAL_STAGES.has(nextStage) && !isPipelineApprovalAuthorized(actor.role)) {
-    throw new PipelineError(
-      403,
-      `Workflow approval required: Only Admins or Team Leaders can move applications into ${STAGE_LABELS[nextStage] || nextStage}.`,
-      'STAGE_APPROVAL_REQUIRED'
-    );
+  if (nextStage === ApplicationStage.SHORTLISTED) {
+    const canShortlist = await userHasPermission(actor as any, 'PIPELINE.APPROVE_SHORTLIST');
+    if (!canShortlist) {
+      throw new PipelineError(
+        403,
+        'Workflow approval required: Your role lacks PIPELINE.APPROVE_SHORTLIST permission to move applications into Shortlisted.',
+        'STAGE_APPROVAL_REQUIRED'
+      );
+    }
+  } else if (FINAL_APPROVAL_STAGES.has(nextStage)) {
+    const canFinal = await userHasPermission(actor as any, 'PIPELINE.APPROVE_FINAL_STAGE');
+    if (!canFinal) {
+      throw new PipelineError(
+        403,
+        `Workflow approval required: Only authorized Admins or Managers (PIPELINE.APPROVE_FINAL_STAGE) can move applications into ${STAGE_LABELS[nextStage] || nextStage}.`,
+        'STAGE_APPROVAL_REQUIRED'
+      );
+    }
+  } else {
+    const canMoveEarly = await userHasPermission(actor as any, 'PIPELINE.MOVE_EARLY_STAGE');
+    if (!canMoveEarly) {
+      throw new PipelineError(
+        403,
+        `Forbidden: Your role lacks PIPELINE.MOVE_EARLY_STAGE permission.`,
+        'STAGE_PERMISSION_DENIED'
+      );
+    }
   }
 
   if (REASON_REQUIRED_STAGES.has(nextStage) && cleanReason.length < 3) {
@@ -430,10 +536,58 @@ export async function transitionApplicationStage(params: TransitionStageParams) 
     },
   });
 
+  await recordActivityLog({
+    organizationId: appOrg,
+    actorId: actor.userId,
+    actorEmail: actor.email || null,
+    actorRole: actor.role || null,
+    action: isBulkAction ? 'PIPELINE_BULK_STAGE_CHANGE' : 'PIPELINE_STAGE_CHANGE',
+    entityType: 'CandidateApplication',
+    entityId: updated.id,
+    summary: stageChanged ? `Stage changed: ${fromLabel} -> ${toLabel}` : `Stage updated in ${toLabel}`,
+    previousValue: {
+      currentStage: prevStage,
+      status: existing.status,
+      outcome: existing.outcome,
+      currentRound: existing.currentRound || null,
+      assignedRecruiterId: existing.assignedRecruiterId || null,
+      rejectionReason: existing.rejectionReason || null,
+    },
+    newValue: {
+      currentStage: nextStage,
+      status: updated.status,
+      outcome: updated.outcome,
+      currentRound: updated.currentRound || null,
+      assignedRecruiterId: updated.assignedRecruiterId || null,
+      rejectionReason: updated.rejectionReason || null,
+    },
+  });
+
+  const canViewPii = await userHasPermission(actor as any, 'CANDIDATES.VIEW_SENSITIVE_PII');
+  const sanitizedUpdated = updated.candidate
+    ? { ...updated, candidate: sanitizeCandidateForCaller(updated.candidate as any, canViewPii) }
+    : updated;
+
   const nextTiming = computeStageTiming(updated.stageEnteredAt || now, updated.currentStage);
 
+  if (stageChanged) {
+    await triggerTaskForStageTransition({
+      targetStage: nextStage,
+      applicationId: updated.id,
+      candidateId: updated.candidate_id,
+      jobId: updated.job_id,
+      organizationId: appOrg,
+      actor: {
+        userId: actor.userId,
+        email: actor.email || null,
+        role: actor.role || null,
+        organizationId: appOrg,
+      },
+    }).catch((err) => console.warn('[Pipeline Task Trigger] Non-fatal error:', err));
+  }
+
   return {
-    application: updated,
+    application: sanitizedUpdated,
     previousStage: prevStage,
     newStage: nextStage,
     previousStageLabel: fromLabel,
@@ -455,8 +609,13 @@ export async function bulkTransitionApplicationStages(params: {
   reason?: string | null;
   note?: string | null;
 }) {
-  if (!canPerformBulkPipelineActions(params.actor.role)) {
-    throw new PipelineError(403, 'Your role is not permitted to perform bulk pipeline actions.', 'BULK_FORBIDDEN');
+  const canBulk = await userHasPermission(params.actor as any, 'PIPELINE.BULK_ACTION');
+  if (!canBulk) {
+    throw new PipelineError(
+      403,
+      'Your role lacks PIPELINE.BULK_ACTION permission to perform bulk pipeline actions.',
+      'BULK_FORBIDDEN'
+    );
   }
 
   const uniqueIds = Array.from(new Set((params.applicationIds || []).map((id) => String(id).trim()).filter(isUuid)));
@@ -468,12 +627,24 @@ export async function bulkTransitionApplicationStages(params: {
   }
 
   const nextStage = normalizeToApplicationStage(params.targetStage);
-  if (PROTECTED_APPROVAL_STAGES.has(nextStage) && !isPipelineApprovalAuthorized(params.actor.role)) {
-    throw new PipelineError(
-      403,
-      `Bulk approval denied: Only Admins or Team Leaders can move applications to ${STAGE_LABELS[nextStage] || nextStage}.`,
-      'BULK_STAGE_APPROVAL_REQUIRED'
-    );
+  if (nextStage === ApplicationStage.SHORTLISTED) {
+    const canShortlist = await userHasPermission(params.actor as any, 'PIPELINE.APPROVE_SHORTLIST');
+    if (!canShortlist) {
+      throw new PipelineError(
+        403,
+        'Bulk approval denied: Your role lacks PIPELINE.APPROVE_SHORTLIST permission.',
+        'BULK_STAGE_APPROVAL_REQUIRED'
+      );
+    }
+  } else if (FINAL_APPROVAL_STAGES.has(nextStage)) {
+    const canFinal = await userHasPermission(params.actor as any, 'PIPELINE.APPROVE_FINAL_STAGE');
+    if (!canFinal) {
+      throw new PipelineError(
+        403,
+        `Bulk approval denied: Only Admins or Managers can move applications to ${STAGE_LABELS[nextStage] || nextStage}.`,
+        'BULK_STAGE_APPROVAL_REQUIRED'
+      );
+    }
   }
   const cleanReason = String(params.reason || '').trim();
   if (REASON_REQUIRED_STAGES.has(nextStage) && cleanReason.length < 3) {
@@ -489,13 +660,13 @@ export async function bulkTransitionApplicationStages(params: {
 
   // Pre-verify organization isolation for ALL selected applications before applying mutations
   const apps = await prisma.candidateApplication.findMany({
-    where: { id: { in: uniqueIds } },
-    select: { id: true, organizationId: true },
+    where: { id: { in: uniqueIds }, deletedAt: null },
+    select: { id: true, organizationId: true, deletedAt: true },
   });
   const foundMap = new Map(apps.map((a) => [a.id, a]));
   for (const appId of uniqueIds) {
     const rec = foundMap.get(appId);
-    if (!rec) {
+    if (!rec || rec.deletedAt) {
       throw new PipelineError(404, `Application ${appId} not found.`, 'APPLICATION_NOT_FOUND');
     }
     if (!superAdmin && !isSameOrg(rec.organizationId || 'org-tasknera', callerOrg)) {
