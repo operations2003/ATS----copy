@@ -2,6 +2,7 @@ import { ApplicationStage } from '@prisma/client';
 import prisma from '../config/prisma';
 import { buildOrgFilter, isSameOrg, isUuid } from '../utils/orgUtils';
 import { deriveApplicationOutcomeFromStage, normalizeToApplicationStage } from '../utils/dbValidation';
+import { nextSequentialCode } from '../utils/codeGenerator';
 import { recordActivityLog, recordApplicationEvent } from './activityHistoryService';
 
 export const APPLICATION_OUTCOMES = [
@@ -21,25 +22,12 @@ export const APPLICATION_OUTCOMES = [
 export const APPLICATION_STATUSES = ['active', 'on_hold', 'rejected', 'hired', 'withdrawn', 'closed', 'archived_orphan'] as const;
 
 export async function generateNextApplicationCode(organizationId: string): Promise<string> {
-  const rows = await prisma.candidateApplication
-    .findMany({
-      where: {
-        organizationId: buildOrgFilter(organizationId),
-        applicationCode: { not: null },
-      },
-      select: { applicationCode: true },
-    })
-    .catch(() => []);
-
-  let maxNum = 1000;
-  for (const r of rows) {
-    const m = String(r.applicationCode || '').match(/^APP-(\d+)$/i);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  return `APP-${maxNum + 1}`;
+  return nextSequentialCode({
+    organizationId,
+    entity: 'APPLICATION',
+    prefix: 'APP',
+    startAt: 1000,
+  });
 }
 
 export async function resolveAuthorizedApplication(

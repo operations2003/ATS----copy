@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { execFileSync, spawn, ChildProcess } from 'child_process';
+import { spawn, ChildProcess } from 'child_process';
 import { createRequire } from 'module';
 
 const cjsRequire = createRequire(process.cwd() + '/package.json');
@@ -423,21 +423,35 @@ async function main() {
 
   try {
     console.log(`[1/5] Pushing Prisma schema to staging MongoMemoryReplSet URI: ${STAGING_DB_URL}`);
-    execFileSync(
-      process.execPath,
-      [path.join(backendDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate', '--accept-data-loss'],
-      {
-        cwd: backendDir,
-        env: {
-          ...process.env,
-          DATABASE_URL: STAGING_DB_URL,
-          PRISMA_HIDE_UPDATE_MESSAGE: '1',
-          CHECKPOINT_DISABLE: '1',
-        },
-        stdio: ['ignore', 'inherit', 'inherit'],
-        timeout: 90000,
-      }
-    );
+    await new Promise<void>((resolve, reject) => {
+      const pushProc = spawn(
+        process.execPath,
+        [path.join(backendDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate', '--accept-data-loss'],
+        {
+          cwd: backendDir,
+          env: {
+            ...process.env,
+            DATABASE_URL: STAGING_DB_URL,
+            PRISMA_HIDE_UPDATE_MESSAGE: '1',
+            CHECKPOINT_DISABLE: '1',
+          },
+          stdio: ['ignore', 'inherit', 'inherit'],
+        }
+      );
+      const timer = setTimeout(() => {
+        pushProc.kill('SIGTERM');
+        reject(new Error('prisma db push timed out after 90s'));
+      }, 90000);
+      pushProc.on('exit', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`prisma db push exited with code ${code}`));
+      });
+      pushProc.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
 
     console.log('[2/5] Seeding isolated staging organization (zero production impact)...');
     const seeded = await seedStagingDatabase(prisma);
@@ -463,6 +477,7 @@ async function main() {
         shell: false,
         env: {
           ...process.env,
+          NODE_PATH: path.join(backendDir, 'node_modules'),
           DATABASE_URL: STAGING_DB_URL,
           PORT: String(BACKEND_PORT),
           NODE_ENV: 'development',
@@ -478,6 +493,10 @@ async function main() {
         stdio: ['ignore', 'pipe', 'pipe'],
       }
     );
+    backendProc.stderr?.on('data', (d) => process.stderr.write(`[Backend ERR] ${d}`));
+    backendProc.on('exit', (code) => {
+      if (code && code !== 0) console.error(`[Backend Exited Early] code=${code}`);
+    });
     await waitForHttp(`http://127.0.0.1:${BACKEND_PORT}/api/health`);
     await fetch(`http://127.0.0.1:${BACKEND_PORT}/__staging_telemetry/reset`, { method: 'POST' });
 

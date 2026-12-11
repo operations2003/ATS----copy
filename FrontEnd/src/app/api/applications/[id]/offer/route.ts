@@ -3,7 +3,7 @@ import { proxyBackendJson } from '@/lib/proxyBackend';
 
 export const dynamic = 'force-dynamic';
 
-type ParamsCtx = { params: Promise<{ id: string }> | { id: string } };
+type ParamsCtx = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, context: ParamsCtx) {
   const { id } = await context.params;

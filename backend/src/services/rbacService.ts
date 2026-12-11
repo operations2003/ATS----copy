@@ -281,6 +281,21 @@ export interface AccessScopeContext {
   teamUserIds: Set<string>;
 }
 
+const SCOPE_CACHE = new Map<string, { expiresAt: number; scope: AccessScopeContext }>();
+const SCOPE_CACHE_TTL_MS = 10_000;
+
+export function invalidateAccessScopeCache(organizationId?: string): void {
+  if (!organizationId) {
+    SCOPE_CACHE.clear();
+    return;
+  }
+  for (const key of SCOPE_CACHE.keys()) {
+    if (key.includes(`:${organizationId}:`)) {
+      SCOPE_CACHE.delete(key);
+    }
+  }
+}
+
 /**
  * Resolves team & employee visibility scope from PostgreSQL/MongoDB User hierarchy.
  * - Admin: org-wide
@@ -308,6 +323,13 @@ export async function resolveAccessScope(user: AuthRequest['user']): Promise<Acc
   if (tier === 'ADMIN' || !userId) return scope;
 
   if (tier === 'MANAGER' || tier === 'TEAM_LEAD') {
+    const teamKey = `${String(user?.team || '').trim().toLowerCase()}|${(user?.assignedTeams || []).join(',').toLowerCase()}`;
+    const cacheKey = `${userId}:${orgId}:${tier}:${teamKey}`;
+    const cached = SCOPE_CACHE.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.scope;
+    }
+
     const teamNames = new Set<string>();
     if (user?.team && user.team.trim()) teamNames.add(user.team.trim().toLowerCase());
     if (tier === 'MANAGER' && Array.isArray(user?.assignedTeams)) {
@@ -331,6 +353,9 @@ export async function resolveAccessScope(user: AuthRequest['user']): Promise<Acc
         scope.teamUserIds.add(u.id);
       }
     }
+
+    if (SCOPE_CACHE.size > 1000) SCOPE_CACHE.clear();
+    SCOPE_CACHE.set(cacheKey, { expiresAt: Date.now() + SCOPE_CACHE_TTL_MS, scope });
   }
 
   return scope;

@@ -512,6 +512,7 @@ model CandidateSkill {
   candidate Candidate @relation(fields: [candidate_id], references: [id], onDelete: Cascade)
 
   @@index([candidate_id], map: "idx_candidate_skill_candidate_id")
+  @@index([skill], map: "idx_candidate_skill_skill")
   @@map("candidate_skills")
 }
 

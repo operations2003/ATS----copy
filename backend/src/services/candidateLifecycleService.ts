@@ -11,6 +11,7 @@ import {
 } from '../utils/dbValidation';
 import { recordApplicationEvent } from './activityHistoryService';
 import { generateNextApplicationCode } from './applicationService';
+import { nextSequentialCode } from '../utils/codeGenerator';
 import { CandidateParsedProfile, cleanFileNameForDisplay, isInvalidCandidateName } from './cvParsingService';
 
 export type ProcessingStage =
@@ -464,21 +465,25 @@ export async function findExistingCandidateByIdentity(params: {
     if (match) return match;
   }
 
-  // Normalized phone check across org candidates containing a phone number
+  // Fast fallback ONLY for legacy rows where normalizedPhone was not yet backfilled
   if (cleanPhone) {
     const phoneCandidates = await prisma.candidate.findMany({
       where: {
         organizationId: orgFilter,
+        normalizedPhone: null,
         phone: { not: null },
       },
-      include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+      select: { id: true, phone: true },
       orderBy: { created_at: 'asc' },
-      take: 250,
+      take: 50,
     }).catch(() => []);
 
     for (const cand of phoneCandidates) {
       if (normalizePhone(cand.phone) === cleanPhone) {
-        return cand;
+        return prisma.candidate.findUnique({
+          where: { id: cand.id },
+          include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+        }).catch(() => null);
       }
     }
   }
@@ -673,19 +678,12 @@ export async function resolveOrCreateCandidateInDb(
       phone: initialPhone,
       fileHash: initialHash,
     });
-    const orgCodeRows = await prisma.candidate.findMany({
-      where: { organizationId: buildOrgFilter(organizationId), candidateCode: { not: null } },
-      select: { candidateCode: true },
-    }).catch(() => []);
-    let maxCandNum = 1000;
-    for (const row of orgCodeRows) {
-      const m = String(row.candidateCode || '').match(/^CAND-(\d+)$/i);
-      if (m) {
-        const parsed = parseInt(m[1], 10);
-        if (parsed > maxCandNum) maxCandNum = parsed;
-      }
-    }
-    const candidateCode = `CAND-${maxCandNum + 1}`;
+    const candidateCode = await nextSequentialCode({
+      organizationId,
+      entity: 'CANDIDATE',
+      prefix: 'CAND',
+      startAt: 1000,
+    });
     const created = await prisma.candidate.create({
       data: {
         id: newId,

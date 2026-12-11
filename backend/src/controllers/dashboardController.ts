@@ -176,12 +176,13 @@ export const getDashboardSummaryController = async (
       // Pipeline funnel seeds remaining DB candidates directly via candidateCount
       Promise.resolve([] as Array<{ id: string }>),
 
-      // Applications with stages (bounded, excluding orphaned/soft-deleted records)
+      // Applications with stages (indexed org filter avoids nested MongoDB relation scan)
       prisma.candidateApplication.findMany({
         where: {
+          ...(!isSuperAdmin ? { organizationId: orgFilter } : {}),
           AND: [
             ACTIVE_RECORD_FILTER,
-            ...(Object.keys(jobWhere).length > 0 ? [{ job: jobWhere }] : []),
+            ...(scope.isRecruiter ? [{ assignedRecruiterId: currentUserId }] : []),
           ],
         },
         take: 1500,

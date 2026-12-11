@@ -1,0 +1,399 @@
+{
+  "phase": "baseline",
+  "timestamp": "2026-12-11T08:07:11.155Z",
+  "concurrentUsers": 10,
+  "wallTimeMs": 10601.98,
+  "totalRequests": 300,
+  "errorCount": 0,
+  "errorRatePct": 0,
+  "throughputRps": 28.3,
+  "overallLatency": {
+    "count": 300,
+    "minMs": 18.25,
+    "meanMs": 345.32,
+    "p50Ms": 194.84,
+    "p95Ms": 1251.72,
+    "p99Ms": 1526.06,
+    "maxMs": 1667.06
+  },
+  "byActivity": {
+    "01_login": {
+      "count": 30,
+      "minMs": 150.13,
+      "meanMs": 324.56,
+      "p50Ms": 292.6,
+      "p95Ms": 723.91,
+      "p99Ms": 726.6,
+      "maxMs": 726.6,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 21444
+    },
+    "02_dashboard_summary": {
+      "count": 30,
+      "minMs": 116.36,
+      "meanMs": 226.26,
+      "p50Ms": 212.98,
+      "p95Ms": 365.39,
+      "p99Ms": 384.09,
+      "maxMs": 384.09,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 241908
+    },
+    "02_dashboard_analytics": {
+      "count": 30,
+      "minMs": 31.12,
+      "meanMs": 112.82,
+      "p50Ms": 100.28,
+      "p95Ms": 226.49,
+      "p99Ms": 239.9,
+      "maxMs": 239.9,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 473225
+    },
+    "03_candidate_search": {
+      "count": 30,
+      "minMs": 112.54,
+      "meanMs": 489.72,
+      "p50Ms": 512.11,
+      "p95Ms": 755.73,
+      "p99Ms": 851.11,
+      "maxMs": 851.11,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 2309704
+    },
+    "04_cv_upload": {
+      "count": 30,
+      "minMs": 929.73,
+      "meanMs": 1258.96,
+      "p50Ms": 1251.72,
+      "p95Ms": 1568.36,
+      "p99Ms": 1667.06,
+      "maxMs": 1667.06,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 1534902
+    },
+    "05_ai_evaluation": {
+      "count": 30,
+      "minMs": 283.17,
+      "meanMs": 522.68,
+      "p50Ms": 512.2,
+      "p95Ms": 753.77,
+      "p99Ms": 813.93,
+      "maxMs": 813.93,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 1754088
+    },
+    "06_job_creation": {
+      "count": 18,
+      "minMs": 57.22,
+      "meanMs": 165.13,
+      "p50Ms": 119.09,
+      "p95Ms": 604.36,
+      "p99Ms": 604.36,
+      "maxMs": 604.36,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 64410
+    },
+    "07_pipeline_update": {
+      "count": 30,
+      "minMs": 21.68,
+      "meanMs": 115.4,
+      "p50Ms": 98.31,
+      "p95Ms": 262.2,
+      "p99Ms": 570.61,
+      "maxMs": 570.61,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 44508
+    },
+    "08_candidate_submission": {
+      "count": 30,
+      "minMs": 62.6,
+      "meanMs": 158.89,
+      "p50Ms": 145.05,
+      "p95Ms": 280.6,
+      "p99Ms": 291.99,
+      "maxMs": 291.99,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 24468
+    },
+    "09_report_summary": {
+      "count": 30,
+      "minMs": 18.25,
+      "meanMs": 109.83,
+      "p50Ms": 52.73,
+      "p95Ms": 490.37,
+      "p99Ms": 553.75,
+      "maxMs": 553.75,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 700835
+    },
+    "09_report_mis_export": {
+      "count": 12,
+      "minMs": 29.98,
+      "meanMs": 87.45,
+      "p50Ms": 77.51,
+      "p95Ms": 254.11,
+      "p99Ms": 254.11,
+      "maxMs": 254.11,
+      "errors": 0,
+      "errorRatePct": 0,
+      "sampleErrors": [],
+      "totalBytes": 57086
+    }
+  },
+  "serverTelemetry": {
+    "elapsedMs": 10604,
+    "cpu": {
+      "avgSingleCorePct": 194.2,
+      "peakIntervalPct": 432.5,
+      "userMs": 17390,
+      "systemMs": 3203
+    },
+    "memory": {
+      "currentRssMb": 482.86,
+      "peakRssMb": 493.27,
+      "currentHeapUsedMb": 288.53,
+      "peakHeapUsedMb": 293.67
+    },
+    "eventLoopLagMs": {
+      "mean": 29.71,
+      "p95": 77.14,
+      "max": 402.39
+    },
+    "database": {
+      "totalQueries": 3187,
+      "avgMs": 32.76,
+      "p50Ms": 12.88,
+      "p95Ms": 127.11,
+      "p99Ms": 431.82,
+      "maxMs": 838.64,
+      "topOperations": [
+        {
+          "operation": "Candidate.findMany",
+          "count": 192,
+          "totalMs": 26993.22,
+          "avgMs": 140.59,
+          "maxMs": 838.64
+        },
+        {
+          "operation": "Candidate.count",
+          "count": 60,
+          "totalMs": 11934.27,
+          "avgMs": 198.9,
+          "maxMs": 667.69
+        },
+        {
+          "operation": "CandidateApplication.findMany",
+          "count": 126,
+          "totalMs": 7293.99,
+          "avgMs": 57.89,
+          "maxMs": 367.63
+        },
+        {
+          "operation": "Job.findMany",
+          "count": 150,
+          "totalMs": 5316.13,
+          "avgMs": 35.44,
+          "maxMs": 142.78
+        },
+        {
+          "operation": "AuditLog.findFirst",
+          "count": 150,
+          "totalMs": 5045.29,
+          "avgMs": 33.64,
+          "maxMs": 329.77
+        },
+        {
+          "operation": "Candidate.update",
+          "count": 150,
+          "totalMs": 3841.96,
+          "avgMs": 25.61,
+          "maxMs": 165.24
+        },
+        {
+          "operation": "Evaluation.findMany",
+          "count": 72,
+          "totalMs": 2801.51,
+          "avgMs": 38.91,
+          "maxMs": 162.71
+        },
+        {
+          "operation": "CandidateApplication.upsert",
+          "count": 120,
+          "totalMs": 2752.67,
+          "avgMs": 22.94,
+          "maxMs": 176.09
+        },
+        {
+          "operation": "AuditLog.create",
+          "count": 130,
+          "totalMs": 2415.08,
+          "avgMs": 18.58,
+          "maxMs": 130.74
+        },
+        {
+          "operation": "Job.findUnique",
+          "count": 120,
+          "totalMs": 2281.85,
+          "avgMs": 19.02,
+          "maxMs": 115.58
+        },
+        {
+          "operation": "CandidateApplication.update",
+          "count": 61,
+          "totalMs": 2246.3,
+          "avgMs": 36.82,
+          "maxMs": 387.85
+        },
+        {
+          "operation": "CandidateApplication.findUnique",
+          "count": 114,
+          "totalMs": 2082.01,
+          "avgMs": 18.26,
+          "maxMs": 170.25
+        }
+      ],
+      "slowestQueries": [
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 838.64
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 745.74
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 736.17
+        },
+        {
+          "model": "Candidate",
+          "operation": "count",
+          "ms": 667.69
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 654.92
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 636.65
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 632.9
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 630.44
+        },
+        {
+          "model": "Candidate",
+          "operation": "count",
+          "ms": 628.57
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 625.29
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 619.48
+        },
+        {
+          "model": "Candidate",
+          "operation": "count",
+          "ms": 613.54
+        },
+        {
+          "model": "Candidate",
+          "operation": "count",
+          "ms": 577.81
+        },
+        {
+          "model": "Candidate",
+          "operation": "count",
+          "ms": 565.72
+        },
+        {
+          "model": "Candidate",
+          "operation": "findMany",
+          "ms": 565.53
+        }
+      ]
+    }
+  },
+  "concurrencyIntegrity": {
+    "duplicateCvBurst": {
+      "requests": 10,
+      "http2xx": 10,
+      "candidatesInDbForEmail": 1,
+      "passed": true
+    },
+    "concurrentJobBurst": {
+      "requests": 10,
+      "createdCount": 10,
+      "uniqueJobCodesCount": 1,
+      "passed": false
+    },
+    "concurrentSubmissionDetails": {
+      "requests": 10,
+      "http2xx": 10,
+      "auditDetailRowsInDb": 10,
+      "passed": false
+    },
+    "concurrentClientSubmissions": {
+      "requests": 10,
+      "httpStatuses": [
+        201,
+        201,
+        201,
+        201,
+        201,
+        201,
+        201,
+        201,
+        201,
+        201
+      ],
+      "submissionsInDbForPair": 10,
+      "passed": false
+    },
+    "conflictingPipelineRace": {
+      "statuses": [
+        200,
+        200
+      ],
+      "hasOneWinnerAndOneConflict": false
+    }
+  }
+}

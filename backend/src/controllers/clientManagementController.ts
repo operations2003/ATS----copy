@@ -577,6 +577,10 @@ export const submitCandidateToClientController = async (req: AuthRequest, res: R
       submission,
     });
   } catch (err: any) {
+    if (err?.statusCode === 409) {
+      res.status(409).json({ error: err.message, code: err.code || 'DUPLICATE_SUBMISSION' });
+      return;
+    }
     console.error('[Create Client Submission Error]:', err);
     res.status(500).json({ error: err?.message || 'Failed to record client submission' });
   }

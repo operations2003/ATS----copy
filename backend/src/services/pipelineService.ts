@@ -23,6 +23,7 @@ import {
   userHasPermission,
 } from './rbacService';
 import { triggerTaskForStageTransition } from './taskService';
+import { withIdentityLock } from './candidateLifecycleService';
 
 export interface PipelineStageDefinition {
   id: string;
@@ -320,20 +321,39 @@ export interface TransitionStageParams {
   note?: string | null;
   assignedRecruiterId?: string | null;
   currentRound?: string | null;
+  expectedStage?: string | null;
   isBulkAction?: boolean;
 }
 
 /**
  * Transitions a single CandidateApplication cleanly across the 11-stage workflow,
  * validating org access, workflow approvals, mandatory rejection/dropout reasons,
- * updating stage timestamps, and recording full stage history.
+ * enforcing optimistic concurrency when expectedStage is supplied, and recording history.
  */
 export async function transitionApplicationStage(params: TransitionStageParams) {
-  const { applicationId, targetStage, actor, reason, note, assignedRecruiterId, currentRound, isBulkAction } = params;
+  const { applicationId, targetStage, actor, reason, note, assignedRecruiterId, currentRound, expectedStage, isBulkAction } = params;
 
   if (!isUuid(applicationId)) {
     throw new PipelineError(400, 'Invalid application ID format.', 'INVALID_APPLICATION_ID');
   }
+
+  return withIdentityLock([`pipe_app:${applicationId}`], async () => {
+    return executeLockedApplicationStageTransition({
+      applicationId,
+      targetStage,
+      actor,
+      reason,
+      note,
+      assignedRecruiterId,
+      currentRound,
+      expectedStage,
+      isBulkAction,
+    });
+  });
+}
+
+async function executeLockedApplicationStageTransition(params: TransitionStageParams) {
+  const { applicationId, targetStage, actor, reason, note, assignedRecruiterId, currentRound, expectedStage, isBulkAction } = params;
 
   const existing = await prisma.candidateApplication.findUnique({
     where: { id: applicationId },
@@ -378,6 +398,16 @@ export async function transitionApplicationStage(params: TransitionStageParams) 
 
   const nextStage = normalizeToApplicationStage(targetStage);
   const prevStage = normalizeToApplicationStage(existing.currentStage || existing.stage);
+  if (expectedStage && String(expectedStage).trim()) {
+    const expectedNorm = normalizeToApplicationStage(expectedStage);
+    if (expectedNorm !== prevStage) {
+      throw new PipelineError(
+        409,
+        `Stage conflict: Another user already moved this application from ${STAGE_LABELS[expectedNorm] || expectedNorm} to ${STAGE_LABELS[prevStage] || prevStage}. Refresh and retry.`,
+        'STAGE_CONFLICT'
+      );
+    }
+  }
   const cleanReason = String(reason || '').trim();
   const cleanNote = String(note || '').trim();
 

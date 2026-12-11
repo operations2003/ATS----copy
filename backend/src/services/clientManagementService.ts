@@ -6,6 +6,7 @@ import { normalizeToApplicationStage } from './applicationService';
 import { transitionApplicationStage } from './pipelineService';
 import { triggerTaskForStageTransition } from './taskService';
 import { ACTIVE_RECORD_FILTER } from './rbacService';
+import { withIdentityLock } from './candidateLifecycleService';
 
 export interface ClientContactPerson {
   id: string;
@@ -631,119 +632,142 @@ export async function createClientSubmissionAndSync(params: {
   actor: { userId: string; email?: string | null; role?: string | null };
   recruiterNotes?: string | null;
 }) {
-  const [candidate, job, existingApp] = await Promise.all([
-    prisma.candidate.findUnique({ where: { id: params.candidateId } }),
-    prisma.job.findUnique({ where: { id: params.jobId } }),
-    prisma.candidateApplication.findUnique({
-      where: { job_id_candidate_id: { job_id: params.jobId, candidate_id: params.candidateId } },
-    }),
-  ]);
+  const submissionKey = `${params.candidateId}:::${params.jobId}`;
+  return withIdentityLock([`client_sub:${params.organizationId}:${submissionKey}`], async () => {
+    const existingSubmission = await prisma.submission
+      .findUnique({
+        where: {
+          organizationId_submissionKey: {
+            organizationId: params.organizationId,
+            submissionKey,
+          },
+        },
+        select: { id: true, submittedAt: true },
+      })
+      .catch(() => null);
 
-  if (!candidate || !job) {
-    throw new Error('Valid candidate and job are required for client submission.');
-  }
+    if (existingSubmission) {
+      const err: any = new Error('Duplicate submission blocked: this candidate has already been submitted to this job requisition.');
+      err.statusCode = 409;
+      err.code = 'DUPLICATE_SUBMISSION';
+      throw err;
+    }
 
-  let applicationId = existingApp?.id || null;
-  if (!applicationId) {
-    const createdApp = await prisma.candidateApplication.create({
+    const [candidate, job, existingApp] = await Promise.all([
+      prisma.candidate.findUnique({ where: { id: params.candidateId } }),
+      prisma.job.findUnique({ where: { id: params.jobId } }),
+      prisma.candidateApplication.findUnique({
+        where: { job_id_candidate_id: { job_id: params.jobId, candidate_id: params.candidateId } },
+      }),
+    ]);
+
+    if (!candidate || !job) {
+      throw new Error('Valid candidate and job are required for client submission.');
+    }
+
+    let applicationId = existingApp?.id || null;
+    if (!applicationId) {
+      const createdApp = await prisma.candidateApplication.create({
+        data: {
+          organizationId: params.organizationId,
+          job_id: job.id,
+          candidate_id: candidate.id,
+          currentStage: ApplicationStage.SUBMITTED_TO_CLIENT,
+          stage: 'SUBMITTED_TO_CLIENT',
+          outcome: 'SUBMITTED',
+          status: 'active',
+          submittedAt: new Date(),
+          assignedRecruiterId: isUuid(params.actor.userId) ? params.actor.userId : null,
+        },
+      });
+      applicationId = createdApp.id;
+    } else {
+      const prev = existingApp?.currentStage || existingApp?.stage || 'SCREENING';
+      await prisma.candidateApplication.update({
+        where: { id: applicationId },
+        data: {
+          currentStage: ApplicationStage.SUBMITTED_TO_CLIENT,
+          stage: 'SUBMITTED_TO_CLIENT',
+          outcome: 'SUBMITTED',
+          stageEnteredAt: new Date(),
+          submittedAt: existingApp?.submittedAt || new Date(),
+        },
+      });
+      await recordApplicationEvent({
+        organizationId: params.organizationId,
+        applicationId,
+        candidateId: candidate.id,
+        jobId: job.id,
+        eventType: 'STAGE_CHANGE',
+        fromStage: String(prev),
+        toStage: ApplicationStage.SUBMITTED_TO_CLIENT,
+        title: `Submitted to Client (${params.client.name})`,
+        description: params.recruiterNotes || undefined,
+        actorId: params.actor.userId,
+        actorName: params.actor.email || undefined,
+        actorRole: params.actor.role || undefined,
+      }).catch(() => null);
+    }
+
+    const evalRecord = await prisma.evaluation
+      .findFirst({ where: { candidateId: candidate.id, jobId: job.id }, orderBy: { createdAt: 'desc' } })
+      .catch(() => null);
+
+    const submission = await prisma.submission.create({
       data: {
         organizationId: params.organizationId,
-        job_id: job.id,
-        candidate_id: candidate.id,
-        currentStage: ApplicationStage.SUBMITTED_TO_CLIENT,
-        stage: 'SUBMITTED_TO_CLIENT',
-        outcome: 'SUBMITTED',
-        status: 'active',
-        submittedAt: new Date(),
-        assignedRecruiterId: isUuid(params.actor.userId) ? params.actor.userId : null,
+        clientId: params.client.id,
+        applicationId,
+        candidateId: candidate.id,
+        jobId: job.id,
+        submissionKey,
+        submittedById: isUuid(params.actor.userId) ? params.actor.userId : null,
+        clientName: params.client.name,
+        jobTitle: job.position,
+        status: 'SUBMITTED',
+        atsScore: evalRecord?.atsScore ?? evalRecord?.score ?? existingApp?.match_score ?? null,
+        candidateName: candidate.name || 'Candidate',
+        contactNumber: candidate.phone || null,
+        email: candidate.email || null,
+        currentLocation: candidate.location || null,
+        currentCtc: candidate.currentCtc || null,
+        expectedCtc: candidate.expectedCtc || null,
+        noticePeriod: candidate.noticePeriod || null,
+        experience: candidate.total_experience || null,
+        originalCvFileName: candidate.resume_file_url || null,
+        recruiterNotes: params.recruiterNotes || null,
       },
     });
-    applicationId = createdApp.id;
-  } else {
-    const prev = existingApp?.currentStage || existingApp?.stage || 'SCREENING';
-    await prisma.candidateApplication.update({
-      where: { id: applicationId },
-      data: {
-        currentStage: ApplicationStage.SUBMITTED_TO_CLIENT,
-        stage: 'SUBMITTED_TO_CLIENT',
-        outcome: 'SUBMITTED',
-        stageEnteredAt: new Date(),
-        submittedAt: existingApp?.submittedAt || new Date(),
-      },
-    });
-    await recordApplicationEvent({
+
+    await recordActivityLog({
       organizationId: params.organizationId,
-      applicationId,
-      candidateId: candidate.id,
-      jobId: job.id,
-      eventType: 'STAGE_CHANGE',
-      fromStage: String(prev),
-      toStage: ApplicationStage.SUBMITTED_TO_CLIENT,
-      title: `Submitted to Client (${params.client.name})`,
-      description: params.recruiterNotes || undefined,
       actorId: params.actor.userId,
-      actorName: params.actor.email || undefined,
-      actorRole: params.actor.role || undefined,
+      actorEmail: params.actor.email,
+      actorRole: params.actor.role,
+      action: 'CLIENT_SUBMISSION',
+      entityType: 'Submission',
+      entityId: submission.id,
+      summary: `Submitted ${candidate.name || 'Candidate'} to ${params.client.name} for ${job.position}`,
+      changes: { clientId: params.client.id, applicationId, candidateId: candidate.id, jobId: job.id },
     }).catch(() => null);
-  }
 
-  const evalRecord = await prisma.evaluation
-    .findFirst({ where: { candidateId: candidate.id, jobId: job.id }, orderBy: { createdAt: 'desc' } })
-    .catch(() => null);
-
-  const submission = await prisma.submission.create({
-    data: {
-      organizationId: params.organizationId,
-      clientId: params.client.id,
+    await triggerTaskForStageTransition({
+      targetStage: ApplicationStage.SUBMITTED_TO_CLIENT,
       applicationId,
       candidateId: candidate.id,
       jobId: job.id,
-      submittedById: isUuid(params.actor.userId) ? params.actor.userId : null,
-      clientName: params.client.name,
-      jobTitle: job.position,
-      status: 'SUBMITTED',
-      atsScore: evalRecord?.atsScore ?? evalRecord?.score ?? existingApp?.match_score ?? null,
-      candidateName: candidate.name || 'Candidate',
-      contactNumber: candidate.phone || null,
-      email: candidate.email || null,
-      currentLocation: candidate.location || null,
-      currentCtc: candidate.currentCtc || null,
-      expectedCtc: candidate.expectedCtc || null,
-      noticePeriod: candidate.noticePeriod || null,
-      experience: candidate.total_experience || null,
-      originalCvFileName: candidate.resume_file_url || null,
-      recruiterNotes: params.recruiterNotes || null,
-    },
-  });
-
-  await recordActivityLog({
-    organizationId: params.organizationId,
-    actorId: params.actor.userId,
-    actorEmail: params.actor.email,
-    actorRole: params.actor.role,
-    action: 'CLIENT_SUBMISSION',
-    entityType: 'Submission',
-    entityId: submission.id,
-    summary: `Submitted ${candidate.name || 'Candidate'} to ${params.client.name} for ${job.position}`,
-    changes: { clientId: params.client.id, applicationId, candidateId: candidate.id, jobId: job.id },
-  }).catch(() => null);
-
-  await triggerTaskForStageTransition({
-    targetStage: ApplicationStage.SUBMITTED_TO_CLIENT,
-    applicationId,
-    candidateId: candidate.id,
-    jobId: job.id,
-    submissionId: submission.id,
-    organizationId: params.organizationId,
-    actor: {
-      userId: params.actor.userId,
-      email: params.actor.email,
-      role: params.actor.role,
+      submissionId: submission.id,
       organizationId: params.organizationId,
-    },
-  }).catch(() => null);
+      actor: {
+        userId: params.actor.userId,
+        email: params.actor.email,
+        role: params.actor.role,
+        organizationId: params.organizationId,
+      },
+    }).catch(() => null);
 
-  return submission;
+    return submission;
+  });
 }
 
 export async function recordClientFeedbackAndSync(params: {

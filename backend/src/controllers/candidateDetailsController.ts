@@ -4,6 +4,7 @@ import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as orgsMatch, resolveAuditOrgId } from '../utils/orgUtils';
 import { syncCandidateToPipeline } from './workspacePersistenceController';
+import { withIdentityLock } from '../services/candidateLifecycleService';
 
 const TARGET_TYPE = 'CANDIDATE_SUBMISSION_DETAILS';
 const FILE_TARGET_TYPE = 'CANDIDATE_DETAIL_FILE';
@@ -159,86 +160,93 @@ export const saveCandidateSubmissionDetails = async (req: AuthRequest, res: Resp
       : null;
 
     const targetId = buildTargetKey(candidateId, jobId);
-    const candidateLogs = await prisma.auditLog.findMany({
-      where: {
-        targetType: TARGET_TYPE,
-        OR: [{ targetId }, { targetId: candidateId }],
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    const existingLog = candidateLogs.find((l) => {
-      const det: any = l.details;
-      const logOrg = det?.organizationId;
-      return isSuperAdminCaller || !logOrg || orgsMatch(logOrg, userOrgId);
-    });
-
-    const existingDetails: any = existingLog?.details && typeof existingLog.details === 'object' ? existingLog.details : {};
-    const nowIso = new Date().toISOString();
-
-    const resolvedOriginalCvName =
-      String(
-        existingDetails.originalCvFileName ||
-        targetCandidate?.resume_file_url ||
-        body.originalCvFileName ||
-        ''
-      ).trim() || undefined;
-
-    const record: CandidateSubmissionDetailsPayload = {
-      id: targetId,
-      candidateId,
-      jobId: jobId || existingDetails.jobId || undefined,
-      jobTitle: String(body.jobTitle || existingDetails.jobTitle || body.process || '').trim() || undefined,
-      clientName: String(body.clientName || existingDetails.clientName || '').trim() || undefined,
-      atsScore: typeof body.atsScore === 'number' ? body.atsScore : (typeof existingDetails.atsScore === 'number' ? existingDetails.atsScore : null),
-      name,
-      fatherName: String(body.fatherName || '').trim(),
-      contactNumber: String(body.contactNumber || '').trim(),
-      email: String(body.email || '').trim(),
-      dob: String(body.dob || '').trim(),
-      qualification: String(body.qualification || '').trim(),
-      currentLocation: String(body.currentLocation || '').trim(),
-      currentCtc: String(body.currentCtc || '').trim(),
-      experience: String(body.experience || '').trim(),
-      process: String(body.process || '').trim(),
-      languagesKnown: String(body.languagesKnown || '').trim(),
-      aadhaarNumber: String(body.aadhaarNumber || '').trim(),
-      panNumber: String(body.panNumber || '').trim().toUpperCase(),
-      maritalStatus: String(body.maritalStatus || '').trim(),
-      altMobileNumber: String(body.altMobileNumber || '').trim(),
-      organizationId: userOrgId,
-      submittedByUserId: existingDetails.submittedByUserId || req.user.userId,
-      submittedByName: submitterUser?.name || existingDetails.submittedByName || req.user.email || 'Recruiter',
-      submittedByEmail: submitterUser?.email || existingDetails.submittedByEmail || req.user.email || '',
-      submittedAt: existingDetails.submittedAt || nowIso,
-      updatedAt: nowIso,
-      originalCvFileName: resolvedOriginalCvName,
-      hasOriginalCv: Boolean(resolvedOriginalCvName || targetCandidate?.file_hash || targetCandidate),
-      files: Array.isArray(existingDetails.files) ? existingDetails.files : [],
-    };
-
-    if (existingLog) {
-      await prisma.auditLog.update({
-        where: { id: existingLog.id },
-        data: {
-          organizationId: validOrgId,
-          userId: submitterUser?.id || existingLog.userId || null,
-          action: 'CANDIDATE_DETAILS_UPDATED',
-          targetId,
-          details: record as any,
-        },
-      });
-    } else {
-      await prisma.auditLog.create({
-        data: {
-          organizationId: validOrgId,
-          userId: submitterUser?.id || null,
-          action: 'CANDIDATE_DETAILS_SUBMITTED',
+    const savedAuditRecord = await withIdentityLock([`sub_details:${userOrgId}:${targetId}`], async () => {
+      const candidateLogs = await prisma.auditLog.findMany({
+        where: {
           targetType: TARGET_TYPE,
-          targetId,
-          details: record as any,
+          OR: [{ targetId }, { targetId: candidateId }],
         },
+        orderBy: { createdAt: 'desc' },
       });
-    }
+      const existingLog = candidateLogs.find((l) => {
+        const det: any = l.details;
+        const logOrg = det?.organizationId;
+        return isSuperAdminCaller || !logOrg || orgsMatch(logOrg, userOrgId);
+      });
+
+      const existingDetails: any = existingLog?.details && typeof existingLog.details === 'object' ? existingLog.details : {};
+      const nowIso = new Date().toISOString();
+
+      const resolvedOriginalCvName =
+        String(
+          existingDetails.originalCvFileName ||
+          targetCandidate?.resume_file_url ||
+          body.originalCvFileName ||
+          ''
+        ).trim() || undefined;
+
+      const recordPayload: CandidateSubmissionDetailsPayload = {
+        id: targetId,
+        candidateId,
+        jobId: jobId || existingDetails.jobId || undefined,
+        jobTitle: String(body.jobTitle || existingDetails.jobTitle || body.process || '').trim() || undefined,
+        clientName: String(body.clientName || existingDetails.clientName || '').trim() || undefined,
+        atsScore: typeof body.atsScore === 'number' ? body.atsScore : (typeof existingDetails.atsScore === 'number' ? existingDetails.atsScore : null),
+        name,
+        fatherName: String(body.fatherName || '').trim(),
+        contactNumber: String(body.contactNumber || '').trim(),
+        email: String(body.email || '').trim(),
+        dob: String(body.dob || '').trim(),
+        qualification: String(body.qualification || '').trim(),
+        currentLocation: String(body.currentLocation || '').trim(),
+        currentCtc: String(body.currentCtc || '').trim(),
+        experience: String(body.experience || '').trim(),
+        process: String(body.process || '').trim(),
+        languagesKnown: String(body.languagesKnown || '').trim(),
+        aadhaarNumber: String(body.aadhaarNumber || '').trim(),
+        panNumber: String(body.panNumber || '').trim().toUpperCase(),
+        maritalStatus: String(body.maritalStatus || '').trim(),
+        altMobileNumber: String(body.altMobileNumber || '').trim(),
+        organizationId: userOrgId,
+        submittedByUserId: existingDetails.submittedByUserId || req.user!.userId,
+        submittedByName: submitterUser?.name || existingDetails.submittedByName || req.user!.email || 'Recruiter',
+        submittedByEmail: submitterUser?.email || existingDetails.submittedByEmail || req.user!.email || '',
+        submittedAt: existingDetails.submittedAt || nowIso,
+        updatedAt: nowIso,
+        originalCvFileName: resolvedOriginalCvName,
+        hasOriginalCv: Boolean(resolvedOriginalCvName || targetCandidate?.file_hash || targetCandidate),
+        files: Array.isArray(existingDetails.files) ? existingDetails.files : [],
+      };
+
+      if (existingLog) {
+        await prisma.auditLog.update({
+          where: { id: existingLog.id },
+          data: {
+            organizationId: validOrgId,
+            userId: submitterUser?.id || existingLog.userId || null,
+            action: 'CANDIDATE_DETAILS_UPDATED',
+            targetId,
+            details: recordPayload as any,
+          },
+        });
+      } else {
+        await prisma.auditLog.create({
+          data: {
+            organizationId: validOrgId,
+            userId: submitterUser?.id || null,
+            action: 'CANDIDATE_DETAILS_SUBMITTED',
+            targetType: TARGET_TYPE,
+            targetId,
+            details: recordPayload as any,
+          },
+        });
+      }
+
+      return { record: recordPayload, existingDetails };
+    });
+
+    const record = savedAuditRecord.record;
+    const existingDetails = savedAuditRecord.existingDetails;
 
     // Keep core Candidate, CandidateApplication & Evaluation rows synchronized (never lose data across views)
     const ownerUserId =

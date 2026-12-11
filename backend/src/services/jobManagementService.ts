@@ -2,6 +2,7 @@ import { ApplicationStage, OfferStatus } from '@prisma/client';
 import prisma from '../config/prisma';
 import { buildOrgFilter, isUuid } from '../utils/orgUtils';
 import { validateJobPayload } from '../utils/dbValidation';
+import { nextSequentialCode } from '../utils/codeGenerator';
 import { recordActivityLog } from './activityHistoryService';
 import { ACTIVE_RECORD_FILTER } from './rbacService';
 
@@ -26,25 +27,12 @@ export function normalizeSkillArray(raw: unknown): string[] {
 }
 
 export async function generateNextJobCode(organizationId: string): Promise<string> {
-  const rows = await prisma.job
-    .findMany({
-      where: {
-        organizationId: buildOrgFilter(organizationId),
-        jobCode: { not: null },
-      },
-      select: { jobCode: true },
-    })
-    .catch(() => []);
-
-  let maxNum = 1000;
-  for (const r of rows) {
-    const m = String(r.jobCode || '').match(/^JOB-(\d+)$/i);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  return `JOB-${maxNum + 1}`;
+  return nextSequentialCode({
+    organizationId,
+    entity: 'JOB',
+    prefix: 'JOB',
+    startAt: 1000,
+  });
 }
 
 export async function resolveOrUpsertClient(params: {

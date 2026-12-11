@@ -4,7 +4,7 @@ import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
 
-type ParamsCtx = { params: Promise<{ path: string[] }> | { path: string[] } };
+type ParamsCtx = { params: Promise<{ path: string[] }> };
 
 async function forward(req: NextRequest, context: ParamsCtx) {
   const resolved = await context.params;

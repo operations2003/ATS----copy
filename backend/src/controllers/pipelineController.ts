@@ -397,6 +397,7 @@ export const transitionPipelineStageController = async (req: AuthRequest, res: R
       note: req.body?.note,
       assignedRecruiterId: req.body?.assignedRecruiterId,
       currentRound: req.body?.currentRound,
+      expectedStage: req.body?.expectedStage ?? req.body?.previousStage,
     });
 
     res.status(200).json({

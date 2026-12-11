@@ -29,6 +29,7 @@ import {
   userHasPermission,
 } from '../services/rbacService';
 import { generateNextApplicationCode } from '../services/applicationService';
+import { nextSequentialCode } from '../utils/codeGenerator';
 import {
   evaluateAndEnrichCandidateRecord,
   mapDbCandidateToRecord,
@@ -84,24 +85,12 @@ export function extractCompensationAndNoticeFromText(rawText?: string | null): {
  * Generates the next unique sequential candidateCode (CAND-1001, CAND-1002, ...) for an organization.
  */
 export async function generateNextCandidateCode(organizationId: string): Promise<string> {
-  const orgFilter = buildOrgFilter(organizationId);
-  const existingCodes = await prisma.candidate.findMany({
-    where: {
-      organizationId: orgFilter,
-      candidateCode: { not: null },
-    },
-    select: { candidateCode: true },
-  }).catch(() => []);
-
-  let maxNum = 1000;
-  for (const row of existingCodes) {
-    const m = String(row.candidateCode || '').match(/^CAND-(\d+)$/i);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  return `CAND-${maxNum + 1}`;
+  return nextSequentialCode({
+    organizationId,
+    entity: 'CANDIDATE',
+    prefix: 'CAND',
+    startAt: 1000,
+  });
 }
 
 function normalizeSkillsInput(rawSkills: unknown): string[] {

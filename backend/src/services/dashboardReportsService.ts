@@ -163,7 +163,51 @@ export const METRIC_FORMULAS: Record<string, string> = {
   offerAcceptanceRatePct: '((Accepted + Joined) / Non-Draft Offers) * 100',
 };
 
+type HireIqAnalyticsResult = Awaited<ReturnType<typeof computeHireIqAnalytics>>;
+const ANALYTICS_CACHE = new Map<string, { expiresAt: number; payload: HireIqAnalyticsResult }>();
+const ANALYTICS_INFLIGHT = new Map<string, Promise<HireIqAnalyticsResult>>();
+const ANALYTICS_CACHE_TTL_MS = 2500;
+
+export function invalidateAnalyticsCache(organizationId?: string): void {
+  if (!organizationId) {
+    ANALYTICS_CACHE.clear();
+    return;
+  }
+  for (const k of ANALYTICS_CACHE.keys()) {
+    if (k.startsWith(`${organizationId}:`)) ANALYTICS_CACHE.delete(k);
+  }
+}
+
 export async function buildHireIqAnalytics(
+  caller: AnalyticsCaller,
+  rawFilters: AnalyticsFilterInput = {}
+): Promise<HireIqAnalyticsResult> {
+  const callerOrg = caller.organizationId || 'org-tasknera';
+  const cacheKey = `${callerOrg}:${caller.userId}:${caller.role || ''}:${JSON.stringify(rawFilters)}`;
+  const cached = ANALYTICS_CACHE.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.payload;
+  }
+  const existingFlight = ANALYTICS_INFLIGHT.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const runPromise = computeHireIqAnalytics(caller, rawFilters)
+    .then((payload) => {
+      if (ANALYTICS_CACHE.size > 100) ANALYTICS_CACHE.clear();
+      ANALYTICS_CACHE.set(cacheKey, { expiresAt: Date.now() + ANALYTICS_CACHE_TTL_MS, payload });
+      return payload;
+    })
+    .finally(() => {
+      ANALYTICS_INFLIGHT.delete(cacheKey);
+    });
+
+  ANALYTICS_INFLIGHT.set(cacheKey, runPromise);
+  return runPromise;
+}
+
+async function computeHireIqAnalytics(
   caller: AnalyticsCaller,
   rawFilters: AnalyticsFilterInput = {}
 ) {

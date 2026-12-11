@@ -590,7 +590,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       sourceFilter
     );
 
-    const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '250'), 10) || 250, 1), 500);
+    const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '100'), 10) || 100, 1), 500);
     const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
     const [scope, canViewPii] = await Promise.all([
       resolveAccessScope(req.user),
@@ -659,10 +659,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
         const skillTerms = skillsFilter.split(',').map((s) => s.trim()).filter(Boolean);
         for (const term of skillTerms) {
           andConditions.push({
-            OR: [
-              { skills: { some: { skill: { contains: term, mode: 'insensitive' } } } },
-              { raw_text: { contains: term, mode: 'insensitive' } },
-            ],
+            skills: { some: { skill: { contains: term, mode: 'insensitive' } } },
           });
         }
       }
@@ -1698,9 +1695,6 @@ export async function evaluateAndEnrichCandidateRecord(
       const candUuid = candidateRecord.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateRecord.id)
         ? candidateRecord.id
         : null;
-      if (candUuid) {
-        await updateCandidateProcessingStage(candUuid, 'scoring');
-      }
 
       const evalPayload = await evaluateCandidateAgainstRequirements(candidateRecord, jobData, reqs);
       const finalScore = evalPayload.overallScore ?? evalPayload.overallMatch ?? 0;
@@ -2764,23 +2758,23 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           source: uploadSource,
         };
 
-        if (file.buffer) {
-          await persistResumeBinary({
-            buffer: file.buffer,
-            fileName,
-            mimeType: fileMime,
-            candidateId: newRecord.id,
-            fileHash,
-            orgId: userOrgId,
-            userId: uploaderId,
-          });
-        }
-
-        await persistCandidateChildRecords(newRecord.id, newRecord);
-
-        if (dbJobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newRecord.id)) {
-          await ensureInitialHiringActivity(dbJobId, newRecord.id, userOrgId, req.user);
-        }
+        await Promise.all([
+          file.buffer
+            ? persistResumeBinary({
+                buffer: file.buffer,
+                fileName,
+                mimeType: fileMime,
+                candidateId: newRecord.id,
+                fileHash,
+                orgId: userOrgId,
+                userId: uploaderId,
+              })
+            : Promise.resolve(),
+          persistCandidateChildRecords(newRecord.id, newRecord),
+          dbJobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newRecord.id)
+            ? ensureInitialHiringActivity(dbJobId, newRecord.id, userOrgId, req.user)
+            : Promise.resolve(),
+        ]);
 
         // Automatically evaluate candidate against job requirements ONLY AFTER extraction succeeded
         if (jobId && jobId !== 'pool') {
