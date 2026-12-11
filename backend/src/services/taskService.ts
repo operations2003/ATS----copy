@@ -266,13 +266,29 @@ export function formatTaskDto(task: any, now = new Date()) {
 
 const TASK_INCLUDE = {
   candidate: {
-    select: { id: true, candidateCode: true, name: true, email: true, phone: true, current_title: true },
+    select: {
+      id: true,
+      candidateCode: true,
+      name: true,
+      email: true,
+      phone: true,
+      current_title: true,
+      user: { select: { id: true, name: true, email: true, role: true } },
+    },
   },
   job: {
     select: { id: true, jobCode: true, position: true, client: true, clientId: true, status: true },
   },
   application: {
-    select: { id: true, applicationCode: true, currentStage: true, stage: true, status: true },
+    select: {
+      id: true,
+      applicationCode: true,
+      currentStage: true,
+      stage: true,
+      status: true,
+      assignedRecruiterId: true,
+      assignedRecruiter: { select: { id: true, name: true, email: true, role: true } },
+    },
   },
   client: {
     select: { id: true, clientCode: true, name: true },

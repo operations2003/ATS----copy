@@ -119,7 +119,15 @@ export const getTaskLookupsController = async (req: AuthRequest, res: Response):
       prisma.candidate
         .findMany({
           where: orgWhere,
-          select: { id: true, candidateCode: true, name: true, email: true, current_title: true },
+          select: {
+            id: true,
+            candidateCode: true,
+            name: true,
+            email: true,
+            current_title: true,
+            created_by: true,
+            user: { select: { id: true, name: true, email: true, role: true } },
+          },
           orderBy: { created_at: 'desc' },
           take: 300,
         })
@@ -133,7 +141,16 @@ export const getTaskLookupsController = async (req: AuthRequest, res: Response):
             currentStage: true,
             candidate_id: true,
             job_id: true,
-            candidate: { select: { id: true, name: true, candidateCode: true } },
+            assignedRecruiterId: true,
+            assignedRecruiter: { select: { id: true, name: true, email: true, role: true } },
+            candidate: {
+              select: {
+                id: true,
+                name: true,
+                candidateCode: true,
+                user: { select: { id: true, name: true, email: true, role: true } },
+              },
+            },
             job: { select: { id: true, position: true, client: true, jobCode: true } },
           },
           orderBy: { updated_at: 'desc' },

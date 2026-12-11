@@ -38,9 +38,21 @@ interface TaskRecord {
   applicationId?: string | null;
   clientId?: string | null;
   assignedToId?: string | null;
-  candidate?: { id: string; candidateCode?: string | null; name: string; email?: string | null } | null;
+  candidate?: {
+    id: string;
+    candidateCode?: string | null;
+    name: string;
+    email?: string | null;
+    user?: { id: string; name?: string | null; email: string; role?: string } | null;
+  } | null;
   job?: { id: string; jobCode?: string | null; position: string; client?: string | null } | null;
-  application?: { id: string; applicationCode?: string | null; currentStage?: string | null } | null;
+  application?: {
+    id: string;
+    applicationCode?: string | null;
+    currentStage?: string | null;
+    assignedRecruiterId?: string | null;
+    assignedRecruiter?: { id: string; name?: string | null; email: string; role?: string } | null;
+  } | null;
   client?: { id: string; clientCode?: string | null; name: string } | null;
   assignedTo?: { id: string; name?: string | null; email: string; role?: string } | null;
   createdBy?: { id: string; name?: string | null; email: string; role?: string } | null;
@@ -191,14 +203,27 @@ export default function TasksPage() {
   const [lookups, setLookups] = useState<{
     users: Array<{ id: string; name?: string | null; email: string; role: string }>;
     jobs: Array<{ id: string; jobCode?: string | null; position: string; client?: string | null; clientId?: string | null }>;
-    candidates: Array<{ id: string; candidateCode?: string | null; name: string; email?: string | null }>;
+    candidates: Array<{
+      id: string;
+      candidateCode?: string | null;
+      name: string;
+      email?: string | null;
+      created_by?: string | null;
+      user?: { id: string; name?: string | null; email: string; role?: string } | null;
+    }>;
     applications: Array<{
       id: string;
       applicationCode?: string | null;
       currentStage?: string | null;
       candidate_id: string;
       job_id: string;
-      candidate?: { id: string; name: string } | null;
+      assignedRecruiterId?: string | null;
+      assignedRecruiter?: { id: string; name?: string | null; email: string; role?: string } | null;
+      candidate?: {
+        id: string;
+        name: string;
+        user?: { id: string; name?: string | null; email: string; role?: string } | null;
+      } | null;
       job?: { id: string; position: string; client?: string | null } | null;
     }>;
     clients: Array<{ id: string; clientCode?: string | null; name: string }>;
@@ -397,8 +422,53 @@ export default function TasksPage() {
         const jobMatch = lookups.jobs.find((j) => j.id === found.job_id);
         if (jobMatch?.clientId) setFClientId(jobMatch.clientId);
       }
+      if (!editingTask && isManager) {
+        const candRecruiterId =
+          found.assignedRecruiter?.id ||
+          found.assignedRecruiterId ||
+          found.candidate?.user?.id;
+        if (candRecruiterId) {
+          setFAssignedToId(candRecruiterId);
+        }
+      }
     }
   };
+
+  const handleCandidateSelect = (candIdVal: string) => {
+    setFCandidateId(candIdVal);
+    if (!candIdVal || editingTask || !isManager) return;
+    const candMatch = lookups.candidates.find((c) => c.id === candIdVal);
+    const appMatch = lookups.applications.find((a) => a.candidate_id === candIdVal);
+    const preferredAssigneeId =
+      appMatch?.assignedRecruiter?.id ||
+      appMatch?.assignedRecruiterId ||
+      candMatch?.user?.id;
+    if (preferredAssigneeId) {
+      setFAssignedToId(preferredAssigneeId);
+    }
+  };
+
+  const selectedAssigneeUser = useMemo(
+    () => lookups.users.find((u) => u.id === fAssignedToId) || null,
+    [lookups.users, fAssignedToId]
+  );
+
+  const candidateFollowupAssignee = useMemo(() => {
+    const appMatch = fApplicationId
+      ? lookups.applications.find((a) => a.id === fApplicationId)
+      : fCandidateId
+        ? lookups.applications.find((a) => a.candidate_id === fCandidateId)
+        : undefined;
+    const candMatch = fCandidateId ? lookups.candidates.find((c) => c.id === fCandidateId) : undefined;
+    const rec = appMatch?.assignedRecruiter || appMatch?.candidate?.user || candMatch?.user || null;
+    if (!rec) return null;
+    return {
+      id: rec.id,
+      name: rec.name || rec.email,
+      email: rec.email,
+      role: rec.role || 'RECRUITER',
+    };
+  }, [fApplicationId, fCandidateId, lookups.applications, lookups.candidates]);
 
   const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -973,30 +1043,60 @@ export default function TasksPage() {
                       </div>
                     )}
 
-                    {/* Metadata & Completion Notes */}
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-1">
-                      <span>
-                        Owner: <strong className="text-slate-800">{task.assignedTo?.name || task.assignedTo?.email || 'Unassigned'}</strong>
-                      </span>
-                      <span>
-                        Due:{' '}
-                        <strong className={task.isOverdue ? 'text-rose-600' : 'text-slate-800'}>
-                          {task.dueAt ? new Date(task.dueAt).toLocaleString() : 'No due date'}
-                        </strong>
-                      </span>
-                      <span>
-                        Reminder:{' '}
-                        <strong className="text-slate-700">
-                          {task.reminderEnabled && task.reminderAt
-                            ? `${new Date(task.reminderAt).toLocaleString()} (${task.reminderChannel || 'IN_APP'})`
-                            : 'Off'}
-                        </strong>
-                      </span>
-                      {task.completedAt && (
-                        <span className="text-emerald-700 font-semibold">
-                          Completed {new Date(task.completedAt).toLocaleString()}
+                    {/* Metadata & Follow-up Assignee Card */}
+                    <div className="mt-2 rounded-xl bg-slate-50/90 border border-slate-200/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-slate-600">
+                          <span className="w-5 h-5 rounded-full bg-[#3563E9] text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                            {(task.assignedTo?.name || task.assignedTo?.email || 'U').charAt(0).toUpperCase()}
+                          </span>
+                          <span>
+                            Follow-up Assignee:{' '}
+                            <strong className="text-slate-900">
+                              {task.assignedTo?.name || task.assignedTo?.email || 'Unassigned'}
+                            </strong>
+                            {task.assignedTo?.role && (
+                              <span className="ml-1 text-[10px] font-semibold text-slate-500">
+                                ({task.assignedTo.role})
+                              </span>
+                            )}
+                          </span>
                         </span>
-                      )}
+
+                        {(task.application?.assignedRecruiter || task.candidate?.user) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600">
+                            Candidate Assignee:{' '}
+                            <strong className="text-slate-900">
+                              {task.application?.assignedRecruiter?.name ||
+                                task.application?.assignedRecruiter?.email ||
+                                task.candidate?.user?.name ||
+                                task.candidate?.user?.email}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-500">
+                        <span>
+                          Due:{' '}
+                          <strong className={task.isOverdue ? 'text-rose-600' : 'text-slate-800'}>
+                            {task.dueAt ? new Date(task.dueAt).toLocaleString() : 'No due date'}
+                          </strong>
+                        </span>
+                        <span>
+                          Reminder:{' '}
+                          <strong className="text-slate-700">
+                            {task.reminderEnabled && task.reminderAt
+                              ? `${new Date(task.reminderAt).toLocaleString()} (${task.reminderChannel || 'IN_APP'})`
+                              : 'Off'}
+                          </strong>
+                        </span>
+                        {task.completedAt && (
+                          <span className="text-emerald-700 font-semibold">
+                            Completed {new Date(task.completedAt).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {task.completionNotes && (
@@ -1057,139 +1157,195 @@ export default function TasksPage() {
 
       {/* CREATE / EDIT TASK MODAL */}
       {taskModalOpen && (
-        <div className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-lg font-extrabold text-slate-900">
-                {editingTask ? `Edit Task ${editingTask.taskCode || ''}` : 'Create Follow-up Task'}
-              </h2>
+        <div
+          className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !savingTask) setTaskModalOpen(false);
+          }}
+        >
+          <div className="bg-white border border-[#EAECF0] rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-6 py-4 shrink-0">
+              <div>
+                <h2 className="text-lg font-black text-[#101828] tracking-tight">
+                  {editingTask ? `Edit Follow-up Task ${editingTask.taskCode || ''}` : 'Create Follow-up Task'}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Configure task details, follow-up assignee, schedule reminder, and candidate linkage.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setTaskModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer"
+                className="w-8 h-8 rounded-full hover:bg-slate-200/70 text-slate-400 hover:text-slate-700 text-xl font-bold flex items-center justify-center cursor-pointer transition"
               >
                 ×
               </button>
             </div>
 
-            <form onSubmit={handleSaveTask} className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Task Title *</label>
-                <input
-                  required
-                  type="text"
-                  value={fTitle}
-                  onChange={(e) => setFTitle(e.target.value)}
-                  placeholder="e.g. Follow up with Acme HR for Technical Round feedback"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 outline-none focus:border-[#3563E9]"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Description / Context</label>
-                <textarea
-                  rows={2}
-                  value={fDescription}
-                  onChange={(e) => setFDescription(e.target.value)}
-                  placeholder="Add call points, feedback questions, or onboarding checklist details..."
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 outline-none focus:border-[#3563E9] resize-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Task Type</label>
-                  <select
-                    value={fTaskType}
-                    onChange={(e) => setFTaskType(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
-                  >
-                    {taskTypes.map((tp) => (
-                      <option key={tp} value={tp}>
-                        {TASK_TYPE_LABELS[tp] || tp.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
+            <form onSubmit={handleSaveTask} className="overflow-y-auto p-6 space-y-4 text-xs">
+              {/* Card 1: Core Task Info */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3.5 shadow-2xs">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  1. Task Overview
                 </div>
 
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Priority</label>
-                  <select
-                    value={fPriority}
-                    onChange={(e) => setFPriority(e.target.value as TaskPriority)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
-                  >
-                    <option value="LOW">Low</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="HIGH">High</option>
-                    <option value="URGENT">Urgent</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Status</label>
-                  <select
-                    value={fStatus}
-                    onChange={(e) => setFStatus(e.target.value as TaskStatus)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
-                  >
-                    <option value="OPEN">Open</option>
-                    <option value="IN_PROGRESS">In Progress</option>
-                    <option value="BLOCKED">Blocked</option>
-                    <option value="COMPLETED">Completed</option>
-                    <option value="CANCELLED">Cancelled</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">
-                    Task Owner {!isManager && <span className="text-[10px] text-slate-400">(Assigned to you)</span>}
-                  </label>
-                  <select
-                    value={fAssignedToId}
-                    disabled={!isManager}
-                    onChange={(e) => setFAssignedToId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold disabled:opacity-70"
-                  >
-                    <option value="">Unassigned</option>
-                    {lookups.users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name || u.email} ({u.role})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Due Date &amp; Time</label>
+                  <label className="font-bold text-slate-800 block mb-1">Task Title *</label>
                   <input
-                    type="datetime-local"
-                    value={fDueAt}
-                    onChange={(e) => setFDueAt(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                    required
+                    type="text"
+                    value={fTitle}
+                    onChange={(e) => setFTitle(e.target.value)}
+                    placeholder="e.g. Follow up with Acme HR for Technical Round feedback"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15 transition"
                   />
                 </div>
+
+                <div>
+                  <label className="font-bold text-slate-800 block mb-1">Description / Context</label>
+                  <textarea
+                    rows={2}
+                    value={fDescription}
+                    onChange={(e) => setFDescription(e.target.value)}
+                    placeholder="Add call points, feedback questions, or onboarding checklist details..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white outline-none focus:border-[#3563E9] focus:ring-2 focus:ring-[#3563E9]/15 transition resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Task Type</label>
+                    <select
+                      value={fTaskType}
+                      onChange={(e) => setFTaskType(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white font-semibold outline-none focus:border-[#3563E9]"
+                    >
+                      {taskTypes.map((tp) => (
+                        <option key={tp} value={tp}>
+                          {TASK_TYPE_LABELS[tp] || tp.replace(/_/g, ' ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Priority</label>
+                    <select
+                      value={fPriority}
+                      onChange={(e) => setFPriority(e.target.value as TaskPriority)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white font-semibold outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="LOW">Low</option>
+                      <option value="MEDIUM">Medium</option>
+                      <option value="HIGH">High</option>
+                      <option value="URGENT">Urgent</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Status</label>
+                    <select
+                      value={fStatus}
+                      onChange={(e) => setFStatus(e.target.value as TaskStatus)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white font-semibold outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="OPEN">Open</option>
+                      <option value="IN_PROGRESS">In Progress</option>
+                      <option value="BLOCKED">Blocked</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
-              {/* Configurable Reminder Box */}
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
+              {/* Card 2: Follow-up Assignment & Due Date */}
+              <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                    2. Follow-up Assignee &amp; Schedule
+                  </span>
+                  {selectedAssigneeUser && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#EFF4FF] border border-[#C7D7FE] text-[10px] font-bold text-[#3563E9]">
+                      Assigned for Follow-ups: {selectedAssigneeUser.name || selectedAssigneeUser.email}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">
+                      Follow-up Assignee {!isManager && <span className="text-[10px] text-slate-400">(Assigned to you)</span>}
+                    </label>
+                    <select
+                      value={fAssignedToId}
+                      disabled={!isManager}
+                      onChange={(e) => setFAssignedToId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold disabled:opacity-70 outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="">Unassigned</option>
+                      {lookups.users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name || u.email} ({u.role})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Due Date &amp; Time</label>
+                    <input
+                      type="datetime-local"
+                      value={fDueAt}
+                      onChange={(e) => setFDueAt(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                    />
+                  </div>
+                </div>
+
+                {candidateFollowupAssignee && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-emerald-200 px-3 py-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                        {candidateFollowupAssignee.name.charAt(0).toUpperCase()}
+                      </span>
+                      <span>
+                        Candidate Assigned To:{' '}
+                        <strong className="text-slate-900">{candidateFollowupAssignee.name}</strong>{' '}
+                        <span className="text-slate-400">({candidateFollowupAssignee.role})</span>
+                      </span>
+                    </div>
+                    {isManager && fAssignedToId !== candidateFollowupAssignee.id && (
+                      <button
+                        type="button"
+                        onClick={() => setFAssignedToId(candidateFollowupAssignee.id)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 font-bold text-[10px] cursor-pointer"
+                      >
+                        Assign Follow-up to {candidateFollowupAssignee.name.split(' ')[0]}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Card 3: Configurable Reminder Box */}
+              <div className="rounded-2xl bg-blue-50/40 border border-blue-200/80 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={fReminderEnabled}
                       onChange={(e) => setFReminderEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#3563E9]"
                     />
                     <span>Enable Task Reminder</span>
                   </label>
                   {fReminderEnabled && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={fReminderOffsetHours}
                         onChange={(e) => setFReminderOffsetHours(e.target.value)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold"
+                        className="min-w-[165px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 outline-none focus:border-[#3563E9]"
                       >
                         <option value="1">1 hour before due</option>
                         <option value="4">4 hours before due</option>
@@ -1201,7 +1357,7 @@ export default function TasksPage() {
                       <select
                         value={fReminderChannel}
                         onChange={(e) => setFReminderChannel(e.target.value as any)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold"
+                        className="min-w-[130px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 outline-none focus:border-[#3563E9]"
                       >
                         <option value="IN_APP">In-App Bell</option>
                         <option value="EMAIL">Email Alert</option>
@@ -1212,70 +1368,83 @@ export default function TasksPage() {
                 </div>
               </div>
 
-              {/* Entity Linking Section */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Link Application (auto-fills candidate &amp; job)</label>
-                  <select
-                    value={fApplicationId}
-                    onChange={(e) => handleApplicationSelect(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  >
-                    <option value="">No Application Linked</option>
-                    {lookups.applications.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {(a.applicationCode || a.id.slice(0, 8))} — {a.candidate?.name || 'Candidate'} ({a.job?.position || 'Job'})
-                      </option>
-                    ))}
-                  </select>
+              {/* Card 4: Entity Linking Section */}
+              <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-3">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  3. Link Candidate, Application &amp; Job
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">
+                      Link Application <span className="font-normal text-slate-400">(auto-fills details)</span>
+                    </label>
+                    <select
+                      value={fApplicationId}
+                      onChange={(e) => handleApplicationSelect(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="">No Application Linked</option>
+                      {lookups.applications.map((a) => {
+                        const recName = a.assignedRecruiter?.name || a.assignedRecruiter?.email || a.candidate?.user?.name;
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {(a.applicationCode || a.id.slice(0, 8))} — {a.candidate?.name || 'Candidate'} ({a.job?.position || 'Job'}){recName ? ` • ${recName}` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Link Candidate</label>
-                  <select
-                    value={fCandidateId}
-                    onChange={(e) => setFCandidateId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  >
-                    <option value="">No Candidate Linked</option>
-                    {lookups.candidates.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.candidateCode ? `(${c.candidateCode})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Link Candidate</label>
+                    <select
+                      value={fCandidateId}
+                      onChange={(e) => handleCandidateSelect(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="">No Candidate Linked</option>
+                      {lookups.candidates.map((c) => {
+                        const cRec = c.user?.name || c.user?.email;
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {c.name} {c.candidateCode ? `(${c.candidateCode})` : ''}{cRec ? ` — Assigned: ${cRec}` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Link Job Requisition</label>
-                  <select
-                    value={fJobId}
-                    onChange={(e) => setFJobId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  >
-                    <option value="">No Job Linked</option>
-                    {lookups.jobs.map((j) => (
-                      <option key={j.id} value={j.id}>
-                        {j.position} — {j.client}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Link Job Requisition</label>
+                    <select
+                      value={fJobId}
+                      onChange={(e) => setFJobId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="">No Job Linked</option>
+                      {lookups.jobs.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.position} — {j.client}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Link Client</label>
-                  <select
-                    value={fClientId}
-                    onChange={(e) => setFClientId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                  >
-                    <option value="">No Client Linked</option>
-                    {lookups.clients.map((cl) => (
-                      <option key={cl.id} value={cl.id}>
-                        {cl.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <label className="font-bold text-slate-800 block mb-1">Link Client</label>
+                    <select
+                      value={fClientId}
+                      onChange={(e) => setFClientId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
+                    >
+                      <option value="">No Client Linked</option>
+                      {lookups.clients.map((cl) => (
+                        <option key={cl.id} value={cl.id}>
+                          {cl.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
 
