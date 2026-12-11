@@ -164,10 +164,97 @@ function createExtendedPrismaClient(): PrismaClient {
           return query(args);
         },
       },
+      ...(process.env.ENABLE_DB_QUERY_TELEMETRY === 'true'
+        ? {
+            $allModels: {
+              async $allOperations({ model, operation, args, query }: any) {
+                const t0 = performance.now();
+                try {
+                  return await query(args);
+                } finally {
+                  const dt = performance.now() - t0;
+                  recordDbTelemetrySample(String(model || 'unknown'), String(operation || 'unknown'), dt);
+                }
+              },
+            },
+          }
+        : {}),
     },
   });
 
   return extended as unknown as PrismaClient;
+}
+
+interface DbTelemetryState {
+  totalQueries: number;
+  durationsMs: number[];
+  byModel: Record<string, { count: number; totalMs: number; maxMs: number }>;
+  slowestQueries: Array<{ model: string; operation: string; ms: number }>;
+}
+
+const DB_TELEMETRY: DbTelemetryState = {
+  totalQueries: 0,
+  durationsMs: [],
+  byModel: {},
+  slowestQueries: [],
+};
+
+function recordDbTelemetrySample(model: string, operation: string, ms: number): void {
+  DB_TELEMETRY.totalQueries++;
+  if (DB_TELEMETRY.durationsMs.length < 50000) {
+    DB_TELEMETRY.durationsMs.push(ms);
+  }
+  const key = `${model}.${operation}`;
+  const bucket = DB_TELEMETRY.byModel[key] || { count: 0, totalMs: 0, maxMs: 0 };
+  bucket.count++;
+  bucket.totalMs += ms;
+  if (ms > bucket.maxMs) bucket.maxMs = ms;
+  DB_TELEMETRY.byModel[key] = bucket;
+
+  if (DB_TELEMETRY.slowestQueries.length < 15 || ms > DB_TELEMETRY.slowestQueries[DB_TELEMETRY.slowestQueries.length - 1].ms) {
+    DB_TELEMETRY.slowestQueries.push({ model, operation, ms: Math.round(ms * 100) / 100 });
+    DB_TELEMETRY.slowestQueries.sort((a, b) => b.ms - a.ms);
+    if (DB_TELEMETRY.slowestQueries.length > 15) DB_TELEMETRY.slowestQueries.pop();
+  }
+}
+
+export function resetDbTelemetry(): void {
+  DB_TELEMETRY.totalQueries = 0;
+  DB_TELEMETRY.durationsMs.length = 0;
+  DB_TELEMETRY.byModel = {};
+  DB_TELEMETRY.slowestQueries = [];
+}
+
+export function getDbTelemetrySnapshot() {
+  const sorted = [...DB_TELEMETRY.durationsMs].sort((a, b) => a - b);
+  const pct = (p: number) =>
+    sorted.length === 0 ? 0 : Math.round((sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] || 0) * 100) / 100;
+  const avg =
+    sorted.length === 0
+      ? 0
+      : Math.round((sorted.reduce((a, b) => a + b, 0) / sorted.length) * 100) / 100;
+
+  const topOperations = Object.entries(DB_TELEMETRY.byModel)
+    .map(([op, s]) => ({
+      operation: op,
+      count: s.count,
+      totalMs: Math.round(s.totalMs * 100) / 100,
+      avgMs: Math.round((s.totalMs / Math.max(1, s.count)) * 100) / 100,
+      maxMs: Math.round(s.maxMs * 100) / 100,
+    }))
+    .sort((a, b) => b.totalMs - a.totalMs)
+    .slice(0, 12);
+
+  return {
+    totalQueries: DB_TELEMETRY.totalQueries,
+    avgMs: avg,
+    p50Ms: pct(50),
+    p95Ms: pct(95),
+    p99Ms: pct(99),
+    maxMs: sorted.length ? Math.round(sorted[sorted.length - 1] * 100) / 100 : 0,
+    topOperations,
+    slowestQueries: DB_TELEMETRY.slowestQueries,
+  };
 }
 
 declare global {

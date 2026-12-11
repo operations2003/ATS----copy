@@ -155,7 +155,7 @@ import { ensureDefaultAdmin } from './controllers/authController';
 import { bulkQueue } from './services/bulkQueueService';
 import { bulkUploadService } from './services/bulkUploadService';
 
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && require.main === module) {
   process.on('unhandledRejection', (reason) => {
     console.error('[Process UnhandledRejection]:', reason);
   });
