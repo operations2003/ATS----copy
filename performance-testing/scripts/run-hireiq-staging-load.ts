@@ -424,11 +424,11 @@ async function main() {
   const prisma = new PrismaClient({ datasources: { db: { url: STAGING_DB_URL } } });
 
   try {
-    console.log(`[1/5] Pushed staging MongoMemoryReplSet URI: ${STAGING_DB_URL}`);
-    execSync('npx prisma db push --skip-generate --accept-data-loss', {
+    console.log(`[1/5] Pushing Prisma schema to staging MongoMemoryReplSet URI: ${STAGING_DB_URL}`);
+    execSync(`"${path.join(backendDir, 'node_modules', '.bin', process.platform === 'win32' ? 'prisma.cmd' : 'prisma')}" db push --skip-generate --accept-data-loss`, {
       cwd: backendDir,
       env: { ...process.env, DATABASE_URL: STAGING_DB_URL },
-      stdio: 'pipe',
+      stdio: ['ignore', 'inherit', 'inherit'],
     });
 
     console.log('[2/5] Seeding isolated staging organization (zero production impact)...');
