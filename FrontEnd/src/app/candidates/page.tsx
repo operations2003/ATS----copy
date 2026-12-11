@@ -137,6 +137,7 @@ export default function CandidateDatabasePage() {
   const [isUploading, setIsUploading] = useState(false);
 
   const searchSeqRef = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadMetadata = useCallback(async () => {
     if (!token) return;
@@ -169,6 +170,10 @@ export default function CandidateDatabasePage() {
     recruiterId?: string;
   }) => {
     if (!token) return;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     const seq = ++searchSeqRef.current;
     setLoading(true);
     setError(null);
@@ -219,10 +224,15 @@ export default function CandidateDatabasePage() {
 
   useEffect(() => {
     if (authLoading || !isAuthenticated || !token) return;
-    const timer = setTimeout(() => {
+    debounceTimerRef.current = setTimeout(() => {
       fetchCandidates();
     }, 220);
-    return () => clearTimeout(timer);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
   }, [authLoading, isAuthenticated, token, fetchCandidates]);
 
   const clearAllFilters = () => {
@@ -494,11 +504,7 @@ export default function CandidateDatabasePage() {
             />
             <select
               value={jobFilter}
-              onChange={(e) => {
-                const val = e.target.value;
-                setJobFilter(val);
-                fetchCandidates({ jobId: val });
-              }}
+              onChange={(e) => setJobFilter(e.target.value)}
               className="px-3.5 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             >
               <option value="all">All Jobs</option>
@@ -510,11 +516,7 @@ export default function CandidateDatabasePage() {
             </select>
             <select
               value={recruiterFilter}
-              onChange={(e) => {
-                const val = e.target.value;
-                setRecruiterFilter(val);
-                fetchCandidates({ recruiterId: val });
-              }}
+              onChange={(e) => setRecruiterFilter(e.target.value)}
               className="px-3.5 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             >
               <option value="all">All Recruiters</option>
