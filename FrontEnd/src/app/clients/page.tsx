@@ -8,6 +8,7 @@ import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
+import JdRoundToggles, { buildPipelineStagesFromRounds, DEFAULT_ENABLED_ROUNDS } from '@/components/JdRoundToggles';
 
 type WorkflowStatus =
   | 'PENDING_REVIEW'
@@ -43,6 +44,8 @@ interface ClientJd {
   uploadedBy?: string;
   uploadedByName?: string;
   fileName?: string;
+  enabledRounds?: string[];
+  pipelineStages?: string[];
   submissionStats?: SubmissionStats;
 }
 
@@ -217,6 +220,7 @@ export default function ClientsPage() {
     requirements?: any[];
   } | null>(null);
   const [isParsingInitialJd, setIsParsingInitialJd] = useState(false);
+  const [formInitialEnabledRounds, setFormInitialEnabledRounds] = useState<string[]>([...DEFAULT_ENABLED_ROUNDS]);
   const [isSavingClient, setIsSavingClient] = useState(false);
 
   // Delete Client Modal (Admin Only)
@@ -233,6 +237,7 @@ export default function ClientsPage() {
   const [jdSalary, setJdSalary] = useState('Competitive Market Rate');
   const [jdDescription, setJdDescription] = useState('');
   const [jdParsedReqs, setJdParsedReqs] = useState<any[]>([]);
+  const [jdEnabledRounds, setJdEnabledRounds] = useState<string[]>([...DEFAULT_ENABLED_ROUNDS]);
   const [isParsingJd, setIsParsingJd] = useState(false);
   const [isSavingJd, setIsSavingJd] = useState(false);
 
@@ -890,6 +895,7 @@ export default function ClientsPage() {
     setFormWelcomeNote('');
     setFormInitialJdFile(null);
     setFormInitialJdMeta(null);
+    setFormInitialEnabledRounds([...DEFAULT_ENABLED_ROUNDS]);
     setClientModalOpen(true);
   };
 
@@ -904,6 +910,7 @@ export default function ClientsPage() {
     setFormWelcomeNote(client.welcomeNote || '');
     setFormInitialJdFile(null);
     setFormInitialJdMeta(null);
+    setFormInitialEnabledRounds([...DEFAULT_ENABLED_ROUNDS]);
     setClientModalOpen(true);
   };
 
@@ -1161,6 +1168,8 @@ export default function ClientsPage() {
                   totalRequirementsCount: reqs.length,
                   fileName: formInitialJdFile.name,
                   status: 'Open for CV Submissions',
+                  enabledRounds: formInitialEnabledRounds,
+                  pipelineStages: buildPipelineStagesFromRounds(formInitialEnabledRounds),
                   ...inlineDoc.fields,
                 },
               }),
@@ -1335,6 +1344,7 @@ export default function ClientsPage() {
     setJdSalary('Competitive Market Rate');
     setJdDescription('');
     setJdParsedReqs([]);
+    setJdEnabledRounds([...DEFAULT_ENABLED_ROUNDS]);
     setJdModalOpen(true);
   };
 
@@ -1395,6 +1405,8 @@ export default function ClientsPage() {
         totalRequirementsCount: jdParsedReqs.length,
         fileName: jdFile?.name || `${jdTitle.trim()}.pdf`,
         status: 'Open for CV Submissions',
+        enabledRounds: jdEnabledRounds,
+        pipelineStages: buildPipelineStagesFromRounds(jdEnabledRounds),
         ...inlineDoc.fields,
       };
 
@@ -2437,7 +2449,7 @@ export default function ClientsPage() {
           >
             <form
               onSubmit={handleSaveClient}
-              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
+              className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
@@ -2518,28 +2530,38 @@ export default function ClientsPage() {
               </div>
 
               {!editingClient && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">
-                    Attach JD Document (Optional — upload now or add later)
-                  </label>
-                  <label className="flex items-center justify-between gap-3 w-full rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 px-3.5 py-2.5 cursor-pointer transition-colors">
-                    <input
-                      type="file"
-                      accept=".pdf,.docx,.doc,.txt"
-                      className="hidden"
-                      onChange={(e) => handleInitialJdFileSelected(e.target.files?.[0] || null)}
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      Attach JD Document (Optional — upload now or add later)
+                    </label>
+                    <label className="flex items-center justify-between gap-3 w-full rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 px-3.5 py-2.5 cursor-pointer transition-colors">
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.doc,.txt"
+                        className="hidden"
+                        onChange={(e) => handleInitialJdFileSelected(e.target.files?.[0] || null)}
+                      />
+                      <span className="text-xs font-semibold text-slate-600 truncate">
+                        {isParsingInitialJd
+                          ? 'Extracting JD details...'
+                          : formInitialJdFile
+                            ? formInitialJdFile.name
+                            : 'Click to upload JD PDF / DOCX (Optional)'}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#3563E9] shrink-0">
+                        {formInitialJdFile ? 'Change' : 'Browse'}
+                      </span>
+                    </label>
+                  </div>
+                  {(formInitialJdFile || formTargetRole.trim()) && (
+                    <JdRoundToggles
+                      enabledRounds={formInitialEnabledRounds}
+                      onChange={setFormInitialEnabledRounds}
+                      title="Initial JD Pipeline Rounds (ON / OFF)"
+                      compact
                     />
-                    <span className="text-xs font-semibold text-slate-600 truncate">
-                      {isParsingInitialJd
-                        ? 'Extracting JD details...'
-                        : formInitialJdFile
-                          ? formInitialJdFile.name
-                          : 'Click to upload JD PDF / DOCX (Optional)'}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#3563E9] shrink-0">
-                      {formInitialJdFile ? 'Change' : 'Browse'}
-                    </span>
-                  </label>
+                  )}
                 </div>
               )}
 
@@ -2586,7 +2608,7 @@ export default function ClientsPage() {
           >
             <form
               onSubmit={handleSaveJd}
-              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
+              className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl border border-[#EAECF0] space-y-4"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
@@ -2669,6 +2691,12 @@ export default function ClientsPage() {
                   />
                 </div>
               </div>
+
+              <JdRoundToggles
+                enabledRounds={jdEnabledRounds}
+                onChange={setJdEnabledRounds}
+                title="Select Pipeline Rounds for This JD (ON / OFF)"
+              />
 
               <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
                 <button

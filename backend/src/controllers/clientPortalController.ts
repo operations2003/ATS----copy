@@ -54,8 +54,69 @@ export interface ClientJdRecord {
   uploadedBy?: 'CLIENT' | 'RECRUITER' | 'ADMIN';
   uploadedByName?: string;
   fileName?: string;
+  enabledRounds?: string[];
+  pipelineStages?: string[];
   submissionStats?: SubmissionStats;
 }
+
+export const JD_INTERVIEW_ROUNDS = ['Round 1', 'Round 2', 'Round 3'] as const;
+export const JD_PIPELINE_STAGES_ORDER = [
+  'Screened',
+  'Shortlisted',
+  'Round 1',
+  'Round 2',
+  'Round 3',
+  'Selected',
+  'Joined',
+] as const;
+
+const normalizeSingleRoundName = (val: unknown): (typeof JD_INTERVIEW_ROUNDS)[number] | null => {
+  const s = String(val || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+  if (!s) return null;
+  if (s === 'round 1' || s === 'round1' || s === 'r1') return 'Round 1';
+  if (s === 'round 2' || s === 'round2' || s === 'r2') return 'Round 2';
+  if (s === 'round 3' || s === 'round3' || s === 'r3') return 'Round 3';
+  return null;
+};
+
+/**
+ * Normalizes custom per-JD interview round configuration (ON/OFF toggles for Round 1, Round 2, Round 3)
+ * into canonical enabledRounds + ordered pipelineStages arrays.
+ */
+export const normalizeJdPipelineConfig = (input?: {
+  enabledRounds?: unknown;
+  pipelineStages?: unknown;
+}): {
+  enabledRounds: string[];
+  pipelineStages: string[];
+  isCustom: boolean;
+} => {
+  const hasEnabledRounds = Array.isArray(input?.enabledRounds);
+  const hasPipelineStages = Array.isArray(input?.pipelineStages);
+
+  if (!hasEnabledRounds && !hasPipelineStages) {
+    return {
+      enabledRounds: [...JD_INTERVIEW_ROUNDS],
+      pipelineStages: [...JD_PIPELINE_STAGES_ORDER],
+      isCustom: false,
+    };
+  }
+
+  const rawSource = hasEnabledRounds ? (input!.enabledRounds as unknown[]) : (input!.pipelineStages as unknown[]);
+  const pickedSet = new Set<string>();
+  for (const item of rawSource) {
+    const norm = normalizeSingleRoundName(item);
+    if (norm) pickedSet.add(norm);
+  }
+
+  const enabledRounds = JD_INTERVIEW_ROUNDS.filter((r) => pickedSet.has(r));
+  const pipelineStages = ['Screened', 'Shortlisted', ...enabledRounds, 'Selected', 'Joined'];
+  return {
+    enabledRounds,
+    pipelineStages,
+    isCustom: true,
+  };
+};
 
 export interface ClientPortalRecord {
   id: string;
@@ -426,13 +487,30 @@ export const ensureJobForClientJd = async (
   const descText = String(jd.description || '').trim();
   const hasMeaningfulDesc =
     descText.length >= 35 && !/^Client Job Description for\s+/i.test(descText);
+  const pipelineConfig = normalizeJdPipelineConfig(jd);
 
-  const backfillExistingJobIfNeeded = async (existingJob: { id: string; jd_text: string | null; _count: { requirements: number } }) => {
+  const backfillExistingJobIfNeeded = async (existingJob: { id: string; jd_text: string | null; normalized_jd?: any; _count: { requirements: number } }) => {
     try {
+      const updateData: any = {};
       if ((!existingJob.jd_text || existingJob.jd_text.trim().length < 20) && hasMeaningfulDesc) {
+        updateData.jd_text = descText;
+        updateData.original_jd = descText;
+      }
+      if (pipelineConfig.isCustom) {
+        const prevNorm =
+          existingJob.normalized_jd && typeof existingJob.normalized_jd === 'object' && !Array.isArray(existingJob.normalized_jd)
+            ? existingJob.normalized_jd
+            : {};
+        updateData.normalized_jd = {
+          ...prevNorm,
+          enabledRounds: pipelineConfig.enabledRounds,
+          pipelineStages: pipelineConfig.pipelineStages,
+        };
+      }
+      if (Object.keys(updateData).length > 0) {
         await prisma.job.update({
           where: { id: existingJob.id },
-          data: { jd_text: descText, original_jd: descText },
+          data: updateData,
         }).catch(() => null);
       }
       if (existingJob._count.requirements === 0 && reqList.length > 0) {
@@ -457,7 +535,7 @@ export const ensureJobForClientJd = async (
   if (existingJobId && isUuid(existingJobId)) {
     const found = await prisma.job.findUnique({
       where: { id: existingJobId },
-      select: { id: true, jd_text: true, _count: { select: { requirements: true } } },
+      select: { id: true, jd_text: true, normalized_jd: true, _count: { select: { requirements: true } } },
     }).catch(() => null);
     if (found) return backfillExistingJobIfNeeded(found);
   }
@@ -475,7 +553,7 @@ export const ensureJobForClientJd = async (
         }
         : {}),
     },
-    select: { id: true, jd_text: true, _count: { select: { requirements: true } } },
+    select: { id: true, jd_text: true, normalized_jd: true, _count: { select: { requirements: true } } },
   }).catch(() => null);
   if (matchedByTitle) return backfillExistingJobIfNeeded(matchedByTitle);
 
@@ -523,6 +601,10 @@ export const ensureJobForClientJd = async (
         salary: jd.salary || 'Competitive Market Rate',
         jd_text: descText,
         original_jd: hasMeaningfulDesc ? descText : undefined,
+        normalized_jd: {
+          enabledRounds: pipelineConfig.enabledRounds,
+          pipelineStages: pipelineConfig.pipelineStages,
+        },
         jd_file_url: jd.fileName || undefined,
         status: 'active',
         created_by: creatorUserId,
@@ -574,6 +656,7 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
           work_mode: true,
           salary: true,
           jd_text: true,
+          normalized_jd: true,
           organizationId: true,
           created_at: true,
           candidates: { select: { id: true } },
@@ -682,6 +765,9 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
             jd.title.toLowerCase().trim() === dbJob.position.toLowerCase().trim()
         );
         if (!alreadyListed) {
+          const dbNormConfig = normalizeJdPipelineConfig(
+            dbJob.normalized_jd && typeof dbJob.normalized_jd === 'object' ? (dbJob.normalized_jd as any) : undefined
+          );
           baseJds.push({
             id: dbJob.id,
             jobId: dbJob.id,
@@ -696,6 +782,8 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
               ? dbJob.created_at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
               : 'Recent',
             uploadedBy: 'ADMIN',
+            enabledRounds: dbNormConfig.enabledRounds,
+            pipelineStages: dbNormConfig.pipelineStages,
           });
         }
       }
@@ -777,9 +865,18 @@ const enrichPortalsWithLiveStats = async (portals: ClientPortalRecord[]): Promis
         summaryStats.selected += stats.selected;
         summaryStats.rejected += stats.rejected;
 
+        const resolvedPipeline =
+          Array.isArray(jd.enabledRounds) || Array.isArray(jd.pipelineStages)
+            ? normalizeJdPipelineConfig(jd)
+            : matchedJob?.normalized_jd && typeof matchedJob.normalized_jd === 'object'
+              ? normalizeJdPipelineConfig(matchedJob.normalized_jd as any)
+              : normalizeJdPipelineConfig();
+
         return {
           ...jd,
           jobId: resolvedJobId,
+          enabledRounds: resolvedPipeline.enabledRounds,
+          pipelineStages: resolvedPipeline.pipelineStages,
           submissionStats: stats,
         };
       });
@@ -1203,6 +1300,7 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
         builtReqs.length > 0
           ? builtReqs.filter((r: any) => r.is_mandatory).length
           : (newJd.mandatoryRequirementsCount ?? 0);
+      const pipelineConfig = normalizeJdPipelineConfig(newJd);
       const normalizedRecord: ClientJdRecord = {
         id: resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         jobId: resolvedJobId || newJd.jobId,
@@ -1220,6 +1318,8 @@ export const addJdToClientPortalPublic = async (req: any, res: Response): Promis
         requirements: builtReqs,
         uploadedBy: 'CLIENT',
         fileName: newJd.fileName,
+        enabledRounds: pipelineConfig.enabledRounds,
+        pipelineStages: pipelineConfig.pipelineStages,
       };
       const existingIdx = portal.jds.findIndex(
         (j) =>
@@ -1282,6 +1382,7 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         builtReqs.length > 0
           ? builtReqs.filter((r: any) => r.is_mandatory).length
           : (newJd.mandatoryRequirementsCount ?? 0);
+      const pipelineConfig = normalizeJdPipelineConfig(newJd);
       const recordId =
         resolvedJobId || newJd.id || `jd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
       const normalizedRecord: ClientJdRecord = {
@@ -1302,6 +1403,8 @@ export const addJdToClientPortalAuth = async (req: AuthRequest, res: Response): 
         uploadedBy: isAdminUser(req.user) ? 'ADMIN' : 'RECRUITER',
         uploadedByName: newJd.uploadedByName || req.user?.email || (isAdminUser(req.user) ? 'Admin' : 'Recruiter'),
         fileName: newJd.fileName,
+        enabledRounds: pipelineConfig.enabledRounds,
+        pipelineStages: pipelineConfig.pipelineStages,
       };
 
       // Archive uploaded binary JD file atomically alongside JD creation when included
@@ -1425,6 +1528,77 @@ export const deleteJdFromClientPortal = async (req: AuthRequest, res: Response):
   } catch (err: any) {
     console.error('[Delete Client JD Error]', err);
     res.status(500).json({ error: 'Failed to delete JD' });
+  }
+};
+
+export const updateJdPipelineStages = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    const rawJdId = String(req.params.jdId || '').trim();
+
+    loadPortals();
+    await restorePortalsFromDb();
+
+    const portal = findAuthorizedPortal(rawId, req.user);
+    if (!portal) {
+      res.status(404).json({ error: 'Client portal not found' });
+      return;
+    }
+
+    if (!portal.jds) portal.jds = [];
+    const targetIdx = portal.jds.findIndex((j) => j.id === rawJdId || j.jobId === rawJdId);
+    const pipelineConfig = normalizeJdPipelineConfig(req.body);
+
+    let dbJobId: string | undefined = isUuid(rawJdId) ? rawJdId : undefined;
+    if (targetIdx !== -1) {
+      portal.jds[targetIdx] = {
+        ...portal.jds[targetIdx],
+        enabledRounds: pipelineConfig.enabledRounds,
+        pipelineStages: pipelineConfig.pipelineStages,
+      };
+      if (portal.jds[targetIdx].jobId && isUuid(portal.jds[targetIdx].jobId)) {
+        dbJobId = portal.jds[targetIdx].jobId;
+      }
+      savePortals(portalCache);
+      await persistPortalToDb(portal);
+    }
+
+    if (dbJobId) {
+      const existingDbJob = await prisma.job
+        .findUnique({ where: { id: dbJobId }, select: { id: true, normalized_jd: true } })
+        .catch(() => null);
+      if (existingDbJob) {
+        const prevNorm =
+          existingDbJob.normalized_jd &&
+          typeof existingDbJob.normalized_jd === 'object' &&
+          !Array.isArray(existingDbJob.normalized_jd)
+            ? (existingDbJob.normalized_jd as Record<string, any>)
+            : {};
+        await prisma.job
+          .update({
+            where: { id: existingDbJob.id },
+            data: {
+              normalized_jd: {
+                ...prevNorm,
+                enabledRounds: pipelineConfig.enabledRounds,
+                pipelineStages: pipelineConfig.pipelineStages,
+              },
+            },
+          })
+          .catch(() => null);
+      }
+    }
+
+    const [enriched] = await enrichPortalsWithLiveStats([portal]);
+    res.status(200).json({
+      success: true,
+      enabledRounds: pipelineConfig.enabledRounds,
+      pipelineStages: pipelineConfig.pipelineStages,
+      clientPortal: enriched || portal,
+    });
+  } catch (err: any) {
+    console.error('[Update JD Pipeline Stages Error]', err);
+    res.status(500).json({ error: 'Failed to update JD pipeline rounds' });
   }
 };
 

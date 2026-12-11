@@ -22,7 +22,7 @@ import {
 } from "../services/jobDocumentService";
 import { formatRequirementObject } from "../utils/requirementUtils";
 import { CANDIDATE_STORE } from "./candidateController";
-import { getClientPortalsSnapshot, ensureJobForClientJd, removeJobFromClientPortals } from "./clientPortalController";
+import { getClientPortalsSnapshot, ensureJobForClientJd, removeJobFromClientPortals, normalizeJdPipelineConfig } from "./clientPortalController";
 import {
   getConsumedJdCount,
   isJdAlreadyEvaluated,
@@ -974,8 +974,19 @@ export const createJob = async (
         },
       };
 
+      const pipelineConfig = normalizeJdPipelineConfig({
+        enabledRounds: req.body.enabledRounds,
+        pipelineStages: req.body.pipelineStages,
+      });
+
+      const mergedNormJd = {
+        ...(normalizedJd && typeof normalizedJd === "object" && !Array.isArray(normalizedJd) ? normalizedJd : {}),
+        enabledRounds: pipelineConfig.enabledRounds,
+        pipelineStages: pipelineConfig.pipelineStages,
+      };
+      jobData.normalized_jd = mergedNormJd;
+
       if (normalizedJd) {
-        jobData.normalized_jd = normalizedJd;
         jobData.original_jd = jd_text ? String(jd_text).trim() : null;
         jobData.ai_processing_status = aiStatus;
         jobData.ai_model = aiModel;
@@ -1360,6 +1371,7 @@ export const getAllJobs = async (
           position: true,
           jd_text: true,
           jd_file_url: true,
+          normalized_jd: true,
           location: true,
           work_mode: true,
           salary: true,
@@ -1585,8 +1597,13 @@ export const getAllJobs = async (
           : ownerUser?.name || "Administrator";
 
       const { applications, candidates, _count, ...rest } = job;
+      const pipeCfg = normalizeJdPipelineConfig(
+        job.normalized_jd && typeof job.normalized_jd === "object" ? (job.normalized_jd as any) : undefined
+      );
       return {
         ...rest,
+        enabledRounds: pipeCfg.enabledRounds,
+        pipelineStages: pipeCfg.pipelineStages,
         openingsCount,
         candidatesCount,
         candidates: candidatesCount,
@@ -1681,6 +1698,11 @@ export const getAllJobs = async (
           if (existingMatch) {
             if (!existingMatch.portalId) existingMatch.portalId = portal.id;
             if (!existingMatch.source) existingMatch.source = "client_portal";
+            if (Array.isArray(jd.enabledRounds) || Array.isArray(jd.pipelineStages)) {
+              const jdCfg = normalizeJdPipelineConfig(jd);
+              existingMatch.enabledRounds = jdCfg.enabledRounds;
+              existingMatch.pipelineStages = jdCfg.pipelineStages;
+            }
             continue;
           }
 
@@ -1727,6 +1749,7 @@ export const getAllJobs = async (
             created_at: new Date().toISOString(),
             portalId: portal.id,
             source: "client_portal",
+            ...normalizeJdPipelineConfig(jd),
           });
         }
       }
@@ -2020,8 +2043,13 @@ export const getJobById = async (
         const openingsCount = Math.max(1, Number(job.openingsCount || 1));
         const closureProgress = Math.min(100, Math.round((overview.metrics.joinedCount / openingsCount) * 100));
 
+        const jobPipeCfg = normalizeJdPipelineConfig(
+          job.normalized_jd && typeof job.normalized_jd === "object" ? (job.normalized_jd as any) : undefined
+        );
         const enrichedJob = {
           ...job,
+          enabledRounds: jobPipeCfg.enabledRounds,
+          pipelineStages: jobPipeCfg.pipelineStages,
           openingsCount,
           workedBy: Array.from(workedByMap.values()),
           assignedRecruiters: (job.recruiters || []).map((r: any) => ({

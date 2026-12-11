@@ -9,6 +9,7 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
+import JdRoundToggles, { buildPipelineStagesFromRounds, DEFAULT_ENABLED_ROUNDS } from '@/components/JdRoundToggles';
 
 type JobPipelineStage =
   | 'Screened'
@@ -128,6 +129,31 @@ const normalizeBoardStage = (rawStage?: string): JobPipelineStage => {
   return 'Screened';
 };
 
+const normalizeEnabledRoundsFromJd = (jdObj: any): string[] | null => {
+  if (!jdObj || typeof jdObj !== 'object') return null;
+  if (Array.isArray(jdObj.enabledRounds)) {
+    const allowed = new Set(['Round 1', 'Round 2', 'Round 3']);
+    return ['Round 1', 'Round 2', 'Round 3'].filter((r) => jdObj.enabledRounds.some((x: any) => String(x).trim() === r && allowed.has(r)));
+  }
+  if (Array.isArray(jdObj.pipelineStages)) {
+    return ['Round 1', 'Round 2', 'Round 3'].filter((r) => jdObj.pipelineStages.includes(r));
+  }
+  return null;
+};
+
+const resolveDisplayStageForActivePipeline = (
+  stage: JobPipelineStage,
+  visibleKeys: JobPipelineStage[]
+): JobPipelineStage => {
+  if (visibleKeys.includes(stage)) return stage;
+  const fullOrder = PIPELINE_STAGES.map((s) => s.key);
+  const idx = fullOrder.indexOf(stage);
+  for (let i = idx - 1; i >= 0; i--) {
+    if (visibleKeys.includes(fullOrder[i])) return fullOrder[i];
+  }
+  return visibleKeys[0] || 'Screened';
+};
+
 export default function ClientJobPipelinePage() {
   const params = useParams();
   const { user, token, isLoading: authLoading } = useAuth();
@@ -136,9 +162,14 @@ export default function ClientJobPipelinePage() {
   const jdId = decodeURIComponent(String(params?.jdId || '').trim());
 
   const [clientName, setClientName] = useState<string>('Client');
+  const [resolvedPortalId, setResolvedPortalId] = useState<string>(clientId);
   const [jobTitle, setJobTitle] = useState<string>('Job Pipeline');
   const [resolvedJobId, setResolvedJobId] = useState<string>(jdId);
   const [jobMeta, setJobMeta] = useState<{ location?: string; workMode?: string; salary?: string }>({});
+  const [enabledRounds, setEnabledRounds] = useState<string[]>([...DEFAULT_ENABLED_ROUNDS]);
+  const [roundsModalOpen, setRoundsModalOpen] = useState(false);
+  const [draftEnabledRounds, setDraftEnabledRounds] = useState<string[]>([...DEFAULT_ENABLED_ROUNDS]);
+  const [savingRounds, setSavingRounds] = useState(false);
   const [requisitions, setRequisitions] = useState<Array<{ id: string; label: string; client?: string }>>([]);
 
   const [candidates, setCandidates] = useState<BoardCandidate[]>([]);
@@ -223,27 +254,47 @@ export default function ClientJobPipelinePage() {
       ]);
 
       const portals = Array.isArray(portalsRes?.clientPortals) ? portalsRes.clientPortals : [];
-      const foundClient = portals.find((p) => p.id === clientId);
+      const sysJob = (Array.isArray(allJobsRes?.jobs) ? allJobsRes.jobs : []).find(
+        (j: any) => j.id === jdId
+      );
+      const foundClient =
+        portals.find((p) => p.id === clientId) ||
+        portals.find((p) =>
+          (p.jds || []).some((j: any) => j.id === jdId || j.jobId === jdId)
+        ) ||
+        (sysJob?.client
+          ? portals.find((p) => String(p.clientName || '').toLowerCase().trim() === String(sysJob.client).toLowerCase().trim())
+          : undefined);
       const foundJd = foundClient?.jds?.find(
         (j: any) => j.id === jdId || j.jobId === jdId
       );
 
-      const sysJob = (Array.isArray(allJobsRes?.jobs) ? allJobsRes.jobs : []).find(
-        (j: any) => j.id === jdId || j.id === foundJd?.jobId
-      );
+      const resolvedSysJob =
+        sysJob ||
+        (Array.isArray(allJobsRes?.jobs) ? allJobsRes.jobs : []).find(
+          (j: any) => j.id === foundJd?.jobId
+        );
 
-      const targetTitle = foundJd?.title || sysJob?.position || sysJob?.title || 'Job Opening';
-      const targetClient = foundClient?.clientName || sysJob?.client || 'Client';
-      const targetJobUuid = foundJd?.jobId || sysJob?.id || jdId;
+      const targetTitle = foundJd?.title || resolvedSysJob?.position || resolvedSysJob?.title || 'Job Opening';
+      const targetClient = foundClient?.clientName || resolvedSysJob?.client || 'Client';
+      const targetJobUuid = foundJd?.jobId || resolvedSysJob?.id || jdId;
 
+      setResolvedPortalId(foundClient?.id || clientId);
       setClientName(targetClient);
       setJobTitle(targetTitle);
       setResolvedJobId(targetJobUuid);
       setJobMeta({
-        location: foundJd?.location || sysJob?.location,
-        workMode: foundJd?.workMode || foundJd?.mode || sysJob?.work_mode,
-        salary: foundJd?.salary || sysJob?.salary,
+        location: foundJd?.location || resolvedSysJob?.location,
+        workMode: foundJd?.workMode || foundJd?.mode || resolvedSysJob?.work_mode,
+        salary: foundJd?.salary || resolvedSysJob?.salary,
       });
+
+      const resolvedRounds =
+        normalizeEnabledRoundsFromJd(foundJd) ??
+        normalizeEnabledRoundsFromJd(resolvedSysJob) ??
+        normalizeEnabledRoundsFromJd(resolvedSysJob?.normalized_jd) ??
+        [...DEFAULT_ENABLED_ROUNDS];
+      setEnabledRounds(resolvedRounds);
 
       const reqList = Array.isArray(pipeRes?.requisitions) ? pipeRes.requisitions : [];
       setRequisitions(reqList);
@@ -483,12 +534,11 @@ export default function ClientJobPipelinePage() {
     const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     const roundName = feedbackTarget.stage;
     const candidateRef = feedbackTarget;
+    const currentRoundIdx = visibleStages.findIndex((s) => s.key === roundName);
     const nextAfterPass: JobPipelineStage | null =
-      roundName === 'Round 1'
-        ? 'Round 2'
-        : roundName === 'Round 2'
-        ? 'Round 3'
-        : roundName === 'Round 3'
+      currentRoundIdx >= 0 && currentRoundIdx < visibleStages.length - 1
+        ? visibleStages[currentRoundIdx + 1].key
+        : roundName.startsWith('Round')
         ? 'Selected'
         : null;
 
@@ -621,6 +671,48 @@ export default function ClientJobPipelinePage() {
     }
   };
 
+  const visibleStages = useMemo(() => {
+    const activeSet = new Set<string>(buildPipelineStagesFromRounds(enabledRounds));
+    return PIPELINE_STAGES.filter((s) => activeSet.has(s.key));
+  }, [enabledRounds]);
+
+  const visibleStageKeys = useMemo(
+    () => visibleStages.map((s) => s.key),
+    [visibleStages]
+  );
+
+  const handleSaveRoundsConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!activeToken) return;
+    setSavingRounds(true);
+    try {
+      const targetPortal = resolvedPortalId || clientId;
+      const targetJd = resolvedJobId || jdId;
+      await fetchApi(
+        `/api/client-portals/${encodeURIComponent(targetPortal)}/jds/${encodeURIComponent(targetJd)}/pipeline-stages`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            enabledRounds: draftEnabledRounds,
+            pipelineStages: buildPipelineStagesFromRounds(draftEnabledRounds),
+          }),
+        },
+        activeToken
+      );
+      setEnabledRounds(draftEnabledRounds);
+      setRoundsModalOpen(false);
+      notify(`Updated active pipeline rounds (${draftEnabledRounds.length > 0 ? draftEnabledRounds.join(', ') : 'No Interview Rounds'})`);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tasknera_portal_sync'));
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Failed to update pipeline rounds.');
+    } finally {
+      setSavingRounds(false);
+    }
+  };
+
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return candidates;
@@ -693,6 +785,19 @@ export default function ClientJobPipelinePage() {
                 <span>{uploadingJdDoc ? 'Uploading JD...' : 'Attach Original JD'}</span>
               </label>
             )}
+            {canManageStages && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftEnabledRounds([...enabledRounds]);
+                  setRoundsModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <span>⚙</span>
+                <span>Rounds ({enabledRounds.length}/3 ON)</span>
+              </button>
+            )}
             <Link
               href={`/jobs/${encodeURIComponent(resolvedJobId)}/candidates`}
               className="px-3.5 py-2 rounded-xl bg-[#101828] hover:bg-slate-800 text-white text-xs font-bold shadow-2xs"
@@ -732,7 +837,7 @@ export default function ClientJobPipelinePage() {
             </h1>
             <p className="text-xs text-slate-500 mt-1">
               {canManageStages
-                ? 'Drag cards or use card actions to move candidates across Screened, Shortlisted, Round 1, Round 2, Round 3, Selected, and Joined.'
+                ? `Drag cards or use card actions to move candidates across ${visibleStages.map((s) => s.title).join(', ')}.`
                 : 'Read-only pipeline view for recruiters. Only administrators can advance candidates across stages.'}
             </p>
           </div>
@@ -765,8 +870,10 @@ export default function ClientJobPipelinePage() {
         ) : (
           <div className="overflow-x-auto pb-4">
             <div className="flex gap-4 min-w-max items-start">
-              {PIPELINE_STAGES.map((col, colIndex) => {
-                const colCandidates = filteredCandidates.filter((c) => c.stage === col.key);
+              {visibleStages.map((col, colIndex) => {
+                const colCandidates = filteredCandidates.filter(
+                  (c) => resolveDisplayStageForActivePipeline(c.stage, visibleStageKeys) === col.key
+                );
                 const isRoundStage = col.key === 'Round 1' || col.key === 'Round 2' || col.key === 'Round 3';
                 const isDropTarget = dragOverStage === col.key;
 
@@ -830,9 +937,9 @@ export default function ClientJobPipelinePage() {
                           const roundOutcome = isRoundStage
                             ? outcomes.find((o) => o.candidateId === cand.id && o.round === col.key)
                             : null;
-                          const prevStage = colIndex > 0 ? PIPELINE_STAGES[colIndex - 1].key : null;
+                          const prevStage = colIndex > 0 ? visibleStages[colIndex - 1].key : null;
                           const nextStage =
-                            colIndex < PIPELINE_STAGES.length - 1 ? PIPELINE_STAGES[colIndex + 1].key : null;
+                            colIndex < visibleStages.length - 1 ? visibleStages[colIndex + 1].key : null;
 
                           return (
                             <div
@@ -896,7 +1003,7 @@ export default function ClientJobPipelinePage() {
                                           <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                                             Move To Stage
                                           </div>
-                                          {PIPELINE_STAGES.filter((s) => s.key !== cand.stage).map((s) => (
+                                          {visibleStages.filter((s) => s.key !== col.key).map((s) => (
                                             <button
                                               key={s.key}
                                               type="button"
@@ -1180,6 +1287,58 @@ export default function ClientJobPipelinePage() {
                   className="rounded-xl bg-[#101828] px-5 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
                 >
                   {feedbackResult === 'Pass' ? 'Pass & Advance' : 'Save Fail Reason'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* Configure Rounds ON / OFF Modal */}
+      {roundsModalOpen && canManageStages && (
+        <div
+          className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/50 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !savingRounds) setRoundsModalOpen(false);
+          }}
+        >
+          <section className="w-full max-w-xl rounded-3xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-extrabold text-[#101828]">Configure Pipeline Rounds</h2>
+                <p className="text-xs text-slate-500">
+                  Toggle which interview rounds are active for <span className="font-semibold text-slate-700">{jobTitle}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoundsModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 text-xl px-2 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRoundsConfig} className="space-y-4">
+              <JdRoundToggles
+                enabledRounds={draftEnabledRounds}
+                onChange={setDraftEnabledRounds}
+              />
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRoundsModalOpen(false)}
+                  className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingRounds}
+                  className="rounded-xl bg-[#3563E9] px-5 py-2 text-xs font-bold text-white hover:bg-[#2851D6] cursor-pointer disabled:opacity-50"
+                >
+                  {savingRounds ? 'Saving...' : 'Save Pipeline Rounds'}
                 </button>
               </div>
             </form>

@@ -9,6 +9,7 @@ import { useAuth } from '@/context/AuthContext';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
 import { AuthModal } from '@/components/AuthModal';
 import HireIQHiringReality from '@/components/jobs/HireIQHiringReality';
+import JdRoundToggles, { buildPipelineStagesFromRounds, DEFAULT_ENABLED_ROUNDS } from '@/components/JdRoundToggles';
 
 interface ExtractedRequirement {
   id: string;
@@ -62,6 +63,7 @@ function CreateJobContent() {
   const [teamOptions, setTeamOptions] = useState<Array<{ id: string; name: string; email?: string; role?: string }>>([]);
   const [client, setClient] = useState(clientParam || '');
   const [clientId, setClientId] = useState('');
+  const [enabledRounds, setEnabledRounds] = useState<string[]>([...DEFAULT_ENABLED_ROUNDS]);
 
   React.useEffect(() => {
     if (clientParam && !client) {
@@ -455,6 +457,8 @@ function CreateJobContent() {
           mandatorySkills: mandSkills,
           preferredSkills: prefSkills,
           assignedRecruiterIds: selectedRecruiterIds,
+          enabledRounds,
+          pipelineStages: buildPipelineStagesFromRounds(enabledRounds),
           jd_text: jdText.trim() || undefined,
           jd_file_url: uploadedFile ? uploadedFile.name : undefined,
           status: jobStatus,
@@ -1162,6 +1166,15 @@ function CreateJobContent() {
                   onChange={(e) => setPreferredSkillsText(e.target.value)}
                   placeholder="e.g. Zendesk, Salesforce, Escalation Management"
                   className="w-full px-4 py-2.5 rounded-xl bg-blue-50/30 border border-blue-200 text-[#1E293B] text-xs placeholder-slate-400 focus:bg-white focus:outline-none focus:border-blue-400 resize-none"
+                />
+              </div>
+
+              {/* Configure Pipeline Interview Rounds (ON / OFF) */}
+              <div className="md:col-span-2">
+                <JdRoundToggles
+                  enabledRounds={enabledRounds}
+                  onChange={setEnabledRounds}
+                  title="Hiring Pipeline Rounds for This JD (ON / OFF)"
                 />
               </div>
 

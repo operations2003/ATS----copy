@@ -13,7 +13,8 @@ import {
   getClientPortalJds,
   getClientJdCandidates,
   deleteClientJdCandidate,
-  updateClientJdCandidateDecision
+  updateClientJdCandidateDecision,
+  updateJdPipelineStages
 } from '../controllers/clientPortalController';
 
 const router = Router();
@@ -28,6 +29,7 @@ router.post('/', protect, saveClientPortal);
 router.post('/assign', protect, assignClientPortal);
 router.get('/:id/jds', protect, getClientPortalJds);
 router.post('/:id/jds', protect, checkJdUploadPermission, addJdToClientPortalAuth);
+router.patch('/:id/jds/:jdId/pipeline-stages', protect, checkJdUploadPermission, updateJdPipelineStages);
 router.delete('/:id/jds/:jdId', protect, deleteJdFromClientPortal);
 router.get('/:id/jds/:jdId/candidates', protect, getClientJdCandidates);
 router.delete('/:id/jds/:jdId/candidates/:candidateId', protect, deleteClientJdCandidate);
