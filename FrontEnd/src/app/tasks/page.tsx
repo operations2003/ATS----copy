@@ -411,40 +411,30 @@ export default function TasksPage() {
     setTaskModalOpen(true);
   };
 
-  const handleApplicationSelect = (appIdVal: string) => {
-    setFApplicationId(appIdVal);
-    if (!appIdVal) return;
-    const found = lookups.applications.find((a) => a.id === appIdVal);
-    if (found) {
-      if (found.candidate_id) setFCandidateId(found.candidate_id);
-      if (found.job_id) {
-        setFJobId(found.job_id);
-        const jobMatch = lookups.jobs.find((j) => j.id === found.job_id);
-        if (jobMatch?.clientId) setFClientId(jobMatch.clientId);
-      }
-      if (!editingTask && isManager) {
-        const candRecruiterId =
-          found.assignedRecruiter?.id ||
-          found.assignedRecruiterId ||
-          found.candidate?.user?.id;
-        if (candRecruiterId) {
-          setFAssignedToId(candRecruiterId);
-        }
-      }
-    }
-  };
-
   const handleCandidateSelect = (candIdVal: string) => {
     setFCandidateId(candIdVal);
-    if (!candIdVal || editingTask || !isManager) return;
+    if (!candIdVal) {
+      setFApplicationId('');
+      return;
+    }
     const candMatch = lookups.candidates.find((c) => c.id === candIdVal);
     const appMatch = lookups.applications.find((a) => a.candidate_id === candIdVal);
-    const preferredAssigneeId =
-      appMatch?.assignedRecruiter?.id ||
-      appMatch?.assignedRecruiterId ||
-      candMatch?.user?.id;
-    if (preferredAssigneeId) {
-      setFAssignedToId(preferredAssigneeId);
+    if (appMatch) {
+      setFApplicationId(appMatch.id);
+      if (appMatch.job_id) {
+        setFJobId(appMatch.job_id);
+        const jobMatch = lookups.jobs.find((j) => j.id === appMatch.job_id);
+        if (jobMatch?.clientId) setFClientId(jobMatch.clientId);
+      }
+    }
+    if (!editingTask && isManager) {
+      const preferredAssigneeId =
+        appMatch?.assignedRecruiter?.id ||
+        appMatch?.assignedRecruiterId ||
+        candMatch?.user?.id;
+      if (preferredAssigneeId) {
+        setFAssignedToId(preferredAssigneeId);
+      }
     }
   };
 
@@ -1371,30 +1361,9 @@ export default function TasksPage() {
               {/* Card 4: Entity Linking Section */}
               <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-3">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  3. Link Candidate, Application &amp; Job
+                  3. Link Candidate, Job &amp; Client
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-bold text-slate-800 block mb-1">
-                      Link Application <span className="font-normal text-slate-400">(auto-fills details)</span>
-                    </label>
-                    <select
-                      value={fApplicationId}
-                      onChange={(e) => handleApplicationSelect(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-[#3563E9]"
-                    >
-                      <option value="">No Application Linked</option>
-                      {lookups.applications.map((a) => {
-                        const recName = a.assignedRecruiter?.name || a.assignedRecruiter?.email || a.candidate?.user?.name;
-                        return (
-                          <option key={a.id} value={a.id}>
-                            {(a.applicationCode || a.id.slice(0, 8))} — {a.candidate?.name || 'Candidate'} ({a.job?.position || 'Job'}){recName ? ` • ${recName}` : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="font-bold text-slate-800 block mb-1">Link Candidate</label>
                     <select
