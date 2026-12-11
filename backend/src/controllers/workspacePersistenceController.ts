@@ -4,6 +4,14 @@ import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as isSameLogicalOrg, buildOrgFilter, resolveAuditOrgId } from '../utils/orgUtils';
 import { withIdentityLock } from '../services/candidateLifecycleService';
 import { triggerTaskForStageTransition } from '../services/taskService';
+import {
+  ACTIVE_RECORD_FILTER,
+  buildCandidateScopeWhere,
+  maskEmailAddress,
+  maskPhoneNumber,
+  resolveAccessScope,
+  userHasPermission,
+} from '../services/rbacService';
 
 const isSuperAdminUser = (user?: AuthRequest['user']): boolean => {
   if (!user) return false;
@@ -316,21 +324,39 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
     }
 
     const isSuper = isSuperAdminUser(req.user);
-    const isAdmin = isAdminUser(req.user);
     const callerOrg = getCallerOrgId(req.user);
-    const callerUserId = req.user.userId;
+    const [scope, canViewPii] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+    ]);
+    const scopedIds = Array.from(scope.teamUserIds).filter(isUuid);
 
-    const jobWhere: any = {};
-    const candWhere: any = {};
+    const jobWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
+    const candWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!isSuper) {
       jobWhere.organizationId = buildOrgFilter(callerOrg);
       candWhere.organizationId = buildOrgFilter(callerOrg);
-      if (!isAdmin) {
-        jobWhere.OR = [
-          { created_by: callerUserId },
-          { user: { role: { in: ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'] } } },
-        ];
-        candWhere.created_by = callerUserId;
+      if (!scope.isAdmin) {
+        if (scope.isRecruiter) {
+          jobWhere.AND.push({
+            OR: [
+              { created_by: scope.userId },
+              { ownerId: scope.userId },
+              { recruiters: { some: { userId: scope.userId, isActive: true } } },
+            ],
+          });
+        } else if (scopedIds.length > 0) {
+          jobWhere.AND.push({
+            OR: [
+              { created_by: { in: scopedIds } },
+              { ownerId: { in: scopedIds } },
+              { recruiters: { some: { userId: { in: scopedIds }, isActive: true } } },
+              { user: { role: { in: ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'] } } },
+            ],
+          });
+        }
+        const candScope = buildCandidateScopeWhere(scope);
+        if (candScope) candWhere.AND.push(candScope);
       }
     }
 
@@ -341,11 +367,7 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         select: { id: true, position: true, client: true, organizationId: true },
       }),
       prisma.candidate.findMany({
-        where: isSuper || isAdmin
-          ? candWhere
-          : {
-              organizationId: buildOrgFilter(callerOrg),
-            },
+        where: candWhere,
         take: 500,
         orderBy: { created_at: 'desc' },
         select: {
@@ -428,13 +450,8 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         ['SCREENING', 'SHORTLISTED', 'RECRUITER_SCREEN', 'INTERVIEW_ROUND_1', 'INTERVIEW_ROUND_2', 'SELECTED', 'OFFERED', 'JOINED'].includes(latestAppStage);
 
       if (!isSubmittedOrInPipeline) return false;
-      if (isSuper || isAdmin) return true;
-
-      if (c.created_by === callerUserId) return true;
-      const sub = submissionByCand.get(c.id);
-      if (sub?.submittedByUserId === callerUserId) return true;
-      if (pipelineStateByCand.has(c.id)) return true;
-      return (c.evaluations || []).some((e) => e.decision === 'SUBMIT');
+      if (isSuper || scope.isAdmin) return true;
+      return true;
     });
 
     const formatted: any[] = visibleCandidates.map((c) => {
@@ -494,12 +511,21 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         clientName: (isAdminMoved && savedState.clientName) || savedState.clientName || subDetails?.clientName || jobRec?.client || '',
         decision,
         recruiterName: savedState.recruiterName || subDetails?.submittedByName || c.user?.name || c.user?.email || '',
-        emailId: savedState.emailId || subDetails?.email || c.email || '',
-        phoneNumber: savedState.phoneNumber || subDetails?.contactNumber || c.phone || '',
+        emailId: canViewPii
+          ? savedState.emailId || subDetails?.email || c.email || ''
+          : maskEmailAddress(savedState.emailId || subDetails?.email || c.email) || '',
+        phoneNumber: canViewPii
+          ? savedState.phoneNumber || subDetails?.contactNumber || c.phone || ''
+          : maskPhoneNumber(savedState.phoneNumber || subDetails?.contactNumber || c.phone) || '',
         currentLocation: savedState.currentLocation || subDetails?.currentLocation || c.location || '',
         currentDesignation: savedState.currentDesignation || c.current_title || '',
         totalWorkExperience: savedState.totalWorkExperience || subDetails?.experience || c.total_experience || '',
-        currentCtc: savedState.currentCtc || subDetails?.currentCtc || '',
+        currentCtc: canViewPii
+          ? savedState.currentCtc || subDetails?.currentCtc || ''
+          : savedState.currentCtc || subDetails?.currentCtc
+          ? 'Restricted (RBAC)'
+          : '',
+        sensitiveDataMasked: !canViewPii,
         cvLink: savedState.cvLink || c.resume_file_url || '',
         skills: Array.isArray(c.skills) ? c.skills.map((s) => s.skill) : [],
         hiringActivities: c.hiringActivities || [],

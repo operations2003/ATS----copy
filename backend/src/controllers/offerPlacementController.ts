@@ -8,7 +8,13 @@ import {
   upsertOfferAndPlacementForApplication,
 } from '../services/offerPlacementService';
 import { recordActivityLog } from '../services/activityHistoryService';
-import { sanitizeCandidateForCaller, userHasPermission } from '../services/rbacService';
+import {
+  ACTIVE_RECORD_FILTER,
+  maskEmailAddress,
+  resolveAccessScope,
+  sanitizeCandidateForCaller,
+  userHasPermission,
+} from '../services/rbacService';
 
 export const listOffersController = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
@@ -55,18 +61,23 @@ export const getOfferLookupsController = async (req: AuthRequest, res: Response)
     const callerOrg = req.user.organizationId || 'org-tasknera';
     const superAdmin = isSuperAdminUser(req.user);
     const orgWhere = superAdmin ? {} : { organizationId: buildOrgFilter(callerOrg) };
+    const [scope, canViewPii] = await Promise.all([
+      resolveAccessScope(req.user),
+      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
+    ]);
 
-    const [applications, clients] = await Promise.all([
+    const [rawApps, clients] = await Promise.all([
       prisma.candidateApplication
         .findMany({
-          where: { ...orgWhere, status: { not: 'archived_orphan' } },
+          where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
           select: {
             id: true,
             applicationCode: true,
             currentStage: true,
+            assignedRecruiterId: true,
             candidate_id: true,
             job_id: true,
-            candidate: { select: { id: true, candidateCode: true, name: true, email: true } },
+            candidate: { select: { id: true, candidateCode: true, name: true, email: true, created_by: true, deletedAt: true } },
             job: {
               select: {
                 id: true,
@@ -74,10 +85,14 @@ export const getOfferLookupsController = async (req: AuthRequest, res: Response)
                 position: true,
                 client: true,
                 clientId: true,
+                created_by: true,
+                ownerId: true,
+                deletedAt: true,
+                recruiters: { select: { userId: true } },
                 clientRecord: { select: { id: true, name: true, replacementPeriodDays: true } },
               },
             },
-            offerPlacement: { select: { id: true, offerStatus: true } },
+            offerPlacement: { select: { id: true, offerStatus: true, deletedAt: true } },
           },
           orderBy: { updated_at: 'desc' },
           take: 300,
@@ -85,13 +100,51 @@ export const getOfferLookupsController = async (req: AuthRequest, res: Response)
         .catch(() => []),
       prisma.client
         .findMany({
-          where: orgWhere,
+          where: { ...orgWhere, AND: [ACTIVE_RECORD_FILTER] },
           select: { id: true, clientCode: true, name: true, replacementPeriodDays: true, paymentTerms: true },
           orderBy: { name: 'asc' },
           take: 200,
         })
         .catch(() => []),
     ]);
+
+    const applications = rawApps
+      .filter((a: any) => !a.candidate?.deletedAt && !a.job?.deletedAt)
+      .filter((a: any) => {
+        if (scope.isAdmin) return true;
+        const appRec = a.assignedRecruiterId ? String(a.assignedRecruiterId) : '';
+        const jobRecs = Array.isArray(a.job?.recruiters) ? a.job.recruiters.map((r: any) => String(r.userId)) : [];
+        const jobCreator = a.job?.created_by ? String(a.job.created_by) : '';
+        const jobOwner = a.job?.ownerId ? String(a.job.ownerId) : '';
+        const candCreator = a.candidate?.created_by ? String(a.candidate.created_by) : '';
+        if (scope.isRecruiter) {
+          return (
+            appRec === scope.userId ||
+            jobRecs.includes(scope.userId) ||
+            jobCreator === scope.userId ||
+            jobOwner === scope.userId ||
+            candCreator === scope.userId
+          );
+        }
+        const hasOwner = Boolean(appRec || jobRecs.length > 0 || jobCreator || jobOwner || candCreator);
+        if (!hasOwner) return true;
+        return (
+          (appRec && scope.teamUserIds.has(appRec)) ||
+          jobRecs.some((id: string) => scope.teamUserIds.has(id)) ||
+          (jobCreator && scope.teamUserIds.has(jobCreator)) ||
+          (jobOwner && scope.teamUserIds.has(jobOwner)) ||
+          (candCreator && scope.teamUserIds.has(candCreator))
+        );
+      })
+      .map((a: any) => ({
+        ...a,
+        candidate: a.candidate
+          ? {
+              ...a.candidate,
+              email: canViewPii ? a.candidate.email : maskEmailAddress(a.candidate.email),
+            }
+          : a.candidate,
+      }));
 
     res.status(200).json({ success: true, applications, clients });
   } catch (err: any) {

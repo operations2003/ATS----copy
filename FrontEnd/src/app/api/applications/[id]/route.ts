@@ -26,3 +26,11 @@ export async function PUT(
   const { id } = await params;
   return proxyBackendJson(req, `/applications/${encodeURIComponent(id)}`);
 }
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  return proxyBackendJson(req, `/applications/${encodeURIComponent(id)}`);
+}

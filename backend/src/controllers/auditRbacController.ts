@@ -9,6 +9,7 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   MODULE_PERMISSIONS,
   buildCandidateScopeWhere,
+  filterCanonicalModulePermissions,
   getPermissionsForUser,
   invalidateRolePermissionCache,
   mapRoleTierToUserRole,
@@ -109,9 +110,7 @@ export const listRoleDefinitionsController = async (req: AuthRequest, res: Respo
         permissions:
           tier === 'ADMIN'
             ? [...MODULE_PERMISSIONS]
-            : custom && custom.permissions.length > 0
-            ? custom.permissions
-            : DEFAULT_ROLE_PERMISSIONS[tier],
+            : Array.from(filterCanonicalModulePermissions(custom?.permissions, tier)),
       };
     });
 

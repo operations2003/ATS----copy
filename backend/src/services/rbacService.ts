@@ -187,6 +187,23 @@ export function invalidateRolePermissionCache(organizationId?: string): void {
   }
 }
 
+const VALID_PERMISSION_SET = new Set<string>(MODULE_PERMISSIONS);
+
+export function filterCanonicalModulePermissions(rawPermissions: unknown, tier: CanonicalRoleTier): Set<string> {
+  if (!Array.isArray(rawPermissions) || rawPermissions.length === 0) {
+    return new Set<string>(DEFAULT_ROLE_PERMISSIONS[tier]);
+  }
+  const canonical = rawPermissions
+    .map((p) => String(p || '').trim())
+    .filter((p) => VALID_PERMISSION_SET.has(p));
+  // Legacy seeded RoleDefinitions used colon strings like "jobs:view" or "candidates:manage".
+  // When no canonical "MODULE.ACTION" permissions are present, fall back to the tier defaults.
+  if (canonical.length === 0) {
+    return new Set<string>(DEFAULT_ROLE_PERMISSIONS[tier]);
+  }
+  return new Set<string>(canonical);
+}
+
 export async function getPermissionsForUser(user?: {
   role?: string | null;
   email?: string | null;
@@ -213,10 +230,7 @@ export async function getPermissionsForUser(user?: {
       },
       select: { permissions: true },
     });
-    const perms =
-      def && Array.isArray(def.permissions) && def.permissions.length > 0
-        ? new Set<string>(def.permissions)
-        : new Set<string>(DEFAULT_ROLE_PERMISSIONS[tier]);
+    const perms = filterCanonicalModulePermissions(def?.permissions, tier);
     ROLE_DEF_CACHE.set(cacheKey, { expiresAt: Date.now() + 15_000, permissions: perms });
     return perms;
   } catch {

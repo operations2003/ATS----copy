@@ -17,6 +17,7 @@ import applicationRoutes from './routes/applicationRoutes';
 import taskRoutes from './routes/taskRoutes';
 import offerRoutes from './routes/offerRoutes';
 import auditRoutes from './routes/auditRoutes';
+import migrationRoutes from './routes/migrationRoutes';
 import {
   securityHeadersMiddleware,
   globalErrorHandler,
@@ -133,6 +134,8 @@ app.use('/api/offers', offerRoutes);
 app.use('/offers', offerRoutes);
 app.use('/api/audit', auditRoutes);
 app.use('/audit', auditRoutes);
+app.use('/api/migration', migrationRoutes);
+app.use('/migration', migrationRoutes);
 app.use('/api', workspaceRoutes);
 
 // Evaluation Endpoints (Secured by database-level ownership)

@@ -258,6 +258,7 @@ export const getTAMembers = async (req: AuthRequest, res: Response): Promise<voi
           select: {
             id: true,
             candidateId: true,
+            jobId: true,
             score: true,
             atsScore: true,
             decision: true,
@@ -266,29 +267,43 @@ export const getTAMembers = async (req: AuthRequest, res: Response): Promise<voi
             createdAt: true,
             updatedAt: true,
             auditData: true,
-            candidate: {
-              select: {
-                id: true,
-                name: true
-              }
-            },
-            job: {
-              select: {
-                id: true,
-                position: true,
-                client: true
-              }
-            }
           }
         }
       },
       orderBy: { createdAt: 'desc' }
     });
 
+    // Batch-resolve Candidate names and Job titles safely (never fail on orphaned evaluation FKs)
+    const evalCandIds = Array.from(
+      new Set(users.flatMap((u) => (u.createdEvaluations || []).map((e) => e.candidateId).filter(Boolean)))
+    );
+    const evalJobIds = Array.from(
+      new Set(users.flatMap((u) => (u.createdEvaluations || []).map((e) => e.jobId).filter(Boolean) as string[]))
+    );
+    const [evalCandRows, evalJobRows] = await Promise.all([
+      evalCandIds.length > 0
+        ? prisma.candidate
+            .findMany({ where: { id: { in: evalCandIds } }, select: { id: true, name: true } })
+            .catch(() => [])
+        : Promise.resolve([]),
+      evalJobIds.length > 0
+        ? prisma.job
+            .findMany({ where: { id: { in: evalJobIds } }, select: { id: true, position: true, client: true } })
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const evalCandMap = new Map(evalCandRows.map((c) => [c.id, c]));
+    const evalJobMap = new Map(evalJobRows.map((j) => [j.id, j]));
+
     const taMembers = users
       .filter(u => !['ADMIN', 'SUPER_ADMIN', 'CLIENT_ADMIN'].includes(String(u.role)))
       .map(user => {
-        const cleanRole = user.role === 'TEAM_LEADER' ? 'TEAM_LEAD' : 'RECRUITER_MEMBER';
+        const cleanRole =
+          user.role === ('MANAGER' as any)
+            ? 'MANAGER'
+            : user.role === 'TEAM_LEADER'
+            ? 'TEAM_LEAD'
+            : 'RECRUITER_MEMBER';
         const cleanName = user.name || user.email.split('@')[0].replace('.', ' ').replace(/\b\w/g, l => l.toUpperCase());
 
         // Determine department from stored team or default to General
@@ -331,7 +346,9 @@ export const getTAMembers = async (req: AuthRequest, res: Response): Promise<voi
         const strengths = Array.from(strengthsSet).slice(0, 3);
 
         const customRole = (user as any).customRole || undefined;
-        const displayRole = customRole || (cleanRole === 'TEAM_LEAD' ? 'Team Lead' : 'General');
+        const displayRole =
+          customRole ||
+          (cleanRole === 'MANAGER' ? 'Manager' : cleanRole === 'TEAM_LEAD' ? 'Team Lead' : 'General');
 
         let insightsSummary = '';
         if (resumesSeen > 0) {
@@ -531,8 +548,8 @@ export const getTAMembers = async (req: AuthRequest, res: Response): Promise<voi
         // 1. Evaluations / Shortlisting operations (most recent first)
         const sortedEvals = [...user.createdEvaluations].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         for (const ev of sortedEvals.slice(0, 3)) {
-          const cName = (ev as any).candidate?.name || 'Candidate';
-          const jTitle = (ev as any).job?.position || (user.jobs[0]?.position) || 'Requisition';
+          const cName = evalCandMap.get(ev.candidateId)?.name || 'Candidate';
+          const jTitle = (ev.jobId ? evalJobMap.get(ev.jobId)?.position : null) || (user.jobs[0]?.position) || 'Requisition';
           const score = Math.round(ev.score || ev.atsScore || 75);
           const isShortlist = ev.decision === 'SUBMIT' || score >= 70;
           if (isShortlist) {

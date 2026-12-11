@@ -26,3 +26,7 @@ export async function PUT(req: NextRequest, context: ParamsCtx) {
 export async function PATCH(req: NextRequest, context: ParamsCtx) {
   return forward(req, context);
 }
+
+export async function DELETE(req: NextRequest, context: ParamsCtx) {
+  return forward(req, context);
+}

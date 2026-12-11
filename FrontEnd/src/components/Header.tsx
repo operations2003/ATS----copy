@@ -429,6 +429,15 @@ const Header: React.FC = () => {
       ),
     },
     {
+      label: 'Sheets Migration',
+      href: '/migration',
+      icon: (
+        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+        </svg>
+      ),
+    },
+    {
       label: 'Settings',
       href: '/settings',
       icon: (
@@ -657,12 +666,14 @@ const Header: React.FC = () => {
   return (
     <>
       <style jsx global>{`
+        body.has-left-sidebar main {
+          padding-top: 5rem !important;
+        }
         @media (min-width: 1024px) {
           body.has-left-sidebar main {
             margin-left: 16rem !important;
             width: calc(100% - 16rem) !important;
             max-width: calc(100% - 16rem) !important;
-            padding-top: 5rem !important;
           }
           body.has-left-sidebar footer {
             margin-left: 16rem !important;

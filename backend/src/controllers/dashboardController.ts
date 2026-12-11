@@ -8,7 +8,7 @@ import {
   generateMisCsvExport,
 } from '../services/dashboardReportsService';
 import { recordActivityLog } from '../services/activityHistoryService';
-import { ACTIVE_RECORD_FILTER } from '../services/rbacService';
+import { ACTIVE_RECORD_FILTER, resolveAccessScope } from '../services/rbacService';
 
 /**
  * Optimized Dashboard Summary Controller
@@ -42,19 +42,33 @@ export const getDashboardSummaryController = async (
       return internalOrgSet.has(ca) && internalOrgSet.has(userOrgId);
     };
 
+    const scope = await resolveAccessScope(req.user);
+    const isManagerOrAdmin = scope.isAdmin || scope.isManager || scope.isTeamLead;
+    const teamUserArr = Array.from(scope.teamUserIds);
+
     // 1. Build Scoped Where Clauses
     const jobWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!isSuperAdmin) {
       jobWhere.organizationId = orgFilter;
-      if (!isClientAdmin) {
+      if (!scope.isAdmin) {
         jobWhere.AND = [
-          ...(jobWhere.AND || []),
-          {
-            OR: [
-              { created_by: currentUserId },
-              { user: { role: { in: ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'] } } }
-            ]
-          }
+          ...jobWhere.AND,
+          scope.isRecruiter
+            ? {
+                OR: [
+                  { created_by: currentUserId },
+                  { ownerId: currentUserId },
+                  { recruiters: { some: { userId: currentUserId, isActive: true } } },
+                ],
+              }
+            : {
+                OR: [
+                  { created_by: { in: teamUserArr } },
+                  { ownerId: { in: teamUserArr } },
+                  { recruiters: { some: { userId: { in: teamUserArr }, isActive: true } } },
+                  { user: { role: { in: ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'] } } },
+                ],
+              },
         ];
       }
     } else if (req.query.organizationId) {
@@ -64,38 +78,42 @@ export const getDashboardSummaryController = async (
 
     const evalWhere: any = {};
     if (!isSuperAdmin) {
-      evalWhere.OR = [
-        { organizationId: orgFilter },
-        { job: { organizationId: orgFilter } },
-        { candidate: { organizationId: orgFilter } }
-      ];
-      if (!isClientAdmin) {
+      evalWhere.organizationId = orgFilter;
+      if (!scope.isAdmin) {
         evalWhere.AND = [
-          {
-            OR: [
-              { evaluatedBy: currentUserId },
-              { createdByUserId: currentUserId },
-              { candidate: { created_by: currentUserId } },
-              { job: { created_by: currentUserId } },
-              { job: { user: { role: { in: ['SUPER_ADMIN', 'CLIENT_ADMIN', 'ADMIN'] } } } }
-            ]
-          }
+          scope.isRecruiter
+            ? {
+                OR: [
+                  { evaluatedBy: currentUserId },
+                  { createdByUserId: currentUserId },
+                  { candidate: { created_by: currentUserId } },
+                  { job: { created_by: currentUserId } },
+                ],
+              }
+            : {
+                OR: [
+                  { evaluatedBy: { in: teamUserArr } },
+                  { createdByUserId: { in: teamUserArr } },
+                  { candidate: { created_by: { in: teamUserArr } } },
+                  { job: { created_by: { in: teamUserArr } } },
+                ],
+              },
         ];
       }
     }
 
     const candidateWhere: any = { AND: [ACTIVE_RECORD_FILTER] };
     if (!isSuperAdmin) {
-      candidateWhere.organizationId = userOrgId;
-      if (!isClientAdmin) {
-        candidateWhere.created_by = currentUserId;
+      candidateWhere.organizationId = orgFilter;
+      if (!scope.isAdmin) {
+        candidateWhere.created_by = scope.isRecruiter ? currentUserId : { in: teamUserArr };
       }
     }
 
     const activityWhere: any = {};
     if (!isSuperAdmin) {
-      activityWhere.organizationId = userOrgId;
-      if (!isClientAdmin) {
+      activityWhere.organizationId = orgFilter;
+      if (!isManagerOrAdmin) {
         activityWhere.candidate = { created_by: currentUserId };
       }
     } else if (req.query.organizationId) {
@@ -134,7 +152,7 @@ export const getDashboardSummaryController = async (
         }
       }),
 
-      // Evaluations query (selected fields only)
+      // Evaluations query (scalar IDs only so orphaned candidate/job pointers never crash MongoDB Prisma joins)
       prisma.evaluation.findMany({
         where: evalWhere,
         orderBy: { createdAt: 'desc' },
@@ -147,20 +165,6 @@ export const getDashboardSummaryController = async (
           atsScore: true,
           decision: true,
           createdAt: true,
-          candidate: {
-            select: {
-              id: true,
-              name: true,
-              current_title: true
-            }
-          },
-          job: {
-            select: {
-              id: true,
-              position: true,
-              client: true
-            }
-          }
         }
       }),
 
@@ -172,10 +176,13 @@ export const getDashboardSummaryController = async (
       // Pipeline funnel seeds remaining DB candidates directly via candidateCount
       Promise.resolve([] as Array<{ id: string }>),
 
-      // Applications with stages (bounded)
+      // Applications with stages (bounded, excluding orphaned/soft-deleted records)
       prisma.candidateApplication.findMany({
         where: {
-          ...(Object.keys(jobWhere).length > 0 ? { job: jobWhere } : {})
+          AND: [
+            ACTIVE_RECORD_FILTER,
+            ...(Object.keys(jobWhere).length > 0 ? [{ job: jobWhere }] : []),
+          ],
         },
         take: 1500,
         orderBy: { updated_at: 'desc' },
@@ -203,6 +210,29 @@ export const getDashboardSummaryController = async (
         orderBy: { createdAt: 'desc' }
       })
     ]);
+
+    const evalCandIds = Array.from(new Set(evalsData.map((e) => e.candidateId).filter(Boolean)));
+    const evalJobIds = Array.from(new Set(evalsData.map((e) => e.jobId).filter(Boolean) as string[]));
+    const [evalCandRows, evalJobRows] = await Promise.all([
+      evalCandIds.length > 0
+        ? prisma.candidate
+            .findMany({
+              where: { id: { in: evalCandIds }, AND: [ACTIVE_RECORD_FILTER] },
+              select: { id: true, name: true, current_title: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      evalJobIds.length > 0
+        ? prisma.job
+            .findMany({
+              where: { id: { in: evalJobIds }, AND: [ACTIVE_RECORD_FILTER] },
+              select: { id: true, position: true, client: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const evalCandMap = new Map(evalCandRows.map((c) => [c.id, c]));
+    const evalJobMap = new Map(evalJobRows.map((j) => [j.id, j]));
 
     const appScoresByJob = new Map<string, number[]>();
     for (const a of (applicationsData || [])) {
@@ -256,13 +286,16 @@ export const getDashboardSummaryController = async (
           ? 'DO NOT SUBMIT'
           : 'REVIEW';
       const candId = e.candidateId || e.id;
-      const candName = (e.candidate?.name || 'Candidate').trim();
+      const candRow = evalCandMap.get(candId);
+      const jobRow = e.jobId ? evalJobMap.get(e.jobId) : undefined;
+      if (!candRow) continue;
+      const candName = (candRow.name || 'Candidate').trim();
       const key = `${candId}:::${e.jobId || ''}`;
 
       const evalItem = {
         id: candId,
         name: candName,
-        role: e.candidate?.current_title || e.job?.position || 'Applicant',
+        role: candRow.current_title || jobRow?.position || 'Applicant',
         match: score,
         decision: decisionLabel,
         time: e.createdAt ? new Date(e.createdAt).toLocaleDateString() : 'Recently',
