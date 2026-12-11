@@ -80,7 +80,6 @@ interface ColumnConfig {
 }
 
 const KANBAN_COLUMNS: ColumnConfig[] = [
-  { id: 'NEW_CV', label: 'New CV', defaultDbStage: 'NEW_CV', slaDays: 2, requiresConfirmation: false, requiresAdminApproval: false, headerBg: 'bg-slate-100 border-slate-200', accentText: 'text-slate-800', badgeBg: 'bg-slate-200 text-slate-800' },
   { id: 'AI_SCREENING', label: 'AI Screening', defaultDbStage: 'AI_SCREENING', slaDays: 2, requiresConfirmation: false, requiresAdminApproval: false, headerBg: 'bg-sky-50 border-sky-200', accentText: 'text-sky-900', badgeBg: 'bg-sky-100 text-sky-800' },
   { id: 'RECRUITER_REVIEW', label: 'Recruiter Review', defaultDbStage: 'RECRUITER_REVIEW', slaDays: 3, requiresConfirmation: false, requiresAdminApproval: false, headerBg: 'bg-indigo-50 border-indigo-200', accentText: 'text-indigo-900', badgeBg: 'bg-indigo-100 text-indigo-800' },
   { id: 'SHORTLISTED', label: 'Shortlisted', defaultDbStage: 'SHORTLISTED', slaDays: 3, requiresConfirmation: true, requiresAdminApproval: true, headerBg: 'bg-blue-50 border-blue-200', accentText: 'text-blue-900', badgeBg: 'bg-blue-100 text-blue-800' },
@@ -232,8 +231,9 @@ export default function HireIQPipelinePage() {
   const appsByColumn = useMemo(() => {
     const map: Record<string, PipelineApplicationItem[]> = {};
     for (const col of KANBAN_COLUMNS) map[col.id] = [];
+    const fallbackColId = KANBAN_COLUMNS[0]?.id || 'AI_SCREENING';
     for (const app of applications) {
-      const colId = map[app.columnId] ? app.columnId : 'NEW_CV';
+      const colId = map[app.columnId] ? app.columnId : fallbackColId;
       map[colId].push(app);
     }
     return map;
@@ -537,7 +537,7 @@ export default function HireIQPipelinePage() {
               onChange={(e) => setStageFilter(e.target.value)}
               className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold outline-none"
             >
-              <option value="ALL">All 11 Stages</option>
+              <option value="ALL">All {KANBAN_COLUMNS.length} Stages</option>
               {KANBAN_COLUMNS.map((c) => (
                 <option key={c.id} value={c.id}>{c.label}</option>
               ))}
