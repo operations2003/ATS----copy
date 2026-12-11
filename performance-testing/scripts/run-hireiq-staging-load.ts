@@ -425,11 +425,20 @@ async function main() {
 
   try {
     console.log(`[1/5] Pushing Prisma schema to staging MongoMemoryReplSet URI: ${STAGING_DB_URL}`);
-    execSync(`"${path.join(backendDir, 'node_modules', '.bin', process.platform === 'win32' ? 'prisma.cmd' : 'prisma')}" db push --skip-generate --accept-data-loss`, {
-      cwd: backendDir,
-      env: { ...process.env, DATABASE_URL: STAGING_DB_URL },
-      stdio: ['ignore', 'inherit', 'inherit'],
-    });
+    execSync(
+      `"${process.execPath}" "${path.join(backendDir, 'node_modules', 'prisma', 'build', 'index.js')}" db push --skip-generate --accept-data-loss`,
+      {
+        cwd: backendDir,
+        env: {
+          ...process.env,
+          DATABASE_URL: STAGING_DB_URL,
+          PRISMA_HIDE_UPDATE_MESSAGE: '1',
+          CHECKPOINT_DISABLE: '1',
+        },
+        stdio: ['ignore', 'inherit', 'inherit'],
+        timeout: 60000,
+      }
+    );
 
     console.log('[2/5] Seeding isolated staging organization (zero production impact)...');
     const seeded = await seedStagingDatabase(prisma);
