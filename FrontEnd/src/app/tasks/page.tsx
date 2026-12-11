@@ -187,7 +187,6 @@ export default function TasksPage() {
   const [teamBreakdown, setTeamBreakdown] = useState<TeamWorkloadItem[]>([]);
   const [taskTypes, setTaskTypes] = useState<string[]>(Object.keys(TASK_TYPE_LABELS));
   const [loading, setLoading] = useState(true);
-  const [syncingTriggers, setSyncingTriggers] = useState(false);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -253,10 +252,8 @@ export default function TasksPage() {
   const [completeNotesInput, setCompleteNotesInput] = useState('');
   const [completingTask, setCompletingTask] = useState(false);
 
-  // Settings Modal
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Default reminder settings
   const [settings, setSettings] = useState<TaskReminderSettings>(DEFAULT_SETTINGS);
-  const [savingSettings, setSavingSettings] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -586,56 +583,6 @@ export default function TasksPage() {
     }
   };
 
-  const handleSyncTriggers = async () => {
-    const tk = authHeadersToken();
-    if (!tk) return;
-    setSyncingTriggers(true);
-    try {
-      const res = await fetchApi<{ feedbackTasksCreated?: number; joiningTasksCreated?: number }>(
-        '/api/tasks/sync-triggers',
-        { method: 'POST' },
-        tk
-      );
-      const totalCreated = (res?.feedbackTasksCreated || 0) + (res?.joiningTasksCreated || 0);
-      showToast(
-        totalCreated > 0
-          ? `Triggered ${totalCreated} new follow-up task(s) (feedback: ${res?.feedbackTasksCreated || 0}, joining: ${res?.joiningTasksCreated || 0})`
-          : 'All automatic triggers are up to date — no duplicates created.'
-      );
-      if (typeof window !== 'undefined') window.dispatchEvent(new Event('tasknera:tasks-updated'));
-      await loadTasks();
-    } catch (err: any) {
-      showToast(err?.message || 'Could not run trigger sync');
-    } finally {
-      setSyncingTriggers(false);
-    }
-  };
-
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const tk = authHeadersToken();
-    if (!tk) return;
-    setSavingSettings(true);
-    try {
-      const res = await fetchApi<{ settings?: TaskReminderSettings }>(
-        '/api/tasks/settings',
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(settings),
-        },
-        tk
-      );
-      if (res?.settings) setSettings(res.settings);
-      setSettingsOpen(false);
-      showToast('Reminder & automatic trigger settings saved');
-    } catch (err: any) {
-      showToast(err?.message || 'Could not save settings');
-    } finally {
-      setSavingSettings(false);
-    }
-  };
-
   const overdueTasksList = useMemo(() => tasks.filter((t) => t.isOverdue), [tasks]);
 
   return (
@@ -670,24 +617,6 @@ export default function TasksPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={syncingTriggers}
-              onClick={handleSyncTriggers}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
-              title="Run feedback-pending & joining-approaching checks without creating duplicates"
-            >
-              {syncingTriggers ? 'Syncing Triggers...' : '↻ Check Auto-Triggers'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
-            >
-              ⚙ Reminders
-            </button>
-
             <button
               type="button"
               onClick={openCreateModal}
@@ -1455,140 +1384,6 @@ export default function TasksPage() {
                 >
                   {completingTask ? 'Completing...' : 'Mark Completed'}
                 </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* CONFIGURABLE REMINDERS & AUTO-TRIGGER SETTINGS MODAL */}
-      {settingsOpen && (
-        <div className="fixed inset-0 z-[330] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h2 className="text-lg font-extrabold text-slate-900">Configurable Reminders &amp; Auto-Triggers</h2>
-                <p className="text-xs text-slate-500">
-                  {isManager
-                    ? 'Configure default reminder timing and automated follow-up task rules for your workspace.'
-                    : 'View active reminder & auto-trigger rules configured by your workspace administrator.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer"
-              >
-                ×
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Default Reminder Lead Time (Hours)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={168}
-                    disabled={!isManager}
-                    value={settings.defaultReminderOffsetHours}
-                    onChange={(e) => setSettings((s) => ({ ...s, defaultReminderOffsetHours: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 disabled:opacity-70"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Default Reminder Channel</label>
-                  <select
-                    disabled={!isManager}
-                    value={settings.defaultReminderChannel}
-                    onChange={(e) => setSettings((s) => ({ ...s, defaultReminderChannel: e.target.value as any }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold disabled:opacity-70"
-                  >
-                    <option value="IN_APP">In-App Notification Bell</option>
-                    <option value="EMAIL">Email Alert</option>
-                    <option value="BOTH">Both In-App &amp; Email</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <label className="flex items-center justify-between font-extrabold text-slate-900 cursor-pointer">
-                  <span>Enable Automatic Workflow Task Triggers (Deduplicated)</span>
-                  <input
-                    type="checkbox"
-                    disabled={!isManager}
-                    checked={settings.enableAutoTriggers}
-                    onChange={(e) => setSettings((s) => ({ ...s, enableAutoTriggers: e.target.checked }))}
-                  />
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/80">
-                  {[
-                    { key: 'autoShortlisted', label: 'Candidate Shortlisted' },
-                    { key: 'autoSubmitted', label: 'Candidate Submitted to Client' },
-                    { key: 'autoFeedbackPending', label: 'Client Feedback Pending' },
-                    { key: 'autoSelected', label: 'Candidate Selected' },
-                    { key: 'autoOfferAccepted', label: 'Offer Accepted' },
-                    { key: 'autoJoiningApproaching', label: 'Joining Date Approaching' },
-                  ].map((item) => (
-                    <label key={item.key} className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        disabled={!isManager || !settings.enableAutoTriggers}
-                        checked={Boolean((settings as any)[item.key])}
-                        onChange={(e) => setSettings((s) => ({ ...s, [item.key]: e.target.checked }))}
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Feedback Pending SLA (Hours)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={336}
-                    disabled={!isManager}
-                    value={settings.clientFeedbackPendingHours}
-                    onChange={(e) => setSettings((s) => ({ ...s, clientFeedbackPendingHours: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 disabled:opacity-70"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Joining Approaching Window (Days)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    disabled={!isManager}
-                    value={settings.joiningApproachingDays}
-                    onChange={(e) => setSettings((s) => ({ ...s, joiningApproachingDays: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 disabled:opacity-70"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
-                >
-                  Close
-                </button>
-                {isManager && (
-                  <button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="px-5 py-2 rounded-xl bg-[#3563E9] hover:bg-[#2851D6] text-white font-extrabold cursor-pointer disabled:opacity-50"
-                  >
-                    {savingSettings ? 'Saving...' : 'Save Configuration'}
-                  </button>
-                )}
               </div>
             </form>
           </div>
