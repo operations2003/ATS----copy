@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { execSync, spawn, ChildProcess } from 'child_process';
+import { execFileSync, spawn, ChildProcess } from 'child_process';
 import { createRequire } from 'module';
 
 const cjsRequire = createRequire(process.cwd() + '/package.json');
@@ -19,9 +19,7 @@ const bcrypt = cjsRequire(path.join(backendDir, 'node_modules', 'bcryptjs'));
 const { buildTestCvPdf } = cjsRequire(path.join(perfDir, 'fixtures', 'generate-cv.js'));
 
 const PHASE = process.env.PERF_PHASE || 'baseline';
-const MONGO_PORT = Number(process.env.STAGING_MONGO_PORT || 27018);
 const DB_NAME = 'hireiq_staging';
-const STAGING_DB_URL = `mongodb://127.0.0.1:${MONGO_PORT}/${DB_NAME}?replicaSet=rs0`;
 const MOCK_AI_PORT = Number(process.env.MOCK_AI_PORT || 8055);
 const BACKEND_PORT = Number(process.env.STAGING_BACKEND_PORT || 5055);
 const BASE_API = `http://127.0.0.1:${BACKEND_PORT}/api`;
@@ -416,8 +414,8 @@ async function main() {
   console.log(`\n=== HireIQ Staging Performance & Concurrency Suite [PHASE=${PHASE}] ===`);
   const replset = await MongoMemoryReplSet.create({
     replSet: { name: 'rs0', count: 1, dbName: DB_NAME, storageEngine: 'wiredTiger' },
-    instanceOpts: [{ port: MONGO_PORT }],
   });
+  const STAGING_DB_URL = replset.getUri(DB_NAME);
 
   let mockAiProc: ChildProcess | null = null;
   let backendProc: ChildProcess | null = null;
@@ -425,8 +423,9 @@ async function main() {
 
   try {
     console.log(`[1/5] Pushing Prisma schema to staging MongoMemoryReplSet URI: ${STAGING_DB_URL}`);
-    execSync(
-      `"${process.execPath}" "${path.join(backendDir, 'node_modules', 'prisma', 'build', 'index.js')}" db push --skip-generate --accept-data-loss`,
+    execFileSync(
+      process.execPath,
+      [path.join(backendDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate', '--accept-data-loss'],
       {
         cwd: backendDir,
         env: {
@@ -436,7 +435,7 @@ async function main() {
           CHECKPOINT_DISABLE: '1',
         },
         stdio: ['ignore', 'inherit', 'inherit'],
-        timeout: 60000,
+        timeout: 90000,
       }
     );
 
