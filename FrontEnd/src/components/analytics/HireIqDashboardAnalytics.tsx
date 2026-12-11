@@ -308,7 +308,7 @@ export default function HireIqDashboardAnalytics({
             <div className="border-b border-slate-100 pb-3">
               <h2 className="text-base font-extrabold text-slate-900">3. Recruiter Performance</h2>
               <p className="text-xs text-slate-500">
-                Evaluated, Shortlisted, Submitted, Selected, and Joined candidate counts derived from database applications &amp; evaluations.
+                Evaluated, Submitted, Shortlisted, Selected, and Joined candidate counts derived from database applications &amp; evaluations.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -318,8 +318,8 @@ export default function HireIqDashboardAnalytics({
                     <th className="py-2.5 pr-3">Recruiter</th>
                     <th className="py-2.5 px-3">Team</th>
                     <th className="py-2.5 px-3 text-right">Evaluated</th>
-                    <th className="py-2.5 px-3 text-right">Shortlisted</th>
                     <th className="py-2.5 px-3 text-right">Submitted</th>
+                    <th className="py-2.5 px-3 text-right">Shortlisted</th>
                     <th className="py-2.5 px-3 text-right">Selected</th>
                     <th className="py-2.5 px-3 text-right">Joined</th>
                     <th className="py-2.5 px-3 text-right">Sub → Sel %</th>
@@ -342,8 +342,8 @@ export default function HireIqDashboardAnalytics({
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 font-semibold">{r.team}</td>
                         <td className="py-2.5 px-3 text-right font-bold text-slate-800">{r.evaluated}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-blue-700">{r.shortlisted}</td>
                         <td className="py-2.5 px-3 text-right font-bold text-indigo-700">{r.submitted}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-blue-700">{r.shortlisted}</td>
                         <td className="py-2.5 px-3 text-right font-bold text-purple-700">{r.selected}</td>
                         <td className="py-2.5 px-3 text-right font-black text-emerald-700">{r.joined}</td>
                         <td className="py-2.5 px-3 text-right font-semibold text-slate-700">{r.submitToSelectPct}%</td>
