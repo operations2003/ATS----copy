@@ -632,6 +632,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           OR: [
             { name: { contains: nameFilter, mode: 'insensitive' } },
             { candidateCode: { contains: nameFilter, mode: 'insensitive' } },
+            ...(isUuid(nameFilter) ? [{ id: nameFilter }] : []),
           ],
         });
       }
@@ -645,10 +646,22 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       }
       if (phoneFilter) {
         const phoneDigits = phoneFilter.replace(/[^0-9]/g, '');
+        const last10Digits = phoneDigits.length > 10 ? phoneDigits.slice(-10) : phoneDigits;
         andConditions.push({
           OR: [
             { phone: { contains: phoneFilter } },
-            ...(phoneDigits.length >= 3 ? [{ normalizedPhone: { contains: phoneDigits } }] : []),
+            ...(phoneDigits.length >= 3
+              ? [
+                  { phone: { contains: phoneDigits } },
+                  { normalizedPhone: { contains: phoneDigits } },
+                ]
+              : []),
+            ...(last10Digits.length >= 3 && last10Digits !== phoneDigits
+              ? [
+                  { phone: { contains: last10Digits } },
+                  { normalizedPhone: { contains: last10Digits } },
+                ]
+              : []),
           ],
         });
       }
@@ -659,7 +672,12 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
         const skillTerms = skillsFilter.split(',').map((s) => s.trim()).filter(Boolean);
         for (const term of skillTerms) {
           andConditions.push({
-            skills: { some: { skill: { contains: term, mode: 'insensitive' } } },
+            OR: [
+              { skills: { some: { skill: { contains: term, mode: 'insensitive' } } } },
+              { raw_text: { contains: term, mode: 'insensitive' } },
+              { summary: { contains: term, mode: 'insensitive' } },
+              { current_title: { contains: term, mode: 'insensitive' } },
+            ],
           });
         }
       }
@@ -667,7 +685,21 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
         andConditions.push({
           OR: [
             { job_id: jobIdFilter },
-            { applications: { some: { job_id: jobIdFilter, status: { not: 'archived_orphan' } } } },
+            {
+              applications: {
+                some: {
+                  job_id: jobIdFilter,
+                  AND: [ACTIVE_RECORD_FILTER],
+                },
+              },
+            },
+            {
+              evaluations: {
+                some: {
+                  OR: [{ jobId: jobIdFilter }, { candidateJobId: jobIdFilter }],
+                },
+              },
+            },
           ],
         });
       }
@@ -676,7 +708,21 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           andConditions.push({
             OR: [
               { created_by: recruiterFilter },
-              { applications: { some: { assignedRecruiterId: recruiterFilter } } },
+              {
+                applications: {
+                  some: {
+                    assignedRecruiterId: recruiterFilter,
+                    AND: [ACTIVE_RECORD_FILTER],
+                  },
+                },
+              },
+              {
+                evaluations: {
+                  some: {
+                    OR: [{ evaluatedBy: recruiterFilter }, { createdByUserId: recruiterFilter }],
+                  },
+                },
+              },
             ],
           });
         } else {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthContext';
@@ -49,6 +49,7 @@ interface CandidateListItem {
 
 interface JobOption {
   id: string;
+  jobCode?: string | null;
   position: string;
   client: string;
 }
@@ -135,57 +136,94 @@ export default function CandidateDatabasePage() {
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const [isUploading, setIsUploading] = useState(false);
 
+  const searchSeqRef = useRef(0);
+
   const loadMetadata = useCallback(async () => {
     if (!token) return;
     try {
       const [jobsRes, taRes] = await Promise.all([
         fetchApi<{ jobs?: any[] }>('/jobs?limit=200', {}, token).catch(() => ({ jobs: [] as any[] })),
-        fetchApi<{ members?: any[]; recruiters?: any[] }>('/users/ta-members', {}, token).catch(() => ({ members: [] as any[], recruiters: [] as any[] })),
+        fetchApi<{ members?: any[]; recruiters?: any[] }>('/users/ta-members?light=1&includeAdmins=true', {}, token).catch(() => ({ members: [] as any[], recruiters: [] as any[] })),
       ]);
       const rawJobs = Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [];
-      setJobs(rawJobs.map((j: any) => ({ id: j.id, position: j.position || 'Open Role', client: j.client || 'Client' })));
+      setJobs(
+        rawJobs.map((j: any) => ({
+          id: j.id,
+          jobCode: j.jobCode || null,
+          position: j.position || 'Open Role',
+          client: j.client || 'Client',
+        }))
+      );
       const rawRecs = Array.isArray(taRes?.members) ? taRes.members : Array.isArray(taRes?.recruiters) ? taRes.recruiters : [];
       setRecruiters(rawRecs.map((r: any) => ({ id: r.id, name: r.name || r.email, email: r.email || '' })));
     } catch {}
   }, [token]);
 
-  const fetchCandidates = useCallback(async () => {
+  const fetchCandidates = useCallback(async (overrideFilters?: {
+    name?: string;
+    phone?: string;
+    email?: string;
+    skills?: string;
+    location?: string;
+    jobId?: string;
+    recruiterId?: string;
+  }) => {
     if (!token) return;
+    const seq = ++searchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
+      const nVal = (overrideFilters?.name ?? nameFilter).trim();
+      const pVal = (overrideFilters?.phone ?? phoneFilter).trim();
+      const eVal = (overrideFilters?.email ?? emailFilter).trim();
+      const sVal = (overrideFilters?.skills ?? skillsFilter).trim();
+      const lVal = (overrideFilters?.location ?? locationFilter).trim();
+      const jVal = overrideFilters?.jobId ?? jobFilter;
+      const rVal = overrideFilters?.recruiterId ?? recruiterFilter;
+
       const params = new URLSearchParams();
       params.set('limit', '250');
-      if (nameFilter.trim()) params.set('name', nameFilter.trim());
-      if (phoneFilter.trim()) params.set('phone', phoneFilter.trim());
-      if (emailFilter.trim()) params.set('email', emailFilter.trim());
-      if (skillsFilter.trim()) params.set('skills', skillsFilter.trim());
-      if (locationFilter.trim()) params.set('location', locationFilter.trim());
-      if (jobFilter && jobFilter !== 'all') params.set('jobId', jobFilter);
-      if (recruiterFilter && recruiterFilter !== 'all') params.set('recruiterId', recruiterFilter);
+      if (nVal) params.set('name', nVal);
+      if (pVal) params.set('phone', pVal);
+      if (eVal) params.set('email', eVal);
+      if (sVal) params.set('skills', sVal);
+      if (lVal) params.set('location', lVal);
+      if (jVal && jVal !== 'all') params.set('jobId', jVal);
+      if (rVal && rVal !== 'all') params.set('recruiterId', rVal);
 
       const res = await fetchApi<{ success: boolean; total: number; candidates: CandidateListItem[] }>(
         `/candidates?${params.toString()}`,
         {},
         token
       );
+      if (seq !== searchSeqRef.current) return;
       setCandidates(Array.isArray(res.candidates) ? res.candidates : []);
       setTotal(res.total || (Array.isArray(res.candidates) ? res.candidates.length : 0));
     } catch (err: any) {
+      if (seq !== searchSeqRef.current) return;
       setError(err?.message || 'Failed to load candidates');
     } finally {
-      setLoading(false);
+      if (seq === searchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [token, nameFilter, phoneFilter, emailFilter, skillsFilter, locationFilter, jobFilter, recruiterFilter]);
 
   useEffect(() => {
     if (!authLoading && isAuthenticated && token) {
       loadMetadata();
-      fetchCandidates();
     } else if (!authLoading && !isAuthenticated) {
       setLoading(false);
     }
-  }, [authLoading, isAuthenticated, token, loadMetadata, fetchCandidates]);
+  }, [authLoading, isAuthenticated, token, loadMetadata]);
+
+  useEffect(() => {
+    if (authLoading || !isAuthenticated || !token) return;
+    const timer = setTimeout(() => {
+      fetchCandidates();
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [authLoading, isAuthenticated, token, fetchCandidates]);
 
   const clearAllFilters = () => {
     setNameFilter('');
@@ -195,6 +233,15 @@ export default function CandidateDatabasePage() {
     setLocationFilter('');
     setJobFilter('all');
     setRecruiterFilter('all');
+    fetchCandidates({
+      name: '',
+      phone: '',
+      email: '',
+      skills: '',
+      location: '',
+      jobId: 'all',
+      recruiterId: 'all',
+    });
   };
 
   const handleCreateCandidate = async (e: React.FormEvent) => {
@@ -403,7 +450,13 @@ export default function CandidateDatabasePage() {
               Clear All Filters
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              fetchCandidates();
+            }}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+          >
             <input
               type="text"
               value={nameFilter}
@@ -441,19 +494,27 @@ export default function CandidateDatabasePage() {
             />
             <select
               value={jobFilter}
-              onChange={(e) => setJobFilter(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setJobFilter(val);
+                fetchCandidates({ jobId: val });
+              }}
               className="px-3.5 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             >
               <option value="all">All Jobs</option>
               {jobs.map((j) => (
                 <option key={j.id} value={j.id}>
-                  {j.position} ({j.client})
+                  {j.jobCode ? `[${j.jobCode}] ` : ''}{j.position} ({j.client})
                 </option>
               ))}
             </select>
             <select
               value={recruiterFilter}
-              onChange={(e) => setRecruiterFilter(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setRecruiterFilter(val);
+                fetchCandidates({ recruiterId: val });
+              }}
               className="px-3.5 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             >
               <option value="all">All Recruiters</option>
@@ -464,13 +525,12 @@ export default function CandidateDatabasePage() {
               ))}
             </select>
             <button
-              type="button"
-              onClick={fetchCandidates}
+              type="submit"
               className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 transition-colors cursor-pointer"
             >
               Apply Search
             </button>
-          </div>
+          </form>
         </div>
 
         {/* Error / Auth States */}

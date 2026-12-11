@@ -219,6 +219,34 @@ export const getTAMembers = async (req: AuthRequest, res: Response): Promise<voi
   try {
     const isSuperAdmin = isSuperAdminUser(req.user);
     const filterOrgId = req.query.organizationId ? String(req.query.organizationId) : req.user?.organizationId;
+    const isLightLookup = String(req.query.light || '') === '1' || String(req.query.includeAdmins || '') === 'true';
+
+    if (isLightLookup) {
+      const lightWhere: any = { isActive: true };
+      if (!isSuperAdmin) {
+        lightWhere.organizationId = buildOrgFilter(req.user?.organizationId);
+      } else if (filterOrgId) {
+        lightWhere.organizationId = buildOrgFilter(filterOrgId);
+      }
+      const lightUsers = await prisma.user.findMany({
+        where: lightWhere,
+        select: { id: true, name: true, email: true, role: true, team: true },
+        orderBy: [{ name: 'asc' }, { email: 'asc' }],
+        take: 500,
+      });
+      res.status(200).json({
+        success: true,
+        count: lightUsers.length,
+        members: lightUsers.map((u) => ({
+          id: u.id,
+          name: u.name || u.email.split('@')[0],
+          email: u.email,
+          role: u.role,
+          team: u.team || 'General',
+        })),
+      });
+      return;
+    }
 
     const andConditions: any[] = [
       { role: { notIn: ['ADMIN', 'SUPER_ADMIN', 'CLIENT_ADMIN'] } }
