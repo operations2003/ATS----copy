@@ -154,10 +154,8 @@ export default function CandidateDatabasePage() {
     noticePeriod: '',
     source: 'manual_entry',
     linkedinUrl: '',
-    summary: '',
     jobId: '',
     runEvaluation: true,
-    initialNote: '',
   });
 
   // Bulk Upload Tab State
@@ -356,8 +354,8 @@ export default function CandidateDatabasePage() {
         setCreateForm({
           name: '', email: '', phone: '', location: '', currentTitle: '', currentCompany: '',
           totalExperience: '', relevantExperience: '', skills: '', currentCtc: '', expectedCtc: '',
-          noticePeriod: '', source: 'manual_entry', linkedinUrl: '', summary: '', jobId: '',
-          runEvaluation: true, initialNote: '',
+          noticePeriod: '', source: 'manual_entry', linkedinUrl: '', jobId: '',
+          runEvaluation: true,
         });
         await fetchCandidates();
       }
@@ -1128,27 +1126,6 @@ export default function CandidateDatabasePage() {
                       Automatically run AI evaluation against the selected Job Requisition
                     </label>
                   )}
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Profile Summary</label>
-                    <textarea
-                      rows={2}
-                      value={createForm.summary}
-                      onChange={(e) => setCreateForm((p) => ({ ...p, summary: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                      placeholder="Brief overview of candidate background..."
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Initial Recruiter Note (Optional)</label>
-                    <textarea
-                      rows={2}
-                      value={createForm.initialNote}
-                      onChange={(e) => setCreateForm((p) => ({ ...p, initialNote: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                      placeholder="Screening remarks, salary flexibility, availability..."
-                    />
-                  </div>
 
                   <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
                     <button
