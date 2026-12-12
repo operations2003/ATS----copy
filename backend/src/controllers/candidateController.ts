@@ -3312,6 +3312,9 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const isPermanent = ['true', '1', 'yes'].includes(
+      String(req.query?.permanent || req.body?.permanent || '').trim().toLowerCase()
+    );
 
     if (!candidateId) {
       res.status(400).json({ error: 'Candidate ID is required' });
@@ -3364,7 +3367,7 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
       existingCandidate = poolItems.find(c => c.id === candidateId);
     }
 
-    if (existingCandidate?.deletedAt) {
+    if (!isPermanent && existingCandidate?.deletedAt) {
       res.status(404).json({ error: 'Candidate profile is already deleted.' });
       return;
     }
@@ -3392,80 +3395,151 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
       dbTargetIds.add(candidateId);
     }
 
-    try {
-      const orClauses: any[] = [];
-      if (isCandUuid) orClauses.push({ id: candidateId });
-      if (candFileHash) orClauses.push({ file_hash: candFileHash });
-      if (candEmail && candEmail.includes('@')) orClauses.push({ email: candEmail.toLowerCase().trim() });
-      if (candFileName && candFileName.trim() && candFileName.trim().toLowerCase() !== 'cv.pdf') {
-        const decodedName = decodeUploadedFileName(candFileName);
-        orClauses.push({ resume_file_url: candFileName });
-        if (decodedName !== candFileName) {
-          orClauses.push({ resume_file_url: decodedName });
+    if (!isPermanent) {
+      try {
+        const orClauses: any[] = [];
+        if (isCandUuid) orClauses.push({ id: candidateId });
+        if (candFileHash) orClauses.push({ file_hash: candFileHash });
+        if (candEmail && candEmail.includes('@')) orClauses.push({ email: candEmail.toLowerCase().trim() });
+        if (candFileName && candFileName.trim() && candFileName.trim().toLowerCase() !== 'cv.pdf') {
+          const decodedName = decodeUploadedFileName(candFileName);
+          orClauses.push({ resume_file_url: candFileName });
+          if (decodedName !== candFileName) {
+            orClauses.push({ resume_file_url: decodedName });
+          }
         }
-      }
 
-      if (orClauses.length > 0) {
-        const dbMatches = await prisma.candidate.findMany({
-          where: {
-            OR: orClauses,
-            ...(!isSuperAdmin ? { organizationId: buildOrgFilter(userOrgId) } : {})
-          },
-          select: { id: true }
-        });
-        for (const m of dbMatches) {
-          dbTargetIds.add(m.id);
+        if (orClauses.length > 0) {
+          const dbMatches = await prisma.candidate.findMany({
+            where: {
+              OR: orClauses,
+              ...(!isSuperAdmin ? { organizationId: buildOrgFilter(userOrgId) } : {})
+            },
+            select: { id: true }
+          });
+          for (const m of dbMatches) {
+            dbTargetIds.add(m.id);
+          }
         }
+      } catch (lookupErr) {
+        console.warn('[Delete Candidate] DB matching candidate lookup notice:', lookupErr);
       }
-    } catch (lookupErr) {
-      console.warn('[Delete Candidate] DB matching candidate lookup notice:', lookupErr);
     }
 
     const targetIdsArr = Array.from(dbTargetIds);
     const uuidTargets = targetIdsArr.filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
     const now = new Date();
     const callerId = isUuid(req.user?.userId) ? req.user?.userId || null : null;
-    const deleteReason = String(req.body?.reason || req.query?.reason || 'Soft deleted by authorized user').trim() || null;
+    const deleteReason = String(
+      req.body?.reason || req.query?.reason || (isPermanent ? 'Permanently deleted by authorized user' : 'Soft deleted by authorized user')
+    ).trim() || null;
 
     if (uuidTargets.length > 0) {
-      // Soft-delete Candidate & child active operational records while preserving history/audit trails for recovery
-      await Promise.all([
-        prisma.candidate.updateMany({
-          where: { id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
-          data: { deletedAt: now, deletedById: callerId, deleteReason },
-        }),
-        prisma.candidateApplication.updateMany({
-          where: { candidate_id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
-          data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
-        }).catch(() => null),
-        prisma.task.updateMany({
-          where: { candidateId: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
-          data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
-        }).catch(() => null),
-      ]);
+      if (isPermanent) {
+        // Hard-delete dependent child collections explicitly (MongoDB does not cascade via DB FK engine)
+        await Promise.all([
+          prisma.clientFeedback.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.submission.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.offerPlacement.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.applicationEvent.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.evaluationVersion.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.evaluation.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateHiringActivity.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateDocument.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateNote.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateProject.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.task.deleteMany({ where: { candidateId: { in: uuidTargets } } }).catch(() => null),
+          prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: uuidTargets } } }).catch(() => null),
+          prisma.bulkCvItem.updateMany({ where: { candidateId: { in: uuidTargets } }, data: { candidateId: null } }).catch(() => null),
+          prisma.auditLog.deleteMany({
+            where: {
+              targetType: { in: ['CANDIDATE_RESUME', 'CANDIDATE_SUBMISSION_DETAILS'] },
+              OR: uuidTargets.flatMap((tid) => [
+                { targetId: tid },
+                { targetId: { startsWith: `${tid}:::` } },
+              ]),
+            },
+          }).catch(() => null),
+        ]);
 
-      await recordActivityLog({
-        organizationId: existingCandidate?.organizationId || userOrgId,
-        actorId: callerId,
-        actorEmail: req.user?.email || null,
-        actorRole: req.user?.role || null,
-        action: 'CANDIDATE_SOFT_DELETED',
-        entityType: 'Candidate',
-        entityId: candidateId,
-        summary: `Soft-deleted candidate ${existingCandidate?.candidateCode || ''} (${existingCandidate?.name || candidateId})`.trim(),
-        previousValue: {
-          deletedAt: null,
-          name: existingCandidate?.name || null,
-          email: existingCandidate?.email || null,
-          phone: existingCandidate?.phone || null,
-        },
-        newValue: {
-          deletedAt: now.toISOString(),
-          deletedById: callerId,
-          deleteReason,
-          softDeletedIds: uuidTargets,
-        },
-      });
+        await prisma.candidate.deleteMany({
+          where: { id: { in: uuidTargets } },
+        });
+
+        invalidateSequenceCache({
+          organizationId: existingCandidate?.organizationId || userOrgId,
+          entity: 'CANDIDATE',
+          prefix: 'CAND',
+        });
+
+        await recordActivityLog({
+          organizationId: existingCandidate?.organizationId || userOrgId,
+          actorId: callerId,
+          actorEmail: req.user?.email || null,
+          actorRole: req.user?.role || null,
+          action: 'CANDIDATE_PERMANENTLY_DELETED',
+          entityType: 'Candidate',
+          entityId: candidateId,
+          summary: `Permanently deleted candidate ${existingCandidate?.candidateCode || ''} (${existingCandidate?.name || candidateId}) from database`.trim(),
+          previousValue: {
+            candidateCode: existingCandidate?.candidateCode || null,
+            name: existingCandidate?.name || null,
+            email: existingCandidate?.email || null,
+            phone: existingCandidate?.phone || null,
+          },
+          newValue: {
+            permanentlyDeleted: true,
+            deletedById: callerId,
+            deleteReason,
+            deletedIds: uuidTargets,
+          },
+        });
+      } else {
+        // Soft-delete Candidate & child active operational records while preserving history/audit trails for recovery
+        await Promise.all([
+          prisma.candidate.updateMany({
+            where: { id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
+            data: { deletedAt: now, deletedById: callerId, deleteReason },
+          }),
+          prisma.candidateApplication.updateMany({
+            where: { candidate_id: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
+            data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
+          }).catch(() => null),
+          prisma.task.updateMany({
+            where: { candidateId: { in: uuidTargets }, AND: [ACTIVE_RECORD_FILTER] },
+            data: { deletedAt: now, deletedById: callerId, deleteReason: 'Parent candidate soft-deleted' },
+          }).catch(() => null),
+        ]);
+
+        await recordActivityLog({
+          organizationId: existingCandidate?.organizationId || userOrgId,
+          actorId: callerId,
+          actorEmail: req.user?.email || null,
+          actorRole: req.user?.role || null,
+          action: 'CANDIDATE_SOFT_DELETED',
+          entityType: 'Candidate',
+          entityId: candidateId,
+          summary: `Soft-deleted candidate ${existingCandidate?.candidateCode || ''} (${existingCandidate?.name || candidateId})`.trim(),
+          previousValue: {
+            deletedAt: null,
+            name: existingCandidate?.name || null,
+            email: existingCandidate?.email || null,
+            phone: existingCandidate?.phone || null,
+          },
+          newValue: {
+            deletedAt: now.toISOString(),
+            deletedById: callerId,
+            deleteReason,
+            softDeletedIds: uuidTargets,
+          },
+        });
+      }
     }
 
     // 2. Delete from memory store (across all jobs and talent pool, including normalized filename duplicates)
@@ -3473,6 +3547,7 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
     for (const [jId, list] of CANDIDATE_STORE.entries()) {
       CANDIDATE_STORE.set(jId, list.filter(c => {
         if (c.id === candidateId || targetIdsArr.includes(c.id)) return false;
+        if (isPermanent) return true;
         if (candFileHash && c.fileHash && c.fileHash === candFileHash) return false;
         if (candEmail && c.email && candEmail.includes('@') && c.email.toLowerCase().trim() === candEmail.toLowerCase().trim()) return false;
         const cNormFile = c.fileName ? decodeUploadedFileName(c.fileName).toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim() : '';
@@ -3483,10 +3558,14 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
 
     GLOBAL_CANDIDATES.delete(candidateId);
     for (const tid of targetIdsArr) GLOBAL_CANDIDATES.delete(tid);
-    if (candFileHash) GLOBAL_CANDIDATES.delete(candFileHash);
+    if (!isPermanent && candFileHash) GLOBAL_CANDIDATES.delete(candFileHash);
 
     // 3. Delete from persistent storage pool file
-    deleteCandidateFromPersistentPool(candidateId, candFileHash, candEmail, candFileName, targetIdsArr);
+    if (isPermanent) {
+      deleteCandidateFromPersistentPool(candidateId, undefined, undefined, undefined, targetIdsArr);
+    } else {
+      deleteCandidateFromPersistentPool(candidateId, candFileHash, candEmail, candFileName, targetIdsArr);
+    }
 
     // 4. Invalidate evaluations in memory cache
     for (const cacheKey of Array.from(EVALUATION_CACHE.keys())) {
@@ -3497,8 +3576,11 @@ export const deleteCandidate = async (req: AuthRequest, res: Response): Promise<
 
     res.json({
       success: true,
-      softDeleted: true,
-      message: 'Candidate moved to archive/recovery bin cleanly (soft deleted with full audit trail)',
+      permanentDeleted: isPermanent,
+      softDeleted: !isPermanent,
+      message: isPermanent
+        ? 'Candidate and associated records permanently deleted from the database'
+        : 'Candidate moved to archive/recovery bin cleanly (soft deleted with full audit trail)',
       candidateId,
       deletedIds: targetIdsArr
     });

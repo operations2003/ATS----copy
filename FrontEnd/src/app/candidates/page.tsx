@@ -137,6 +137,22 @@ export default function CandidateDatabasePage() {
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const [isUploading, setIsUploading] = useState(false);
 
+  // Permanent Candidate Delete Modal State
+  const [deleteTarget, setDeleteTarget] = useState<CandidateListItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const callerRole = String(user?.role || '').toUpperCase().trim();
+  const callerEmail = String(user?.email || '').toLowerCase().trim();
+  const canDeleteCandidate =
+    callerRole === 'SUPER_ADMIN' ||
+    callerRole === 'CLIENT_ADMIN' ||
+    callerRole === 'ADMIN' ||
+    callerRole === 'MANAGER' ||
+    callerEmail === 'operations@tasknera.com' ||
+    callerEmail === 'admin@gmail.com';
+
   const searchSeqRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -411,6 +427,31 @@ export default function CandidateDatabasePage() {
     }
   };
 
+  const handleConfirmDeleteCandidate = async () => {
+    if (!token || !deleteTarget) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await fetchApi(
+        `/candidates/${encodeURIComponent(deleteTarget.id)}?permanent=true`,
+        { method: 'DELETE' },
+        token
+      );
+      const removedName = deleteTarget.name;
+      const removedId = deleteTarget.id;
+      setDeleteTarget(null);
+      setCandidates((prev) => prev.filter((c) => c.id !== removedId));
+      setTotal((prev) => Math.max(0, prev - 1));
+      setToastMsg(`Deleted candidate "${removedName}" permanently from the database.`);
+      setTimeout(() => setToastMsg(null), 3500);
+      await fetchCandidates();
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Failed to delete candidate from database.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const parsedCount = candidates.filter((c) => c.parsingStatus !== 'FAILED').length;
   const totalAppsCount = candidates.reduce((acc, c) => acc + (c.applicationsCount || 0), 0);
   const evaluatedCount = candidates.filter((c) => typeof c.matchScore === 'number').length;
@@ -418,6 +459,11 @@ export default function CandidateDatabasePage() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
       <Header />
+      {toastMsg && (
+        <div className="fixed bottom-6 right-6 z-[400] px-4 py-3 rounded-2xl bg-slate-900 text-white text-xs font-bold shadow-xl border border-slate-700">
+          {toastMsg}
+        </div>
+      )}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* Header Bar */}
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
@@ -666,6 +712,19 @@ export default function CandidateDatabasePage() {
                           >
                             CV
                           </button>
+                          {canDeleteCandidate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(cand);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 transition-colors cursor-pointer"
+                              title="Delete candidate from database"
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1066,6 +1125,63 @@ export default function CandidateDatabasePage() {
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* Confirm Permanent Delete Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isDeleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Delete Candidate from Database
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  This will permanently remove{' '}
+                  <strong className="text-slate-800">{deleteTarget.name}</strong>
+                  {deleteTarget.candidateCode ? ` (${deleteTarget.candidateCode})` : ''} along with all associated applications, evaluations, notes, and CVs from the database.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="text-slate-400 hover:text-slate-700 text-lg font-bold cursor-pointer disabled:opacity-50"
+              >
+                ✕
+              </button>
+            </div>
+
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDeleteCandidate}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {isDeleting ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
           </div>
         </div>
       )}
