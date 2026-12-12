@@ -18,6 +18,7 @@ import {
   updateCandidateDecision,
   previewDuplicateCandidates,
   cleanupDuplicateCandidates,
+  mergeDuplicateCandidateGroup,
   downloadCandidateCv,
   uploadCandidateOriginalCv,
 } from '../controllers/candidateController';
@@ -79,6 +80,7 @@ router.post('/', protect, requirePermission('CANDIDATES.CREATE'), createCandidat
 // Safe duplicate candidate detection preview & cleanup (identity-verified, never name-only)
 router.get('/duplicates/preview', protect, previewDuplicateCandidates);
 router.post('/duplicates/cleanup', protect, cleanupDuplicateCandidates);
+router.post('/duplicates/merge', protect, mergeDuplicateCandidateGroup);
 
 // Candidate Submission Details (15-field form + attached files)
 router.get('/submission-details', protect, getAllCandidateSubmissionDetails);

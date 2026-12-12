@@ -18,6 +18,7 @@ import {
 import {
   createCandidateWithUniqueCode,
   findExistingCandidateByIdentity,
+  isMultiWordValidName,
   syncCandidateChildRelations,
   loadResumeBinary,
 } from '../services/candidateLifecycleService';
@@ -237,6 +238,7 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       organizationId: dbOrgId,
       email: normEmail,
       phone: phoneRaw || null,
+      name,
     });
 
     const existingByCode = requestedCode
@@ -265,6 +267,15 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
 
       if (normEmail && cand.normalizedEmail && cand.normalizedEmail === normEmail) return true;
       if (normPhone && cand.normalizedPhone && cand.normalizedPhone === normPhone) return true;
+      if (
+        isMultiWordValidName(name) &&
+        !cand.deletedAt &&
+        !cand.normalizedEmail &&
+        !cand.normalizedPhone &&
+        String(cand.name || '').trim().toLowerCase() === name.toLowerCase()
+      ) {
+        return true;
+      }
       if (requestedCode && cand.candidateCode === requestedCode && !cand.deletedAt) {
         return String(cand.name || '').trim().toLowerCase() === name.toLowerCase();
       }

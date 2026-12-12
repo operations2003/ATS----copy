@@ -38,6 +38,7 @@ import {
   resolveOrCreateCandidateInDb,
   syncCandidateChildRelations,
   scanAndCleanupDuplicateCandidates,
+  mergeDuplicateCandidateGroupInDb,
 } from '../services/candidateLifecycleService';
 import { getStandardRequirementsForPosition, EVALUATION_CACHE } from './evaluationController';
 import { saveEvaluationWithVersion } from '../services/evaluationHistoryService';
@@ -846,7 +847,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       console.warn('[Talent Pool Candidates] Database query fallback to memory/persistent store:', dbErr);
     }
 
-    // Combine candidates across DB and memory stores (only read legacy/memory stores if DB failed or unfiltered page 1)
+    // Combine candidates across DB and memory stores ONLY when DB query failed
     const combinedMap = new Map<string, CandidateRecord>();
     for (const c of dbCandidates) {
       combinedMap.set(c.id, c);
@@ -862,26 +863,26 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           combinedMap.set(c.id, c);
         }
       }
-    }
 
-    if (!hasSpecificFilter && pageParam === 1) {
-      for (const [, list] of CANDIDATE_STORE.entries()) {
-        for (const c of list) {
+      if (!hasSpecificFilter && pageParam === 1) {
+        for (const [, list] of CANDIDATE_STORE.entries()) {
+          for (const c of list) {
+            if ((c as any).deletedAt) continue;
+            if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
+            if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
+            if (!combinedMap.has(c.id)) {
+              combinedMap.set(c.id, c);
+            }
+          }
+        }
+
+        for (const c of GLOBAL_CANDIDATES.values()) {
           if ((c as any).deletedAt) continue;
           if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
           if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
           if (!combinedMap.has(c.id)) {
             combinedMap.set(c.id, c);
           }
-        }
-      }
-
-      for (const c of GLOBAL_CANDIDATES.values()) {
-        if ((c as any).deletedAt) continue;
-        if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
-        if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
-        if (!combinedMap.has(c.id)) {
-          combinedMap.set(c.id, c);
         }
       }
     }
@@ -891,12 +892,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     const resultList: CandidateRecord[] = [];
 
     for (const c of rawList) {
-      const key = (c.email && c.email.trim().toLowerCase()) ||
-        (c.fileHash && c.fileHash.trim()) ||
-        (c.fileName && c.fileName.trim().toLowerCase()) ||
-        (c.name && c.name.trim().toLowerCase()) ||
-        c.id;
-
+      const key = c.id;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
         resultList.push(sanitizeCandidateForCaller(c, canViewPii));
@@ -2314,9 +2310,16 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           existingDbCandidate = await prisma.candidate.findFirst({
             where: {
               ...(isSuperAdmin ? {} : { organizationId: { in: ['org-tasknera', '2935c7d6-af40-4215-bc36-87aa454aca1c', userOrgId] } }),
+              AND: [ACTIVE_RECORD_FILTER],
               OR: [{ file_hash: fileHash }, { file_hash: fileMd5 }],
             },
-            include: { applications: true, experiences: true, education: true, skills: true },
+            include: {
+              user: { select: { name: true, email: true } },
+              applications: true,
+              experiences: true,
+              education: true,
+              skills: true,
+            },
           }).catch(() => null);
         }
 
@@ -2328,6 +2331,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
 
         const existingProfile = (existingDbCandidate && isValidProfile(existingDbCandidate)) ? {
           id: existingDbCandidate.id,
+          candidateCode: existingDbCandidate.candidateCode || undefined,
           jobId,
           organizationId: userOrgId,
           name: existingDbCandidate.name,
@@ -2401,12 +2405,15 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
         // 1. If uploading to Talent Pool and candidate already exists:
         if (isPoolUpload) {
           console.log(`[Batch Upload] jobId=${jobId} file=${fileName} size=${fileSize} status=duplicate`);
+          const existingCode = existingDbCandidate?.candidateCode || (existingProfile as any)?.candidateCode || '';
+          const existingOwner = existingDbCandidate?.user?.name || existingDbCandidate?.user?.email || '';
+          const poolDupMessage = `Already in Candidate Database${existingCode ? ` (${existingCode})` : ''}${existingOwner ? ` — uploaded by ${existingOwner}` : ''}. Duplicate skipped.`;
           const dupCandidate: CandidateRecord = {
             ...existingProfile,
             jobId: 'pool',
             isDuplicate: true,
             parsingStatus: 'DUPLICATE' as any,
-            errorMessage: 'Duplicate CV: This candidate already exists in the Talent Pool.',
+            errorMessage: poolDupMessage,
             fileName,
             fileSize,
             fileHash,
@@ -2426,7 +2433,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                 status: 200,
                 body: {
                   status: 'duplicate',
-                  message: 'Candidate CV already exists in the Talent Pool',
+                  message: poolDupMessage,
                   isDuplicate: true,
                   candidate: dupCandidate,
                   candidates: [dupCandidate],
@@ -2771,11 +2778,27 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           }
 
           if (resolution.isDuplicateInTargetJob) {
+            if (file.buffer && isUuid(finalDbId) && !resolution.candidate?.resume_file_url) {
+              await persistResumeBinary({
+                buffer: file.buffer,
+                fileName,
+                mimeType: fileMime,
+                candidateId: finalDbId,
+                fileHash,
+                orgId: userOrgId,
+                userId: defaultUserId || undefined,
+              }).catch(() => null);
+            }
+            const dupCode = resolution.candidate?.candidateCode || assignedCode || '';
+            const dupOwner = resolution.candidate?.user?.name || resolution.candidate?.user?.email || '';
+            const dupMessage = isPoolUpload
+              ? `Already in Candidate Database${dupCode ? ` (${dupCode})` : ''}${dupOwner ? ` — uploaded by ${dupOwner}` : ''}. Duplicate skipped.`
+              : `This candidate${dupCode ? ` (${dupCode})` : ''} is already uploaded to this JD.`;
             const dupRecord: CandidateRecord = {
               ...mapDbCandidateToRecord(resolution.candidate, jobId),
               isDuplicate: true,
               parsingStatus: 'DUPLICATE' as any,
-              errorMessage: 'This CV is already uploaded to this JD.',
+              errorMessage: dupMessage,
               fileName,
               fileSize,
               fileHash,
@@ -2789,7 +2812,7 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
                   status: 200,
                   body: {
                     status: 'duplicate',
-                    message: 'This CV is already uploaded to this JD.',
+                    message: dupMessage,
                     isDuplicate: true,
                     candidate: dupRecord,
                     candidates: [dupRecord],
@@ -3055,11 +3078,17 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     }
 
     // Return aggregated response for real-time frontend feedback
+    const duplicateCount = processedCandidates.filter(
+      c => c.isDuplicate || (c.parsingStatus as string) === 'DUPLICATE'
+    ).length;
     res.status(201).json({
       success: true,
       jobId,
       uploadedCount: processedCandidates.length,
-      successfulCount: processedCandidates.filter(c => c.parsingStatus === 'PARSED').length,
+      successfulCount: processedCandidates.filter(
+        c => c.parsingStatus === 'PARSED' && !c.isDuplicate
+      ).length,
+      duplicateCount,
       failedCount: processedCandidates.filter(c => c.parsingStatus === 'FAILED').length,
       candidateIds,
       processingStatus: 'COMPLETED',
@@ -3253,19 +3282,37 @@ export const retryCandidateParsing = async (req: AuthRequest, res: Response): Pr
   }
 };
 
+function purgeCandidateIdsFromCaches(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const idSet = new Set(ids);
+  for (const [jId, list] of CANDIDATE_STORE.entries()) {
+    CANDIDATE_STORE.set(jId, list.filter((c) => !idSet.has(c.id)));
+  }
+  for (const id of ids) {
+    GLOBAL_CANDIDATES.delete(id);
+    deleteCandidateFromPersistentPool(id, undefined, undefined, undefined, [id]);
+  }
+  for (const cacheKey of Array.from(EVALUATION_CACHE.keys())) {
+    if (ids.some((tid) => cacheKey.includes(tid))) {
+      EVALUATION_CACHE.delete(cacheKey);
+    }
+  }
+}
+
 /**
- * Preview detected duplicate candidates safely (dry-run mode, never groups by name alone).
+ * Preview detected duplicate candidates safely (dry-run mode, never auto-deletes by name alone).
  * GET /api/candidates/duplicates/preview
  */
 export const previewDuplicateCandidates = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const callerRole = req.user?.role || 'MEMBER';
+    const callerRole = String(req.user?.role || 'MEMBER').toUpperCase();
     const isSuperAdmin = callerRole === 'SUPER_ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
     const result = await scanAndCleanupDuplicateCandidates({
       organizationId: userOrgId,
       isSuperAdmin,
       dryRun: true,
+      actor: { userId: req.user?.userId, email: req.user?.email, role: req.user?.role },
     });
     res.status(200).json({ success: true, ...result });
   } catch (err: any) {
@@ -3275,15 +3322,15 @@ export const previewDuplicateCandidates = async (req: AuthRequest, res: Response
 };
 
 /**
- * Merge and clean up verified duplicate candidate records safely (admin only, never deletes by name alone).
+ * Merge and clean up verified duplicate candidate records safely (admin/manager only).
  * POST /api/candidates/duplicates/cleanup
  */
 export const cleanupDuplicateCandidates = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const callerRole = String(req.user?.role || 'MEMBER').toUpperCase();
     const isSuperAdmin = callerRole === 'SUPER_ADMIN';
-    if (!isSuperAdmin && callerRole !== 'ADMIN' && callerRole !== 'CLIENT_ADMIN') {
-      res.status(403).json({ error: 'Forbidden: Only administrators can run duplicate cleanup.' });
+    if (!isSuperAdmin && callerRole !== 'ADMIN' && callerRole !== 'CLIENT_ADMIN' && callerRole !== 'MANAGER') {
+      res.status(403).json({ error: 'Forbidden: Only administrators or managers can run duplicate cleanup.' });
       return;
     }
     const dryRun = req.body?.dryRun === true;
@@ -3292,11 +3339,49 @@ export const cleanupDuplicateCandidates = async (req: AuthRequest, res: Response
       organizationId: userOrgId,
       isSuperAdmin,
       dryRun,
+      actor: { userId: req.user?.userId, email: req.user?.email, role: req.user?.role },
     });
+    if (!dryRun && result.removedCandidateIds.length > 0) {
+      purgeCandidateIdsFromCaches(result.removedCandidateIds);
+    }
     res.status(200).json({ success: true, ...result });
   } catch (err: any) {
     console.error('[Cleanup Duplicates Error]:', err);
     res.status(500).json({ error: err?.message || 'Failed to clean up duplicate candidates' });
+  }
+};
+
+/**
+ * Merge an explicit inspected duplicate candidate group into a primary profile.
+ * POST /api/candidates/duplicates/merge
+ */
+export const mergeDuplicateCandidateGroup = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerRole = String(req.user?.role || 'MEMBER').toUpperCase();
+    const isSuperAdmin = callerRole === 'SUPER_ADMIN';
+    if (!isSuperAdmin && callerRole !== 'ADMIN' && callerRole !== 'CLIENT_ADMIN' && callerRole !== 'MANAGER') {
+      res.status(403).json({ error: 'Forbidden: Only administrators or managers can merge duplicate profiles.' });
+      return;
+    }
+    const primaryCandidateId = String(req.body?.primaryCandidateId || '').trim();
+    const duplicateCandidateIds = Array.isArray(req.body?.duplicateCandidateIds)
+      ? req.body.duplicateCandidateIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+      : [];
+
+    const userOrgId = req.user?.organizationId || 'org-tasknera';
+    const result = await mergeDuplicateCandidateGroupInDb({
+      organizationId: userOrgId,
+      isSuperAdmin,
+      primaryCandidateId,
+      duplicateCandidateIds,
+      actor: { userId: req.user?.userId, email: req.user?.email, role: req.user?.role },
+    });
+
+    purgeCandidateIdsFromCaches(result.removedCandidateIds);
+    res.status(200).json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[Merge Duplicate Group Error]:', err);
+    res.status(400).json({ error: err?.message || 'Failed to merge duplicate candidate group' });
   }
 };
 

@@ -71,6 +71,38 @@ interface UploadQueueItem {
   error?: string;
 }
 
+interface DuplicateCandidateSummary {
+  id: string;
+  candidateCode?: string | null;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  resumeFileName?: string | null;
+  source?: string | null;
+  uploaderName?: string | null;
+  createdAt?: string | null;
+  parsingStatus?: string;
+  completenessScore?: number;
+  evaluationCount: number;
+  applicationCount: number;
+}
+
+interface DuplicateGroupItem {
+  matchBasis: 'file_hash' | 'email' | 'phone' | 'contactless_name' | 'name_review' | 'manual_merge';
+  matchKey: string;
+  primaryCandidateId: string;
+  primaryName: string | null;
+  duplicateCandidateIds: string[];
+  candidates: DuplicateCandidateSummary[];
+}
+
+interface DuplicatePreviewResponse {
+  success?: boolean;
+  totalScanned: number;
+  duplicateGroups: DuplicateGroupItem[];
+  reviewGroups: DuplicateGroupItem[];
+}
+
 const SOURCE_OPTIONS = [
   { value: 'manual_entry', label: 'Manual Entry' },
   { value: 'resume_upload', label: 'Resume Upload' },
@@ -142,6 +174,14 @@ export default function CandidateDatabasePage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Duplicate Detection & Cleanup Modal State
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const [duplicatesLoading, setDuplicatesLoading] = useState(false);
+  const [duplicatesCleaning, setDuplicatesCleaning] = useState(false);
+  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
+  const [duplicatesPreview, setDuplicatesPreview] = useState<DuplicatePreviewResponse | null>(null);
+  const [duplicatesError, setDuplicatesError] = useState<string | null>(null);
 
   const callerRole = String(user?.role || '').toUpperCase().trim();
   const callerEmail = String(user?.email || '').toLowerCase().trim();
@@ -281,12 +321,19 @@ export default function CandidateDatabasePage() {
         ...createForm,
         jobId: createForm.jobId || null,
       };
-      const res = await fetchApi<{ success: boolean; candidate: CandidateListItem }>(
+      const res = await fetchApi<{ success: boolean; updatedExisting?: boolean; message?: string; candidate: CandidateListItem }>(
         '/candidates',
         { method: 'POST', body: JSON.stringify(payload) },
         token
       );
       if (res?.candidate) {
+        if (res.updatedExisting) {
+          setToastMsg(
+            res.message ||
+              `Existing candidate profile (${res.candidate.candidateCode || res.candidate.name}) updated — duplicate skipped.`
+          );
+          setTimeout(() => setToastMsg(null), 4000);
+        }
         if (manualCvFile) {
           const cvFd = new FormData();
           cvFd.append('file', manualCvFile);
@@ -323,7 +370,15 @@ export default function CandidateDatabasePage() {
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || !fileList.length || !token) return;
-    const newItems: UploadQueueItem[] = Array.from(fileList).map((f, idx) => ({
+    // Deduplicate identical files chosen together in one batch selection
+    const seenSelection = new Set<string>();
+    const uniqueFiles = Array.from(fileList).filter((f) => {
+      const k = `${f.name.toLowerCase()}::${f.size}`;
+      if (seenSelection.has(k)) return false;
+      seenSelection.add(k);
+      return true;
+    });
+    const newItems: UploadQueueItem[] = uniqueFiles.map((f, idx) => ({
       id: `${Date.now()}-${idx}-${f.name}`,
       file: f,
       name: f.name,
@@ -332,6 +387,10 @@ export default function CandidateDatabasePage() {
     }));
     setUploadQueue((prev) => [...newItems, ...prev]);
     setIsUploading(true);
+
+    let batchParsed = 0;
+    let batchDuplicates = 0;
+    let batchFailed = 0;
 
     const backendBase = getResolvedBackendUrl();
     const endpointPath =
@@ -371,6 +430,10 @@ export default function CandidateDatabasePage() {
         const cand = data?.candidate || data?.candidates?.[0];
         const isDup = Boolean(data?.isDuplicate || cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE');
         const isFail = cand?.parsingStatus === 'FAILED';
+        if (isDup) batchDuplicates += 1;
+        else if (isFail) batchFailed += 1;
+        else batchParsed += 1;
+
         setUploadQueue((prev) =>
           prev.map((q) =>
             q.id === item.id
@@ -385,6 +448,7 @@ export default function CandidateDatabasePage() {
           )
         );
       } catch (err: any) {
+        batchFailed += 1;
         setUploadQueue((prev) =>
           prev.map((q) =>
             q.id === item.id ? { ...q, status: 'FAILED', error: err?.message || 'Upload failed' } : q
@@ -394,6 +458,14 @@ export default function CandidateDatabasePage() {
     }
 
     setIsUploading(false);
+    if (batchDuplicates > 0 || batchParsed > 0) {
+      const parts: string[] = [];
+      if (batchParsed > 0) parts.push(`${batchParsed} added`);
+      if (batchDuplicates > 0) parts.push(`${batchDuplicates} duplicate skipped`);
+      if (batchFailed > 0) parts.push(`${batchFailed} failed`);
+      setToastMsg(`Upload complete: ${parts.join(', ')}.`);
+      setTimeout(() => setToastMsg(null), 4500);
+    }
     await fetchCandidates();
   };
 
@@ -452,6 +524,78 @@ export default function CandidateDatabasePage() {
     }
   };
 
+  const loadDuplicatesPreview = useCallback(async () => {
+    if (!token) return;
+    setDuplicatesLoading(true);
+    setDuplicatesError(null);
+    try {
+      const res = await fetchApi<DuplicatePreviewResponse>('/candidates/duplicates/preview', {}, token);
+      setDuplicatesPreview({
+        totalScanned: res.totalScanned || 0,
+        duplicateGroups: Array.isArray(res.duplicateGroups) ? res.duplicateGroups : [],
+        reviewGroups: Array.isArray(res.reviewGroups) ? res.reviewGroups : [],
+      });
+    } catch (err: any) {
+      setDuplicatesError(err?.message || 'Failed to scan for duplicate candidates.');
+    } finally {
+      setDuplicatesLoading(false);
+    }
+  }, [token]);
+
+  const handleOpenDuplicatesModal = async () => {
+    setShowDuplicatesModal(true);
+    await loadDuplicatesPreview();
+  };
+
+  const handleRunVerifiedCleanup = async () => {
+    if (!token) return;
+    setDuplicatesCleaning(true);
+    setDuplicatesError(null);
+    try {
+      const res = await fetchApi<{
+        mergedGroupsCount?: number;
+        removedCandidateCount?: number;
+      }>('/candidates/duplicates/cleanup', { method: 'POST', body: JSON.stringify({ dryRun: false }) }, token);
+      const removedCount = res?.removedCandidateCount || 0;
+      const mergedCount = res?.mergedGroupsCount || 0;
+      setToastMsg(`Merged ${mergedCount} group(s) and removed ${removedCount} duplicate record(s).`);
+      setTimeout(() => setToastMsg(null), 4000);
+      await Promise.all([loadDuplicatesPreview(), fetchCandidates()]);
+    } catch (err: any) {
+      setDuplicatesError(err?.message || 'Failed to clean up duplicate candidates.');
+    } finally {
+      setDuplicatesCleaning(false);
+    }
+  };
+
+  const handleMergeReviewGroup = async (group: DuplicateGroupItem, primaryId: string) => {
+    if (!token) return;
+    const dupIds = group.candidates.filter((c) => c.id !== primaryId).map((c) => c.id);
+    if (dupIds.length === 0) return;
+    setMergingGroupKey(group.matchKey);
+    setDuplicatesError(null);
+    try {
+      await fetchApi(
+        '/candidates/duplicates/merge',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            primaryCandidateId: primaryId,
+            duplicateCandidateIds: dupIds,
+          }),
+        },
+        token
+      );
+      setToastMsg(`Merged ${dupIds.length} duplicate profile(s) for "${group.primaryName || group.matchKey}".`);
+      setTimeout(() => setToastMsg(null), 4000);
+      await Promise.all([loadDuplicatesPreview(), fetchCandidates()]);
+    } catch (err: any) {
+      setDuplicatesError(err?.message || 'Failed to merge candidate group.');
+    } finally {
+      setMergingGroupKey(null);
+    }
+  };
+
   const parsedCount = candidates.filter((c) => c.parsingStatus !== 'FAILED').length;
   const totalAppsCount = candidates.reduce((acc, c) => acc + (c.applicationsCount || 0), 0);
   const evaluatedCount = candidates.filter((c) => typeof c.matchScore === 'number').length;
@@ -474,6 +618,15 @@ export default function CandidateDatabasePage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {canDeleteCandidate && (
+              <button
+                type="button"
+                onClick={handleOpenDuplicatesModal}
+                className="px-4 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-bold text-sm hover:bg-amber-100 transition-colors cursor-pointer"
+              >
+                Remove Duplicates
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1094,7 +1247,15 @@ export default function CandidateDatabasePage() {
                       >
                         <div className="min-w-0 flex-1 pr-3">
                           <div className="font-bold text-slate-800 truncate">{item.name}</div>
-                          {item.error && <div className="text-rose-600 truncate mt-0.5">{item.error}</div>}
+                          {item.error && (
+                            <div
+                              className={`truncate mt-0.5 ${
+                                item.status === 'DUPLICATE' ? 'text-amber-700 font-medium' : 'text-rose-600'
+                              }`}
+                            >
+                              {item.error}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span
@@ -1180,6 +1341,237 @@ export default function CandidateDatabasePage() {
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
                 {isDeleting ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Detection & Cleanup Modal */}
+      {showDuplicatesModal && (
+        <div
+          className="fixed inset-0 z-[325] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !duplicatesCleaning && !mergingGroupKey) {
+              setShowDuplicatesModal(false);
+            }
+          }}
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Duplicate Candidate Scanner &amp; Cleanup
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Merges duplicate profiles safely while preserving CV files, applications, AI evaluations, and notes.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDuplicatesModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-lg font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 flex-1">
+              {duplicatesError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {duplicatesError}
+                </div>
+              )}
+
+              {duplicatesLoading ? (
+                <div className="py-10 text-center text-sm text-slate-500">
+                  Scanning Candidate Database for duplicate profiles...
+                </div>
+              ) : duplicatesPreview ? (
+                <>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                      <div className="text-[11px] font-bold uppercase text-slate-500">Scanned Profiles</div>
+                      <div className="text-xl font-extrabold text-slate-900 mt-0.5">
+                        {duplicatesPreview.totalScanned}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                      <div className="text-[11px] font-bold uppercase text-amber-700">Verified Duplicate Groups</div>
+                      <div className="text-xl font-extrabold text-amber-800 mt-0.5">
+                        {duplicatesPreview.duplicateGroups.length}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80">
+                      <div className="text-[11px] font-bold uppercase text-blue-700">Name Matches to Review</div>
+                      <div className="text-xl font-extrabold text-blue-800 mt-0.5">
+                        {duplicatesPreview.reviewGroups.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  {duplicatesPreview.duplicateGroups.length === 0 && duplicatesPreview.reviewGroups.length === 0 ? (
+                    <div className="p-6 rounded-2xl bg-emerald-50 border border-emerald-200 text-center">
+                      <div className="text-sm font-bold text-emerald-800">
+                        No duplicate candidates found in this database.
+                      </div>
+                      <p className="text-xs text-emerald-700 mt-1">
+                        Future duplicate CV uploads or manual entries are automatically merged/skipped.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {duplicatesPreview.duplicateGroups.length > 0 && (
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                                Verified Duplicates (Ready for Safe Auto-Merge)
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                Matched by CV file hash, email, phone, or incomplete CV matching full name.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={duplicatesCleaning}
+                              onClick={handleRunVerifiedCleanup}
+                              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {duplicatesCleaning
+                                ? 'Merging...'
+                                : `Merge All (${duplicatesPreview.duplicateGroups.reduce((a, g) => a + g.duplicateCandidateIds.length, 0)} duplicates)`}
+                            </button>
+                          </div>
+                          {duplicatesPreview.duplicateGroups.map((grp) => (
+                            <div
+                              key={`${grp.matchBasis}:${grp.matchKey}:${grp.primaryCandidateId}`}
+                              className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-2"
+                            >
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-bold text-slate-900">
+                                  {grp.primaryName || grp.matchKey}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px] uppercase">
+                                  Matched by {grp.matchBasis.replace('_', ' ')}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {grp.candidates.map((c, idx) => (
+                                  <div
+                                    key={c.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white px-3 py-2 rounded-lg border border-slate-200/80"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                          idx === 0
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                        }`}
+                                      >
+                                        {idx === 0 ? 'KEEP' : 'MERGE & REMOVE'}
+                                      </span>
+                                      <span className="font-bold text-slate-800">{c.candidateCode || c.id.slice(0, 8)}</span>
+                                      <span className="text-slate-600 truncate">
+                                        {c.email || 'no email'} · {c.phone || 'no phone'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      {c.resumeFileName ? `CV: ${c.resumeFileName}` : c.source || 'manual'}
+                                      {c.uploaderName ? ` · by ${c.uploaderName}` : ''}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {duplicatesPreview.reviewGroups.length > 0 && (
+                        <div className="space-y-3">
+                          <div>
+                            <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                              Same-Name Profiles to Review (Different Email / Phone)
+                            </h4>
+                            <p className="text-[11px] text-slate-500">
+                              Review these side-by-side (e.g. OCR typo or alternate phone) and click Merge Only if it is the same person.
+                            </p>
+                          </div>
+                          {duplicatesPreview.reviewGroups.map((grp) => (
+                            <div
+                              key={`review:${grp.matchKey}`}
+                              className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="text-xs font-bold text-slate-900">
+                                  {grp.primaryName || grp.matchKey} ({grp.candidates.length} profiles)
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={mergingGroupKey === grp.matchKey}
+                                  onClick={() => handleMergeReviewGroup(grp, grp.primaryCandidateId)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#3563E9] hover:bg-[#2851D6] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {mergingGroupKey === grp.matchKey
+                                    ? 'Merging...'
+                                    : `Merge into ${grp.candidates[0]?.candidateCode || 'Primary'}`}
+                                </button>
+                              </div>
+                              <div className="space-y-1.5">
+                                {grp.candidates.map((c, idx) => (
+                                  <div
+                                    key={c.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white px-3 py-2 rounded-lg border border-slate-200/80"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                          idx === 0
+                                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                            : 'bg-slate-100 text-slate-600'
+                                        }`}
+                                      >
+                                        {idx === 0 ? 'PRIMARY' : 'DUPLICATE'}
+                                      </span>
+                                      <span className="font-bold text-slate-800">{c.candidateCode || c.id.slice(0, 8)}</span>
+                                      <span className="text-slate-600 truncate">
+                                        {c.email || 'no email'} · {c.phone || 'no phone'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      {c.resumeFileName ? `CV: ${c.resumeFileName}` : c.source || 'manual'}
+                                      {c.uploaderName ? ` · by ${c.uploaderName}` : ''}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            <div className="flex justify-end gap-2.5 px-6 py-3.5 border-t border-slate-100 bg-slate-50/70">
+              <button
+                type="button"
+                onClick={loadDuplicatesPreview}
+                disabled={duplicatesLoading || duplicatesCleaning}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Rescan
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDuplicatesModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

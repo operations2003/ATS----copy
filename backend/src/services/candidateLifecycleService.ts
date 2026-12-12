@@ -9,7 +9,7 @@ import {
   normalizePhoneNullable,
   normalizeToApplicationStage,
 } from '../utils/dbValidation';
-import { recordApplicationEvent } from './activityHistoryService';
+import { recordActivityLog, recordApplicationEvent } from './activityHistoryService';
 import { generateNextApplicationCode } from './applicationService';
 import {
   invalidateSequenceCache,
@@ -58,6 +58,21 @@ export function normalizePhone(phone?: string | null): string {
   if (/^(\d)\1+$/.test(digits)) return '';
   return digits.length > 10 ? digits.slice(-10) : digits;
 }
+
+export function normalizeCandidateNameKey(name?: string | null): string {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isMultiWordValidName(name?: string | null): boolean {
+  if (!name || isInvalidCandidateName(name)) return false;
+  const norm = normalizeCandidateNameKey(name);
+  if (norm.length < 5) return false;
+  return norm.split(' ').filter(Boolean).length >= 2;
+}
+
+const ACTIVE_CANDIDATE_DB_FILTER = {
+  OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+};
 
 export function normalizeResumeFilename(fileName?: string | null): string {
   const decoded = decodeUploadedFileName(fileName).toLowerCase();
@@ -433,15 +448,24 @@ export async function findExistingCandidateByIdentity(params: {
   fileMd5?: string | null;
   email?: string | null;
   phone?: string | null;
+  name?: string | null;
 }): Promise<any | null> {
   const orgFilter = buildOrgFilter(params.organizationId);
   const cleanEmail = normalizeEmail(params.email);
   const cleanPhone = normalizePhone(params.phone);
+  const candInclude = {
+    user: { select: { id: true, name: true, email: true } },
+    applications: true,
+    evaluations: { orderBy: { createdAt: 'desc' as const }, take: 5 },
+    skills: true,
+    experiences: true,
+    education: true,
+  };
 
   if (params.candidateId && isUuid(params.candidateId)) {
     const byId = await prisma.candidate.findUnique({
       where: { id: params.candidateId },
-      include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+      include: candInclude,
     }).catch(() => null);
     if (byId) return byId;
   }
@@ -455,15 +479,19 @@ export async function findExistingCandidateByIdentity(params: {
   }
   if (cleanPhone) {
     orClauses.push({ normalizedPhone: cleanPhone });
+    if (cleanPhone.length === 10) {
+      orClauses.push({ normalizedPhone: { endsWith: cleanPhone } });
+    }
   }
 
   if (orClauses.length > 0) {
     const match = await prisma.candidate.findFirst({
       where: {
         organizationId: orgFilter,
+        AND: [ACTIVE_CANDIDATE_DB_FILTER],
         OR: orClauses,
       },
-      include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+      include: candInclude,
       orderBy: { created_at: 'asc' },
     }).catch(() => null);
     if (match) return match;
@@ -474,6 +502,7 @@ export async function findExistingCandidateByIdentity(params: {
     const phoneCandidates = await prisma.candidate.findMany({
       where: {
         organizationId: orgFilter,
+        AND: [ACTIVE_CANDIDATE_DB_FILTER],
         normalizedPhone: null,
         phone: { not: null },
       },
@@ -486,8 +515,37 @@ export async function findExistingCandidateByIdentity(params: {
       if (normalizePhone(cand.phone) === cleanPhone) {
         return prisma.candidate.findUnique({
           where: { id: cand.id },
-          include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+          include: candInclude,
         }).catch(() => null);
+      }
+    }
+  }
+
+  // Safe contactless exact full-name fallback: ONLY links when one side has NO email & NO phone
+  // (e.g., garbled PDF upload missing email/phone followed by manual entry of the same person)
+  if (isMultiWordValidName(params.name)) {
+    const normIncomingName = normalizeCandidateNameKey(params.name);
+    const nameCandidates = await prisma.candidate.findMany({
+      where: {
+        organizationId: orgFilter,
+        AND: [ACTIVE_CANDIDATE_DB_FILTER],
+        name: { equals: String(params.name).trim(), mode: 'insensitive' },
+      },
+      include: candInclude,
+      orderBy: { created_at: 'asc' },
+      take: 10,
+    }).catch(() => []);
+
+    const exactMatches = nameCandidates.filter(
+      (c: any) => normalizeCandidateNameKey(c.name) === normIncomingName
+    );
+    if (exactMatches.length > 0) {
+      const contactlessExisting = exactMatches.find(
+        (c: any) => !normalizeEmail(c.email || c.normalizedEmail) && !normalizePhone(c.phone || c.normalizedPhone)
+      );
+      if (contactlessExisting) return contactlessExisting;
+      if (!cleanEmail && !cleanPhone && exactMatches.length === 1) {
+        return exactMatches[0];
       }
     }
   }
@@ -571,6 +629,7 @@ export async function resolveOrCreateCandidateInDb(
     fileHash ? `org:${organizationId}:hash:${fileHash}` : '',
     cleanEmail ? `org:${organizationId}:email:${cleanEmail}` : '',
     cleanPhone ? `org:${organizationId}:phone:${cleanPhone}` : '',
+    isMultiWordValidName(safeName) ? `org:${organizationId}:name:${normalizeCandidateNameKey(safeName)}` : '',
     input.candidateId && isUuid(input.candidateId) ? `cand:${input.candidateId}` : '',
   ];
 
@@ -582,15 +641,19 @@ export async function resolveOrCreateCandidateInDb(
       fileMd5,
       email: cleanEmail,
       phone: profile?.phone,
+      name: safeName,
     });
 
     if (existing) {
       const sameFileHash = Boolean(existing.file_hash && fileHash && existing.file_hash === fileHash);
+      const existingHasValidText = Boolean(
+        existing.raw_text && existing.raw_text.trim().length > 20 && !/^C`_e\^\[q/i.test(existing.raw_text.trim())
+      );
       const wasFailed =
         existing.parsing_status === 'FAILED' ||
         existing.parsing_status === 'PROCESSING' ||
         existing.parsing_status === 'UPLOADED' ||
-        !(existing.raw_text && existing.raw_text.trim().length > 20);
+        !existingHasValidText;
 
       const isAlreadyLinkedToJob = Boolean(
         dbJobId &&
@@ -598,16 +661,69 @@ export async function resolveOrCreateCandidateInDb(
           (Array.isArray(existing.applications) && existing.applications.some((a: any) => a.job_id === dbJobId)))
       );
 
-      // Same exact file already parsed in this job -> controlled duplicate
-      if (sameFileHash && !wasFailed && isAlreadyLinkedToJob) {
+      // Pool upload (`!dbJobId`) or same JD where active candidate already exists -> treat as duplicate (reuse & fill missing fields)
+      if ((!dbJobId && !wasFailed && !existing.deletedAt) || (sameFileHash && !wasFailed && isAlreadyLinkedToJob)) {
+        const mergedEmail = existing.email || cleanEmail || null;
+        const mergedPhone = existing.phone || profile?.phone?.trim() || null;
+        const missingFieldUpdates: Record<string, any> = {};
+        if (!existing.email && mergedEmail) {
+          missingFieldUpdates.email = mergedEmail;
+          missingFieldUpdates.normalizedEmail = normalizeEmailNullable(mergedEmail);
+        }
+        if (!existing.phone && mergedPhone) {
+          missingFieldUpdates.phone = mergedPhone;
+          missingFieldUpdates.normalizedPhone = normalizePhoneNullable(mergedPhone);
+        }
+        if (!existing.location && profile?.location?.trim()) {
+          missingFieldUpdates.location = profile.location.trim();
+        }
+        if (!existing.current_title && profile?.currentTitle?.trim()) {
+          missingFieldUpdates.current_title = profile.currentTitle.trim();
+        }
+        if (!existing.current_company && profile?.currentCompany?.trim()) {
+          missingFieldUpdates.current_company = profile.currentCompany.trim();
+        }
+        if (!existing.total_experience && profile?.totalExperience) {
+          missingFieldUpdates.total_experience = profile.totalExperience;
+        }
+        if (!existing.resume_file_url && fileName) {
+          missingFieldUpdates.resume_file_url = decodeUploadedFileName(fileName);
+          missingFieldUpdates.primaryResumeUrl = decodeUploadedFileName(fileName);
+        }
+        if (!existing.file_hash && fileHash) {
+          missingFieldUpdates.file_hash = fileHash;
+        }
+
+        let currentCandidate = existing;
+        if (Object.keys(missingFieldUpdates).length > 0) {
+          missingFieldUpdates.canonicalKey = buildCandidateCanonicalKey({
+            id: existing.id,
+            email: mergedEmail,
+            phone: mergedPhone,
+            fileHash: existing.file_hash || fileHash,
+          });
+          currentCandidate = await prisma.candidate.update({
+            where: { id: existing.id },
+            data: missingFieldUpdates as any,
+            include: {
+              user: { select: { id: true, name: true, email: true } },
+              applications: true,
+              evaluations: { orderBy: { createdAt: 'desc' }, take: 5 },
+              skills: true,
+              experiences: true,
+              education: true,
+            },
+          }).catch(() => existing);
+        }
+
         return {
           outcome: 'REUSED_EXISTING_IN_JOB',
-          candidate: existing,
+          candidate: currentCandidate,
           isDuplicateInTargetJob: true,
         };
       }
 
-      // Same exact file already parsed for a DIFFERENT job -> link to this job without duplicating candidate row
+      // Same exact candidate already parsed for a DIFFERENT job -> link to this job without duplicating candidate row
       if (sameFileHash && !wasFailed && !isAlreadyLinkedToJob) {
         if (dbJobId) {
           const existingPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: existing.id } }, select: { applicationCode: true } }).catch(() => null);
@@ -648,7 +764,7 @@ export async function resolveOrCreateCandidateInDb(
         };
       }
 
-      // Updated CV version (same email/phone, newer/different file_hash) OR recovering previously FAILED candidate -> update in-place!
+      // Updated CV version (same email/phone, newer/different file_hash) OR recovering previously FAILED/contactless candidate -> update in-place!
       const mergedEmail = cleanEmail || existing.email;
       const mergedPhone = profile?.phone?.trim() || existing.phone;
       const mergedHash = fileHash || existing.file_hash;
@@ -683,7 +799,14 @@ export async function resolveOrCreateCandidateInDb(
           processing_stage: stage,
           error_message: stage === 'failed' ? existing.error_message : null,
         } as any,
-        include: { applications: true, evaluations: { orderBy: { createdAt: 'desc' }, take: 5 }, skills: true, experiences: true, education: true },
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+          applications: true,
+          evaluations: { orderBy: { createdAt: 'desc' }, take: 5 },
+          skills: true,
+          experiences: true,
+          education: true,
+        },
       });
 
       if (dbJobId) {
@@ -721,7 +844,7 @@ export async function resolveOrCreateCandidateInDb(
       return {
         outcome: wasFailed ? 'RECOVERED_FAILED' : 'UPDATED_CV_VERSION',
         candidate: updated,
-        isDuplicateInTargetJob: false,
+        isDuplicateInTargetJob: !wasFailed && isAlreadyLinkedToJob,
       };
     }
 
@@ -907,44 +1030,293 @@ export async function syncCandidateChildRelations(targetId: string, profile: Par
   }
 }
 
-// ── Safe Duplicate Scanner & Cleanup (Never Merges by Name Alone!) ─────────────
+// ── Safe Duplicate Scanner & Cleanup (Verified Identity + Optional Name Review) ─────────────
+
+export interface DuplicateCandidateSummaryItem {
+  id: string;
+  candidateCode: string | null;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  fileHash: string | null;
+  resumeFileName: string | null;
+  source: string | null;
+  uploaderName: string | null;
+  createdAt: string | null;
+  parsingStatus: string;
+  completenessScore: number;
+  evaluationCount: number;
+  applicationCount: number;
+}
 
 export interface DuplicateGroupPreview {
-  matchBasis: 'file_hash' | 'email' | 'phone';
+  matchBasis: 'file_hash' | 'email' | 'phone' | 'contactless_name' | 'name_review' | 'manual_merge';
   matchKey: string;
   primaryCandidateId: string;
   primaryName: string | null;
   duplicateCandidateIds: string[];
-  candidates: Array<{
-    id: string;
-    name: string | null;
-    email: string | null;
-    phone: string | null;
-    fileHash: string | null;
-    parsingStatus: string;
-    completenessScore: number;
-    evaluationCount: number;
-    applicationCount: number;
-  }>;
+  candidates: DuplicateCandidateSummaryItem[];
+}
+
+function computeCandidateCompleteness(c: any): number {
+  let pts = 0;
+  if (c.parsing_status === 'PARSED') pts += 40;
+  if (normalizeEmail(c.email || c.normalizedEmail)) pts += 25;
+  if (normalizePhone(c.phone || c.normalizedPhone)) pts += 20;
+  if (c.raw_text && c.raw_text.length > 50 && !/^C`_e\^\[q/i.test(c.raw_text.trim())) pts += 15;
+  if (c.resume_file_url || c.file_hash) pts += 10;
+  if (c.location) pts += 5;
+  if (c.currentCtc || c.expectedCtc || c.noticePeriod) pts += 10;
+  pts += Math.min(20, (c.skills?.length || 0) * 2);
+  pts += (c.experiences?.length || 0) * 5;
+  pts += (c.evaluations?.length || 0) * 25;
+  pts += (c.applications?.length || 0) * 15;
+  return pts;
+}
+
+function toCandidateSummaryItem(c: any): DuplicateCandidateSummaryItem {
+  return {
+    id: c.id,
+    candidateCode: c.candidateCode || null,
+    name: c.name || null,
+    email: c.email || null,
+    phone: c.phone || null,
+    fileHash: c.file_hash || null,
+    resumeFileName: c.resume_file_url || c.primaryResumeUrl || null,
+    source: c.source || null,
+    uploaderName: c.user?.name || c.user?.email || null,
+    createdAt: c.created_at ? new Date(c.created_at).toISOString() : null,
+    parsingStatus: c.parsing_status,
+    completenessScore: computeCandidateCompleteness(c),
+    evaluationCount: c.evaluations?.length || 0,
+    applicationCount: c.applications?.length || 0,
+  };
+}
+
+/**
+ * Shared helper that merges `dupes` cleanly into `primary`, preserving all contact details,
+ * CTC/notice metadata, CV files/binaries, skills, evaluations, applications, notes, and logs.
+ */
+async function mergeCandidateGroupRecords(
+  primary: any,
+  dupes: any[],
+  context?: {
+    actorId?: string | null;
+    actorEmail?: string | null;
+    actorRole?: string | null;
+    matchBasis?: string;
+  }
+): Promise<string[]> {
+  if (!primary || dupes.length === 0) return [];
+  const dupeIds = dupes.map((d) => d.id);
+  const orgId = primary.organizationId || 'org-tasknera';
+
+  const pickBest = <T>(getter: (row: any) => T | null | undefined): T | null => {
+    const pVal = getter(primary);
+    if (pVal !== null && pVal !== undefined && String(pVal).trim() !== '') return pVal;
+    for (const d of dupes) {
+      const dVal = getter(d);
+      if (dVal !== null && dVal !== undefined && String(dVal).trim() !== '') return dVal;
+    }
+    return null;
+  };
+
+  const mergedEmail = pickBest((r) => normalizeEmail(r.email || r.normalizedEmail) || r.email);
+  const mergedPhone = pickBest((r) => r.phone);
+  const mergedFileHash = pickBest((r) => r.file_hash);
+  const mergedResumeUrl = pickBest((r) => r.resume_file_url || r.primaryResumeUrl);
+  const isCleanText = (t?: string | null) => Boolean(t && t.trim().length > 30 && !/^C`_e\^\[q/i.test(t.trim()));
+  const mergedRawText = isCleanText(primary.raw_text)
+    ? primary.raw_text
+    : dupes.find((d) => isCleanText(d.raw_text))?.raw_text || primary.raw_text || dupes.find((d) => d.raw_text)?.raw_text || '';
+
+  const canonicalKey = buildCandidateCanonicalKey({
+    id: primary.id,
+    email: mergedEmail,
+    phone: mergedPhone,
+    fileHash: mergedFileHash,
+  });
+
+  // Preserve unique skills from duplicate records on primary
+  const primarySkillSet = new Set(
+    (Array.isArray(primary.skills) ? primary.skills : []).map((s: any) =>
+      String(s?.skill || '').trim().toLowerCase()
+    )
+  );
+  const missingSkills: string[] = [];
+  for (const d of dupes) {
+    for (const sk of Array.isArray(d.skills) ? d.skills : []) {
+      const clean = String(sk?.skill || '').trim();
+      if (clean && !primarySkillSet.has(clean.toLowerCase())) {
+        primarySkillSet.add(clean.toLowerCase());
+        missingSkills.push(clean);
+      }
+    }
+  }
+  if (missingSkills.length > 0) {
+    await prisma.candidateSkill
+      .createMany({
+        data: missingSkills.map((skill) => ({ candidate_id: primary.id, skill })),
+      })
+      .catch(() => null);
+  }
+
+  // Safely re-link applications, evaluations, submissions, feedbacks, tasks, offers, events, docs, notes & stored CV binaries
+  const primaryHasResumeBinary = await prisma.auditLog
+    .findFirst({
+      where: { targetType: 'CANDIDATE_RESUME', targetId: primary.id },
+      select: { id: true },
+    })
+    .catch(() => null);
+
+  let transferredResume = Boolean(primaryHasResumeBinary);
+  for (const d of dupes) {
+    for (const app of d.applications || []) {
+      const existsOnPrimary = (primary.applications || []).some((pa: any) => pa.job_id === app.job_id);
+      if (!existsOnPrimary) {
+        await prisma.candidateApplication.upsert({
+          where: { job_id_candidate_id: { job_id: app.job_id, candidate_id: primary.id } },
+          update: { match_score: app.match_score ?? undefined },
+          create: {
+            organizationId: orgId,
+            job_id: app.job_id,
+            candidate_id: primary.id,
+            stage: app.stage,
+            currentStage: normalizeToApplicationStage(app.stage),
+            match_score: app.match_score,
+            status: 'active',
+          },
+        }).catch(() => null);
+      }
+    }
+
+    await Promise.all([
+      prisma.evaluation.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.evaluationVersion.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.candidateHiringActivity.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.submission.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.clientFeedback.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.task.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.offerPlacement.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.applicationEvent.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.candidateDocument.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.candidateNote.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+      prisma.bulkCvItem.updateMany({ where: { candidateId: d.id }, data: { candidateId: primary.id } }).catch(() => null),
+    ]);
+
+    if (!transferredResume) {
+      const movedResume = await prisma.auditLog
+        .updateMany({
+          where: { targetType: 'CANDIDATE_RESUME', targetId: d.id },
+          data: { targetId: primary.id },
+        })
+        .catch(() => null);
+      if (movedResume && movedResume.count > 0) {
+        transferredResume = true;
+      }
+    } else {
+      await prisma.auditLog
+        .deleteMany({
+          where: { targetType: 'CANDIDATE_RESUME', targetId: d.id },
+        })
+        .catch(() => null);
+    }
+  }
+
+  await Promise.all([
+    prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateProject.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null),
+    prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: dupeIds } } }).catch(() => null),
+  ]);
+
+  // Delete duplicate candidate records BEFORE updating primary with unique fields (file_hash, email, phone)
+  await prisma.candidate.deleteMany({ where: { id: { in: dupeIds } } });
+
+  await prisma.candidate.update({
+    where: { id: primary.id },
+    data: {
+      email: mergedEmail,
+      normalizedEmail: normalizeEmailNullable(mergedEmail),
+      phone: mergedPhone,
+      normalizedPhone: normalizePhoneNullable(mergedPhone),
+      canonicalKey,
+      location: pickBest((r) => r.location),
+      current_title: pickBest((r) => r.current_title),
+      current_company: pickBest((r) => r.current_company),
+      total_experience: pickBest((r) => r.total_experience),
+      relevant_experience: pickBest((r) => r.relevant_experience),
+      currentCtc: pickBest((r) => r.currentCtc),
+      expectedCtc: pickBest((r) => r.expectedCtc),
+      noticePeriod: pickBest((r) => r.noticePeriod),
+      noticePeriodDays: primary.noticePeriodDays ?? dupes.find((d) => d.noticePeriodDays !== null && d.noticePeriodDays !== undefined)?.noticePeriodDays ?? null,
+      linkedinUrl: pickBest((r) => r.linkedinUrl),
+      summary: pickBest((r) => r.summary),
+      raw_text: mergedRawText,
+      file_hash: mergedFileHash,
+      resume_file_url: mergedResumeUrl,
+      primaryResumeUrl: pickBest((r) => r.primaryResumeUrl) || mergedResumeUrl,
+    },
+  });
+
+  invalidateSequenceCache({
+    organizationId: orgId,
+    entity: 'CANDIDATE',
+    prefix: 'CAND',
+  });
+
+  await recordActivityLog({
+    organizationId: orgId,
+    actorId: context?.actorId || null,
+    actorEmail: context?.actorEmail || null,
+    actorRole: context?.actorRole || null,
+    action: 'CANDIDATES_DEDUPLICATED',
+    entityType: 'Candidate',
+    entityId: primary.id,
+    summary: `Merged ${dupeIds.length} duplicate record(s) into ${primary.candidateCode || ''} (${primary.name || primary.id})`.trim(),
+    previousValue: {
+      duplicateIds: dupeIds,
+      duplicateCodes: dupes.map((d) => d.candidateCode).filter(Boolean),
+    },
+    newValue: {
+      primaryCandidateId: primary.id,
+      primaryCandidateCode: primary.candidateCode || null,
+      matchBasis: context?.matchBasis || 'verified',
+    },
+  }).catch(() => null);
+
+  return dupeIds;
 }
 
 export async function scanAndCleanupDuplicateCandidates(params: {
   organizationId: string;
   isSuperAdmin?: boolean;
   dryRun?: boolean;
+  actor?: { userId?: string | null; email?: string | null; role?: string | null };
 }): Promise<{
   dryRun: boolean;
+  totalScanned: number;
   duplicateGroups: DuplicateGroupPreview[];
+  reviewGroups: DuplicateGroupPreview[];
   mergedGroupsCount: number;
   removedCandidateCount: number;
+  removedCandidateIds: string[];
 }> {
   const dryRun = params.dryRun !== false;
   const orgFilter = params.isSuperAdmin ? undefined : buildOrgFilter(params.organizationId);
 
   const allCands = await prisma.candidate.findMany({
-    where: orgFilter ? { organizationId: orgFilter } : undefined,
+    where: {
+      ...(orgFilter ? { organizationId: orgFilter } : {}),
+      AND: [ACTIVE_CANDIDATE_DB_FILTER],
+    },
     include: {
-      skills: { select: { id: true } },
+      user: { select: { id: true, name: true, email: true } },
+      skills: { select: { id: true, skill: true } },
       experiences: { select: { id: true } },
       education: { select: { id: true } },
       evaluations: { select: { id: true, score: true } },
@@ -953,9 +1325,13 @@ export async function scanAndCleanupDuplicateCandidates(params: {
     orderBy: { created_at: 'asc' },
   });
 
-  // Disjoint-set union across ONLY verified identity signals (file_hash, email, phone — never name alone!)
+  // Disjoint-set union across verified identity signals:
+  // file_hash, normalized email, normalized phone (10-digit suffix), and contactless exact full-name matches
   const parent = new Map<string, string>();
-  const basisMap = new Map<string, { basis: 'file_hash' | 'email' | 'phone'; key: string }>();
+  const basisMap = new Map<
+    string,
+    { basis: 'file_hash' | 'email' | 'phone' | 'contactless_name'; key: string }
+  >();
   for (const c of allCands) parent.set(c.id, c.id);
 
   const find = (x: string): string => {
@@ -964,7 +1340,12 @@ export async function scanAndCleanupDuplicateCandidates(params: {
     parent.set(x, p);
     return p;
   };
-  const union = (a: string, b: string, basis: 'file_hash' | 'email' | 'phone', key: string) => {
+  const union = (
+    a: string,
+    b: string,
+    basis: 'file_hash' | 'email' | 'phone' | 'contactless_name',
+    key: string
+  ) => {
     const ra = find(a);
     const rb = find(b);
     if (ra !== rb) {
@@ -976,6 +1357,7 @@ export async function scanAndCleanupDuplicateCandidates(params: {
   const firstByHash = new Map<string, string>();
   const firstByEmail = new Map<string, string>();
   const firstByPhone = new Map<string, string>();
+  const byExactName = new Map<string, typeof allCands>();
 
   for (const c of allCands) {
     if (c.file_hash && c.file_hash.trim()) {
@@ -983,15 +1365,37 @@ export async function scanAndCleanupDuplicateCandidates(params: {
       if (firstByHash.has(h)) union(firstByHash.get(h)!, c.id, 'file_hash', h);
       else firstByHash.set(h, c.id);
     }
-    const em = normalizeEmail(c.email);
+    const em = normalizeEmail(c.email || c.normalizedEmail);
     if (em) {
       if (firstByEmail.has(em)) union(firstByEmail.get(em)!, c.id, 'email', em);
       else firstByEmail.set(em, c.id);
     }
-    const ph = normalizePhone(c.phone);
+    const ph = normalizePhone(c.phone || c.normalizedPhone);
     if (ph) {
       if (firstByPhone.has(ph)) union(firstByPhone.get(ph)!, c.id, 'phone', ph);
       else firstByPhone.set(ph, c.id);
+    }
+    if (isMultiWordValidName(c.name)) {
+      const nm = normalizeCandidateNameKey(c.name);
+      const list = byExactName.get(nm) || [];
+      list.push(c);
+      byExactName.set(nm, list);
+    }
+  }
+
+  // Safely link contactless CV uploads (`!email && !phone`) to the verified profile with the exact same multi-word name
+  for (const [nm, nameGroup] of byExactName.entries()) {
+    if (nameGroup.length < 2) continue;
+    const anchor = [...nameGroup].sort(
+      (a, b) => computeCandidateCompleteness(b) - computeCandidateCompleteness(a)
+    )[0];
+    for (const c of nameGroup) {
+      if (c.id === anchor.id) continue;
+      const hasEmail = Boolean(normalizeEmail(c.email || c.normalizedEmail));
+      const hasPhone = Boolean(normalizePhone(c.phone || c.normalizedPhone));
+      if (!hasEmail && !hasPhone) {
+        union(anchor.id, c.id, 'contactless_name', nm);
+      }
     }
   }
 
@@ -1003,30 +1407,21 @@ export async function scanAndCleanupDuplicateCandidates(params: {
     groupsByRoot.set(root, arr);
   }
 
-  const computeCompleteness = (c: any): number => {
-    let pts = 0;
-    if (c.parsing_status === 'PARSED') pts += 50;
-    if (c.email) pts += 15;
-    if (c.phone) pts += 10;
-    if (c.raw_text && c.raw_text.length > 50) pts += 15;
-    pts += Math.min(20, (c.skills?.length || 0) * 2);
-    pts += (c.experiences?.length || 0) * 5;
-    pts += (c.evaluations?.length || 0) * 25;
-    pts += (c.applications?.length || 0) * 5;
-    return pts;
-  };
-
   const duplicateGroups: DuplicateGroupPreview[] = [];
+  const removedCandidateIds: string[] = [];
   let mergedGroupsCount = 0;
   let removedCandidateCount = 0;
 
   for (const [root, members] of groupsByRoot.entries()) {
     if (members.length < 2) continue;
 
-    const sorted = [...members].sort((a, b) => computeCompleteness(b) - computeCompleteness(a));
+    const sorted = [...members].sort((a, b) => computeCandidateCompleteness(b) - computeCandidateCompleteness(a));
     const primary = sorted[0];
     const dupes = sorted.slice(1);
-    const meta = basisMap.get(root) || { basis: 'file_hash', key: primary.file_hash || primary.email || primary.id };
+    const meta = basisMap.get(root) || {
+      basis: 'file_hash' as const,
+      key: primary.file_hash || primary.email || primary.id,
+    };
 
     duplicateGroups.push({
       matchBasis: meta.basis,
@@ -1034,118 +1429,109 @@ export async function scanAndCleanupDuplicateCandidates(params: {
       primaryCandidateId: primary.id,
       primaryName: primary.name,
       duplicateCandidateIds: dupes.map((d) => d.id),
-      candidates: sorted.map((c) => ({
-        id: c.id,
-        name: c.name,
-        email: c.email,
-        phone: c.phone,
-        fileHash: c.file_hash,
-        parsingStatus: c.parsing_status,
-        completenessScore: computeCompleteness(c),
-        evaluationCount: c.evaluations?.length || 0,
-        applicationCount: c.applications?.length || 0,
-      })),
+      candidates: sorted.map(toCandidateSummaryItem),
     });
 
     if (!dryRun) {
-      const dupeIds = dupes.map((d) => d.id);
-      // Merge missing scalar fields onto primary safely
-      await prisma.candidate.update({
-        where: { id: primary.id },
-        data: {
-          email: primary.email || dupes.find((d) => d.email)?.email || null,
-          phone: primary.phone || dupes.find((d) => d.phone)?.phone || null,
-          location: primary.location || dupes.find((d) => d.location)?.location || null,
-          current_title: primary.current_title || dupes.find((d) => d.current_title)?.current_title || null,
-          current_company: primary.current_company || dupes.find((d) => d.current_company)?.current_company || null,
-          total_experience: primary.total_experience || dupes.find((d) => d.total_experience)?.total_experience || null,
-          summary: primary.summary || dupes.find((d) => d.summary)?.summary || null,
-          raw_text:
-            primary.raw_text && primary.raw_text.length > 30
-              ? primary.raw_text
-              : dupes.find((d) => d.raw_text && d.raw_text.length > 30)?.raw_text || primary.raw_text,
-          file_hash: primary.file_hash || dupes.find((d) => d.file_hash)?.file_hash || null,
-        },
+      const removed = await mergeCandidateGroupRecords(primary, dupes, {
+        actorId: params.actor?.userId,
+        actorEmail: params.actor?.email,
+        actorRole: params.actor?.role,
+        matchBasis: meta.basis,
       });
-
-      // Safely re-link evaluations, job applications, submissions, feedbacks, tasks, offers, events, docs & notes to primary
-      for (const d of dupes) {
-        for (const app of d.applications || []) {
-          const existsOnPrimary = (primary.applications || []).some((pa: any) => pa.job_id === app.job_id);
-          if (!existsOnPrimary) {
-            await prisma.candidateApplication.upsert({
-              where: { job_id_candidate_id: { job_id: app.job_id, candidate_id: primary.id } },
-              update: { match_score: app.match_score ?? undefined },
-              create: {
-                organizationId: primary.organizationId || 'org-tasknera',
-                job_id: app.job_id,
-                candidate_id: primary.id,
-                stage: app.stage,
-                currentStage: normalizeToApplicationStage(app.stage),
-                match_score: app.match_score,
-                status: 'active',
-              },
-            }).catch(() => null);
-          }
-        }
-        await prisma.evaluation.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.candidateHiringActivity.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.submission.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.clientFeedback.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.task.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.offerPlacement.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.applicationEvent.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.candidateDocument.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-        await prisma.candidateNote.updateMany({
-          where: { candidateId: d.id },
-          data: { candidateId: primary.id },
-        }).catch(() => null);
-      }
-
-      await prisma.candidateSkill.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateExperience.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateEducation.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateCertification.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateLanguage.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateProject.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.candidateApplication.deleteMany({ where: { candidate_id: { in: dupeIds } } }).catch(() => null);
-      await prisma.clientCandidateShareItem.deleteMany({ where: { candidateId: { in: dupeIds } } }).catch(() => null);
-      await prisma.bulkCvItem.updateMany({ where: { candidateId: { in: dupeIds } }, data: { candidateId: primary.id } }).catch(() => null);
-      await prisma.candidate.deleteMany({ where: { id: { in: dupeIds } } });
-
       mergedGroupsCount += 1;
-      removedCandidateCount += dupeIds.length;
+      removedCandidateCount += removed.length;
+      removedCandidateIds.push(...removed);
+    }
+  }
+
+  // Flag remaining same-name groups with differing emails/phones for safe Admin inspection (never auto-deleted)
+  const reviewGroups: DuplicateGroupPreview[] = [];
+  if (dryRun) {
+    for (const [nm, nameGroup] of byExactName.entries()) {
+      const activeMembers = nameGroup.filter((c) => !removedCandidateIds.includes(c.id));
+      const distinctRoots = new Set(activeMembers.map((c) => find(c.id)));
+      if (distinctRoots.size < 2) continue;
+
+      const sorted = [...activeMembers].sort(
+        (a, b) => computeCandidateCompleteness(b) - computeCandidateCompleteness(a)
+      );
+      const primary = sorted[0];
+      const dupes = sorted.slice(1);
+      reviewGroups.push({
+        matchBasis: 'name_review',
+        matchKey: nm,
+        primaryCandidateId: primary.id,
+        primaryName: primary.name,
+        duplicateCandidateIds: dupes.map((d) => d.id),
+        candidates: sorted.map(toCandidateSummaryItem),
+      });
     }
   }
 
   return {
     dryRun,
+    totalScanned: allCands.length,
     duplicateGroups,
+    reviewGroups,
     mergedGroupsCount,
     removedCandidateCount,
+    removedCandidateIds,
+  };
+}
+
+export async function mergeDuplicateCandidateGroupInDb(params: {
+  organizationId: string;
+  isSuperAdmin?: boolean;
+  primaryCandidateId: string;
+  duplicateCandidateIds: string[];
+  actor?: { userId?: string | null; email?: string | null; role?: string | null };
+}): Promise<{
+  primaryCandidateId: string;
+  removedCandidateIds: string[];
+}> {
+  const uniqueDupes = Array.from(
+    new Set(params.duplicateCandidateIds.filter((id) => id && id !== params.primaryCandidateId))
+  );
+  if (!isUuid(params.primaryCandidateId) || uniqueDupes.length === 0) {
+    throw new Error('Valid primaryCandidateId and at least one duplicateCandidateId are required.');
+  }
+
+  const orgFilter = params.isSuperAdmin ? undefined : buildOrgFilter(params.organizationId);
+  const rows = await prisma.candidate.findMany({
+    where: {
+      id: { in: [params.primaryCandidateId, ...uniqueDupes] },
+      ...(orgFilter ? { organizationId: orgFilter } : {}),
+      AND: [ACTIVE_CANDIDATE_DB_FILTER],
+    },
+    include: {
+      user: { select: { id: true, name: true, email: true } },
+      skills: { select: { id: true, skill: true } },
+      experiences: { select: { id: true } },
+      education: { select: { id: true } },
+      evaluations: { select: { id: true, score: true } },
+      applications: { select: { id: true, job_id: true, stage: true, match_score: true } },
+    },
+  });
+
+  const primary = rows.find((r) => r.id === params.primaryCandidateId);
+  if (!primary) {
+    throw new Error('Primary candidate profile not found in your organization.');
+  }
+  const dupes = rows.filter((r) => r.id !== params.primaryCandidateId);
+  if (dupes.length === 0) {
+    throw new Error('No matching duplicate candidate profiles found to merge.');
+  }
+
+  const removed = await mergeCandidateGroupRecords(primary, dupes, {
+    actorId: params.actor?.userId,
+    actorEmail: params.actor?.email,
+    actorRole: params.actor?.role,
+    matchBasis: 'manual_merge',
+  });
+
+  return {
+    primaryCandidateId: primary.id,
+    removedCandidateIds: removed,
   };
 }
