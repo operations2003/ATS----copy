@@ -1118,7 +1118,11 @@ export default function CandidateDatabasePage() {
       {/* Unified Add Candidate Modal (Manual Entry + Bulk Resume Upload) */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200">
+          <div
+            className={`bg-white rounded-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200 transition-all ${
+              addModalTab === 'excel' && excelPreview ? 'max-w-6xl' : 'max-w-3xl'
+            }`}
+          >
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900">Add Candidate</h3>
@@ -1503,60 +1507,13 @@ export default function CandidateDatabasePage() {
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs text-slate-600">
-                    Upload your candidate tracker sheet (<strong>.xlsx</strong>, <strong>.xls</strong>, or{' '}
-                    <strong>.csv</strong>) directly.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadExcelTemplate}
-                    className="text-xs font-bold text-[#3563E9] hover:underline cursor-pointer shrink-0"
-                  >
-                    Download Sample Template
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">
-                      Default Job Link (if JD matches nothing)
-                    </label>
-                    <select
-                      value={excelDefaultJobId}
-                      onChange={(e) => setExcelDefaultJobId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    >
-                      <option value="">Auto-match JD Name or Talent Pool</option>
-                      {jobs.map((j) => (
-                        <option key={j.id} value={j.id}>
-                          {j.jobCode ? `[${j.jobCode}] ` : ''}{j.position}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">
-                      Duplicate Candidates
-                    </label>
-                    <select
-                      value={excelDuplicateMode}
-                      onChange={(e) => setExcelDuplicateMode(e.target.value === 'SKIP' ? 'SKIP' : 'UPDATE')}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    >
-                      <option value="UPDATE">Merge Missing Fields &amp; Keep Unique</option>
-                      <option value="SKIP">Skip Existing Duplicates</option>
-                    </select>
-                  </div>
-                </div>
-
                 {excelError && (
                   <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                     {excelError}
                   </div>
                 )}
 
-                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-7 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
+                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv"
@@ -1572,69 +1529,95 @@ export default function CandidateDatabasePage() {
                     {excelLoading
                       ? 'Reading Excel Sheet...'
                       : excelFile
-                      ? `${excelFile.name} — Click to change file`
-                      : 'Click to Select Excel or CSV File'}
+                      ? `${excelFile.name} — Click to upload a different file`
+                      : 'Upload Excel / CSV Sheet (.xlsx, .xls, .csv)'}
                   </div>
                   <div className="text-xs text-slate-500 mt-1">
-                    Supports columns like Candidate Name, Email ID, Phone Number, Location, Designation, Experience, CTC, Notice Period, CV Link &amp; JD Name.
+                    Upload your sheet to preview all candidate rows, then approve to send them to the Candidate Database.
                   </div>
                 </label>
 
                 {excelPreview && (
                   <div className="space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[10px] font-bold uppercase text-slate-500">Total Rows</div>
-                        <div className="text-lg font-extrabold text-slate-900">{excelPreview.summary?.totalRows || 0}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <div className="text-xs font-bold text-slate-700">
+                        Sheet Data Preview — Showing all {(excelPreview.rows || []).length} row(s)
                       </div>
-                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                        <div className="text-[10px] font-bold uppercase text-emerald-700">New</div>
-                        <div className="text-lg font-extrabold text-emerald-800">{excelPreview.summary?.readyToCreate || 0}</div>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                        <div className="text-[10px] font-bold uppercase text-amber-700">Existing / Dedupe</div>
-                        <div className="text-lg font-extrabold text-amber-800">{excelPreview.summary?.existingMatches || 0}</div>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
-                        <div className="text-[10px] font-bold uppercase text-rose-700">Missing Name</div>
-                        <div className="text-lg font-extrabold text-rose-800">{excelPreview.summary?.invalidRows || 0}</div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          New: {excelPreview.summary?.readyToCreate || 0}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
+                          Existing (Merge): {excelPreview.summary?.existingMatches || 0}
+                        </span>
+                        {(excelPreview.summary?.invalidRows || 0) > 0 && (
+                          <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
+                            Missing Name (Skipped): {excelPreview.summary?.invalidRows}
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    <div className="max-h-56 overflow-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-left border-collapse text-xs">
-                        <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 sticky top-0">
+                    <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200">
+                      <table className="w-full text-left border-collapse text-xs whitespace-nowrap">
+                        <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 sticky top-0 z-10">
                           <tr className="border-b border-slate-200">
-                            <th className="py-2 px-3">Row</th>
-                            <th className="py-2 px-3">Candidate &amp; Contact</th>
-                            <th className="py-2 px-3">Designation / JD</th>
-                            <th className="py-2 px-3">Exp / CTC / Notice</th>
-                            <th className="py-2 px-3">Status</th>
+                            <th className="py-2.5 px-3">Row</th>
+                            <th className="py-2.5 px-3">Candidate Name</th>
+                            <th className="py-2.5 px-3">Email ID</th>
+                            <th className="py-2.5 px-3">Phone</th>
+                            <th className="py-2.5 px-3">Location</th>
+                            <th className="py-2.5 px-3">Designation</th>
+                            <th className="py-2.5 px-3">JD / Client</th>
+                            <th className="py-2.5 px-3">Exp (Tot / Rel)</th>
+                            <th className="py-2.5 px-3">CTC (Cur / Exp)</th>
+                            <th className="py-2.5 px-3">Notice</th>
+                            <th className="py-2.5 px-3">Recruiter</th>
+                            <th className="py-2.5 px-3">CV Link</th>
+                            <th className="py-2.5 px-3">Status / Remarks</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {(excelPreview.rows || []).slice(0, 100).map((r: any) => (
-                            <tr key={r.rowNumber} className="hover:bg-slate-50/70">
+                          {(excelPreview.rows || []).map((r: any) => (
+                            <tr
+                              key={r.rowNumber}
+                              className={r.status === 'INVALID' ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}
+                            >
                               <td className="py-2 px-3 font-semibold text-slate-500">#{r.rowNumber}</td>
-                              <td className="py-2 px-3">
-                                <div className="font-bold text-slate-900">{r.name || '—'}</div>
-                                <div className="text-[11px] text-slate-500">
-                                  {r.email || '—'} · {r.phone || '—'}
-                                  {r.location ? ` · ${r.location}` : ''}
-                                </div>
+                              <td className="py-2 px-3 font-bold text-slate-900">{r.name || '—'}</td>
+                              <td className="py-2 px-3 text-slate-600">{r.email || '—'}</td>
+                              <td className="py-2 px-3 text-slate-600">{r.phone || '—'}</td>
+                              <td className="py-2 px-3 text-slate-600">{r.location || '—'}</td>
+                              <td className="py-2 px-3 text-slate-700">{r.currentTitle || '—'}</td>
+                              <td className="py-2 px-3 text-slate-600">
+                                {r.targetJobLabel ||
+                                  [r.jobRef, r.clientName].filter(Boolean).join(' · ') ||
+                                  '—'}
                               </td>
-                              <td className="py-2 px-3 text-slate-700">
-                                <div>{r.currentTitle || '—'}</div>
-                                {r.targetJobLabel && (
-                                  <div className="text-[10px] text-slate-500 truncate max-w-[180px]">{r.targetJobLabel}</div>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-[11px] text-slate-600">
+                              <td className="py-2 px-3 text-slate-600">
                                 {r.totalExperience || '—'}
-                                {(r.currentCtc || r.expectedCtc) && (
-                                  <div>{r.currentCtc || '—'} → {r.expectedCtc || '—'}</div>
+                                {r.relevantExperience ? ` / ${r.relevantExperience}` : ''}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600">
+                                {r.currentCtc || r.expectedCtc
+                                  ? `${r.currentCtc || '—'} → ${r.expectedCtc || '—'}`
+                                  : '—'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600">{r.noticePeriod || '—'}</td>
+                              <td className="py-2 px-3 text-slate-600">{r.recruiterName || '—'}</td>
+                              <td className="py-2 px-3">
+                                {r.cvLink && String(r.cvLink).startsWith('http') ? (
+                                  <a
+                                    href={r.cvLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#3563E9] font-semibold hover:underline"
+                                  >
+                                    Open CV
+                                  </a>
+                                ) : (
+                                  <span className="text-slate-500">{r.cvLink || '—'}</span>
                                 )}
-                                {r.noticePeriod && <div>Notice: {r.noticePeriod}</div>}
                               </td>
                               <td className="py-2 px-3">
                                 <span
@@ -1648,53 +1631,62 @@ export default function CandidateDatabasePage() {
                                 >
                                   {r.status}
                                 </span>
-                                {r.note && <div className="text-[10px] text-slate-500 mt-0.5">{r.note}</div>}
+                                {(r.candidateStatus || r.remarks) && (
+                                  <div className="text-[10px] text-slate-500 mt-0.5 max-w-[220px] truncate">
+                                    {[r.candidateStatus, r.remarks].filter(Boolean).join(' — ')}
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                    {(excelPreview.rows || []).length > 100 && (
-                      <div className="text-[11px] text-slate-500">
-                        Showing first 100 rows of {excelPreview.rows.length}. All valid rows will be imported.
-                      </div>
-                    )}
 
                     <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
                       <button
                         type="button"
+                        disabled={excelImporting}
                         onClick={() => {
                           setExcelFile(null);
                           setExcelPreview(null);
+                          setExcelError(null);
                         }}
-                        className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                       >
-                        Clear
+                        Cancel
                       </button>
                       <button
                         type="button"
-                        disabled={excelImporting}
+                        disabled={
+                          excelImporting ||
+                          (excelPreview.summary?.readyToCreate || 0) +
+                            (excelPreview.summary?.existingMatches || 0) ===
+                            0
+                        }
                         onClick={handleConfirmExcelImport}
-                        className="px-5 py-2 rounded-xl bg-[#3563E9] text-white text-xs font-extrabold hover:bg-[#2851D6] disabled:opacity-60 cursor-pointer"
+                        className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                       >
                         {excelImporting
                           ? excelProgress
-                            ? `Importing ${excelProgress.done} / ${excelProgress.total}...`
-                            : 'Importing...'
-                          : `Import ${(excelPreview.summary?.readyToCreate || 0) + (excelPreview.summary?.existingMatches || 0)} Candidate(s)`}
+                            ? `Sending ${excelProgress.done} / ${excelProgress.total}...`
+                            : 'Sending to Database...'
+                          : `Approve & Send to Candidate Database (${
+                              (excelPreview.summary?.readyToCreate || 0) +
+                              (excelPreview.summary?.existingMatches || 0)
+                            })`}
                       </button>
                     </div>
                   </div>
                 )}
 
                 {excelResult && (
-                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1.5">
                     <div className="text-sm font-extrabold text-emerald-900">
-                      Excel Import Complete ({excelResult.fileName})
+                      Approved &amp; Sent to Candidate Database ({excelResult.fileName})
                     </div>
                     <div className="text-xs text-emerald-800">
-                      Created: <strong>{excelResult.summary?.createdCount || 0}</strong> · Updated/Merged:{' '}
+                      Added: <strong>{excelResult.summary?.createdCount || 0}</strong> · Updated/Merged:{' '}
                       <strong>{excelResult.summary?.updatedCount || 0}</strong> · Skipped:{' '}
                       <strong>{excelResult.summary?.skippedCount || 0}</strong> · Errors:{' '}
                       <strong>{excelResult.summary?.errorCount || 0}</strong>
