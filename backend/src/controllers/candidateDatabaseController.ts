@@ -16,6 +16,7 @@ import {
   normalizePhoneNullable,
 } from '../utils/dbValidation';
 import {
+  createCandidateWithUniqueCode,
   findExistingCandidateByIdentity,
   syncCandidateChildRelations,
   loadResumeBinary,
@@ -29,7 +30,11 @@ import {
   userHasPermission,
 } from '../services/rbacService';
 import { generateNextApplicationCode } from '../services/applicationService';
-import { nextSequentialCode } from '../utils/codeGenerator';
+import {
+  getPrismaUniqueConstraintTarget,
+  isPrismaUniqueConstraintError,
+  nextSequentialCode,
+} from '../utils/codeGenerator';
 import {
   evaluateAndEnrichCandidateRecord,
   mapDbCandidateToRecord,
@@ -202,20 +207,6 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    const existing = await findExistingCandidateByIdentity({
-      organizationId: callerOrg,
-      email: normEmail,
-      phone: phoneRaw || null,
-    });
-    if (existing) {
-      res.status(409).json({
-        error: `Candidate profile already exists (${existing.candidateCode || existing.name || existing.id}). One permanent profile is maintained per person.`,
-        existingCandidateId: existing.id,
-        candidateCode: existing.candidateCode || null,
-      });
-      return;
-    }
-
     const dbOrgId = (await resolveAuditOrgId(prisma, callerOrg)) || callerOrg;
     const skills = normalizeSkillsInput(body.skills);
     const totalExperience = String(body.totalExperience || body.experience || '').trim() || null;
@@ -232,6 +223,7 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
     const linkedinUrl = String(body.linkedinUrl || '').trim() || null;
     const targetJobId = body.jobId && isUuid(String(body.jobId)) ? String(body.jobId) : null;
     const initialNote = String(body.initialNote || body.notes || '').trim();
+    const requestedCode = String(body.candidateCode || body.orgCode || body.code || '').trim() || null;
 
     if (targetJobId) {
       const targetJob = await prisma.job.findUnique({ where: { id: targetJobId }, select: { id: true, organizationId: true } });
@@ -241,8 +233,177 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       }
     }
 
+    const existingByIdentity = await findExistingCandidateByIdentity({
+      organizationId: dbOrgId,
+      email: normEmail,
+      phone: phoneRaw || null,
+    });
+
+    const existingByCode = requestedCode
+      ? await prisma.candidate
+          .findFirst({
+            where: {
+              organizationId: buildOrgFilter(dbOrgId),
+              candidateCode: requestedCode,
+            },
+            include: {
+              applications: true,
+              evaluations: { orderBy: { createdAt: 'desc' }, take: 5 },
+              skills: true,
+              experiences: true,
+              education: true,
+            },
+          })
+          .catch(() => null)
+      : null;
+
+    const isSameIntendedCandidate = (cand: any): boolean => {
+      if (!cand) return false;
+      const emailConflict = Boolean(normEmail && cand.normalizedEmail && cand.normalizedEmail !== normEmail);
+      const phoneConflict = Boolean(normPhone && cand.normalizedPhone && cand.normalizedPhone !== normPhone);
+      if (emailConflict || phoneConflict) return false;
+
+      if (normEmail && cand.normalizedEmail && cand.normalizedEmail === normEmail) return true;
+      if (normPhone && cand.normalizedPhone && cand.normalizedPhone === normPhone) return true;
+      if (requestedCode && cand.candidateCode === requestedCode && !cand.deletedAt) {
+        return String(cand.name || '').trim().toLowerCase() === name.toLowerCase();
+      }
+      return false;
+    };
+
+    const matchedExisting =
+      (existingByCode && isSameIntendedCandidate(existingByCode) ? existingByCode : null) ||
+      (existingByIdentity && isSameIntendedCandidate(existingByIdentity) ? existingByIdentity : null);
+
+    if (matchedExisting) {
+      const mergedEmail = matchedExisting.email || normEmail;
+      const mergedPhone = matchedExisting.phone || (phoneRaw || null);
+      const preservedCode = matchedExisting.candidateCode || (existingByCode ? await generateNextCandidateCode(dbOrgId) : requestedCode || await generateNextCandidateCode(dbOrgId));
+      const updatedCanonicalKey = buildCandidateCanonicalKey({
+        id: matchedExisting.id,
+        email: mergedEmail,
+        phone: mergedPhone,
+        fileHash: matchedExisting.file_hash || null,
+      });
+
+      await prisma.candidate.update({
+        where: { id: matchedExisting.id },
+        data: {
+          ...(matchedExisting.deletedAt ? { deletedAt: null, deletedById: null, deleteReason: null } : {}),
+          ...(!matchedExisting.candidateCode ? { candidateCode: preservedCode } : {}),
+          ...(name && (!matchedExisting.name || matchedExisting.name === 'Unknown Candidate') ? { name } : {}),
+          ...(mergedEmail && !matchedExisting.email ? { email: mergedEmail, normalizedEmail: normalizeEmailNullable(mergedEmail) } : {}),
+          ...(mergedPhone && !matchedExisting.phone ? { phone: mergedPhone, normalizedPhone: normalizePhoneNullable(mergedPhone) } : {}),
+          canonicalKey: updatedCanonicalKey,
+          location: matchedExisting.location || location,
+          total_experience: matchedExisting.total_experience || totalExperience,
+          relevant_experience: matchedExisting.relevant_experience || relevantExperience,
+          current_title: matchedExisting.current_title || currentTitle,
+          current_company: matchedExisting.current_company || currentCompany,
+          currentCtc: matchedExisting.currentCtc || currentCtc,
+          expectedCtc: matchedExisting.expectedCtc || expectedCtc,
+          noticePeriod: matchedExisting.noticePeriod || noticePeriod,
+          noticePeriodDays: matchedExisting.noticePeriodDays ?? noticePeriodDays,
+          linkedinUrl: matchedExisting.linkedinUrl || linkedinUrl,
+          summary: matchedExisting.summary || summary,
+        },
+      });
+
+      if (skills.length > 0) {
+        const existingSkills = new Set(
+          (Array.isArray(matchedExisting.skills) ? matchedExisting.skills : []).map((s: any) =>
+            String(s?.skill || '').trim().toLowerCase()
+          )
+        );
+        const mergedSkills = Array.from(
+          new Set([
+            ...(Array.isArray(matchedExisting.skills) ? matchedExisting.skills.map((s: any) => String(s?.skill || '').trim()).filter(Boolean) : []),
+            ...skills.filter((s) => !existingSkills.has(s.toLowerCase()) || true),
+          ])
+        );
+        await syncCandidateChildRelations(matchedExisting.id, { skills: mergedSkills });
+      }
+
+      if (targetJobId) {
+        const existingPair = await prisma.candidateApplication
+          .findUnique({
+            where: { job_id_candidate_id: { job_id: targetJobId, candidate_id: matchedExisting.id } },
+            select: { id: true, applicationCode: true },
+          })
+          .catch(() => null);
+        if (!existingPair) {
+          const appCode = await generateNextApplicationCode(dbOrgId);
+          const app = await prisma.candidateApplication.create({
+            data: {
+              applicationCode: appCode,
+              organizationId: dbOrgId,
+              job_id: targetJobId,
+              candidate_id: matchedExisting.id,
+              stage: 'SCREENING',
+              currentStage: ApplicationStage.SCREENING,
+              assignedRecruiterId: userId,
+              source,
+              status: 'active',
+            },
+          });
+          await recordApplicationEvent({
+            organizationId: dbOrgId,
+            applicationId: app.id,
+            candidateId: matchedExisting.id,
+            jobId: targetJobId,
+            eventType: 'APPLICATION_CREATED',
+            toStage: ApplicationStage.SCREENING,
+            title: 'Existing candidate updated and linked to requisition',
+            actorId: userId,
+            actorName: (req.user as any)?.name || req.user?.email || null,
+            actorRole: req.user?.role || null,
+            eventKey: `app_created:${app.id}`,
+          });
+        }
+      }
+
+      if (initialNote) {
+        await prisma.candidateNote.create({
+          data: {
+            organizationId: dbOrgId,
+            candidateId: matchedExisting.id,
+            jobId: targetJobId,
+            note: initialNote,
+            category: 'GENERAL',
+            authorId: userId,
+            authorName: (req.user as any)?.name || req.user?.email || 'Recruiter',
+            authorEmail: req.user?.email || null,
+          },
+        });
+      }
+
+      const refreshedFull = await prisma.candidate.findUnique({
+        where: { id: matchedExisting.id },
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+          skills: { select: { skill: true } },
+          experiences: true,
+          education: true,
+          applications: { include: { job: { select: { id: true, position: true, client: true } } } },
+          evaluations: true,
+        },
+      });
+      const mappedExisting = mapDbCandidateToRecord(refreshedFull || matchedExisting, targetJobId || 'pool');
+      res.status(200).json({
+        success: true,
+        updatedExisting: true,
+        message: `Updated existing candidate profile (${preservedCode}).`,
+        candidate: mappedExisting,
+      });
+      return;
+    }
+
+    // If requestedCode already belongs to a DIFFERENT record (or soft-deleted record), allocate a fresh unique org code
     const candidateId = crypto.randomUUID();
-    const candidateCode = await generateNextCandidateCode(dbOrgId);
+    const candidateCode =
+      requestedCode && !existingByCode
+        ? requestedCode
+        : await generateNextCandidateCode(dbOrgId);
     const canonicalKey = buildCandidateCanonicalKey({
       id: candidateId,
       email: normEmail,
@@ -261,10 +422,11 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       noticePeriod,
     });
 
-    const created = await prisma.candidate.create({
-      data: {
+    const created = await createCandidateWithUniqueCode({
+      organizationId: dbOrgId,
+      preferredCode: candidateCode,
+      candidateData: {
         id: candidateId,
-        candidateCode,
         organizationId: dbOrgId,
         job_id: targetJobId,
         name,
@@ -291,6 +453,7 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
         created_by: userId,
       },
     });
+    const finalCandidateCode = created.candidateCode || candidateCode;
 
     if (skills.length > 0) {
       await syncCandidateChildRelations(created.id, { skills });
@@ -349,10 +512,10 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       action: 'CANDIDATE_CREATED_MANUALLY',
       entityType: 'Candidate',
       entityId: created.id,
-      summary: `Created candidate ${candidateCode} (${name})`,
+      summary: `Created candidate ${finalCandidateCode} (${name})`,
       previousValue: null,
       newValue: {
-        candidateCode,
+        candidateCode: finalCandidateCode,
         name,
         email: normEmail,
         phone: phoneRaw || null,
@@ -390,6 +553,22 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
     });
   } catch (err: any) {
     console.error('[Create Candidate Manually Error]:', err);
+    if (isPrismaUniqueConstraintError(err, 'org_code') || isPrismaUniqueConstraintError(err, 'candidate_code')) {
+      res.status(409).json({
+        error: 'Duplicate candidate organization code detected. Please provide a unique candidateCode or leave it blank to auto-generate.',
+        code: 'DUPLICATE_CANDIDATE_CODE',
+        constraint: getPrismaUniqueConstraintTarget(err),
+      });
+      return;
+    }
+    if (isPrismaUniqueConstraintError(err)) {
+      res.status(409).json({
+        error: 'A candidate profile with the same identity (email, phone, or CV hash) already exists in this organization.',
+        code: 'DUPLICATE_CANDIDATE_IDENTITY',
+        constraint: getPrismaUniqueConstraintTarget(err),
+      });
+      return;
+    }
     res.status(500).json({ error: err?.message || 'Failed to create candidate profile' });
   }
 };

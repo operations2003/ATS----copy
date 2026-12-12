@@ -11,7 +11,11 @@ import {
 } from '../utils/dbValidation';
 import { recordApplicationEvent } from './activityHistoryService';
 import { generateNextApplicationCode } from './applicationService';
-import { nextSequentialCode } from '../utils/codeGenerator';
+import {
+  invalidateSequenceCache,
+  isPrismaUniqueConstraintError,
+  nextSequentialCode,
+} from '../utils/codeGenerator';
 import { CandidateParsedProfile, cleanFileNameForDisplay, isInvalidCandidateName } from './cvParsingService';
 
 export type ProcessingStage =
@@ -491,6 +495,58 @@ export async function findExistingCandidateByIdentity(params: {
   return null;
 }
 
+/**
+ * Inserts a new Candidate record while safeguarding against `partial_uniq_candidates_org_code`
+ * collisions across concurrent workers, stale caches, or pre-existing manual/imported codes.
+ */
+export async function createCandidateWithUniqueCode(params: {
+  organizationId: string;
+  candidateData: Record<string, any>;
+  include?: Record<string, any>;
+  preferredCode?: string | null;
+  maxAttempts?: number;
+}): Promise<any> {
+  const maxAttempts = params.maxAttempts ?? 6;
+  const orgId = params.organizationId;
+  let codeToUse = params.preferredCode ? String(params.preferredCode).trim() : '';
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (!codeToUse) {
+      codeToUse = await nextSequentialCode({
+        organizationId: orgId,
+        entity: 'CANDIDATE',
+        prefix: 'CAND',
+        startAt: 1000,
+      });
+    }
+
+    try {
+      return await prisma.candidate.create({
+        data: {
+          ...params.candidateData,
+          candidateCode: codeToUse,
+        } as any,
+        ...(params.include ? { include: params.include } : {}),
+      });
+    } catch (err: any) {
+      if (isPrismaUniqueConstraintError(err, 'org_code') || isPrismaUniqueConstraintError(err, 'candidate_code')) {
+        invalidateSequenceCache({
+          organizationId: orgId,
+          entity: 'CANDIDATE',
+          prefix: 'CAND',
+        });
+        codeToUse = '';
+        if (attempt < maxAttempts - 1) {
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+
+  throw new Error('Unable to allocate a unique candidate organization code after retries.');
+}
+
 export async function resolveOrCreateCandidateInDb(
   input: ResolveCandidateInput
 ): Promise<{
@@ -498,7 +554,9 @@ export async function resolveOrCreateCandidateInDb(
   candidate: any;
   isDuplicateInTargetJob: boolean;
 }> {
-  const { organizationId, jobId, createdBy, fileHash, fileMd5, fileName, profile, rawText, source } = input;
+  const rawOrgId = input.organizationId;
+  const organizationId = (await resolveAuditOrgId(prisma, rawOrgId)) || rawOrgId || 'org-tasknera';
+  const { jobId, createdBy, fileHash, fileMd5, fileName, profile, rawText, source } = input;
   const cleanEmail = normalizeEmail(profile?.email);
   const cleanPhone = normalizePhone(profile?.phone);
   const dbJobId = jobId && jobId !== 'pool' && isUuid(jobId) ? jobId : null;
@@ -678,41 +736,77 @@ export async function resolveOrCreateCandidateInDb(
       phone: initialPhone,
       fileHash: initialHash,
     });
-    const candidateCode = await nextSequentialCode({
-      organizationId,
-      entity: 'CANDIDATE',
-      prefix: 'CAND',
-      startAt: 1000,
-    });
-    const created = await prisma.candidate.create({
-      data: {
-        id: newId,
-        candidateCode,
-        job_id: dbJobId,
+
+    let created: any;
+    try {
+      created = await createCandidateWithUniqueCode({
         organizationId,
-        name: safeName,
-        email: initialEmail,
-        normalizedEmail: normalizeEmailNullable(initialEmail),
-        phone: initialPhone,
-        normalizedPhone: normalizePhoneNullable(initialPhone),
-        canonicalKey,
-        location: profile?.location?.trim() || null,
-        total_experience: profile?.totalExperience || null,
-        relevant_experience: profile?.relevantExperience || profile?.totalExperience || null,
-        current_title: profile?.currentTitle?.trim() || null,
-        current_company: profile?.currentCompany?.trim() || null,
-        summary: profile?.summary?.trim() || null,
-        resume_file_url: decodeUploadedFileName(fileName),
-        primaryResumeUrl: decodeUploadedFileName(fileName),
-        file_hash: initialHash,
-        raw_text: rawText || '',
-        parsing_status: parsingStatus,
-        processing_stage: stage,
-        source: source || 'manual_upload',
-        created_by: createdBy,
-      } as any,
-      include: { applications: true, evaluations: true, skills: true, experiences: true, education: true },
-    });
+        candidateData: {
+          id: newId,
+          job_id: dbJobId,
+          organizationId,
+          name: safeName,
+          email: initialEmail,
+          normalizedEmail: normalizeEmailNullable(initialEmail),
+          phone: initialPhone,
+          normalizedPhone: normalizePhoneNullable(initialPhone),
+          canonicalKey,
+          location: profile?.location?.trim() || null,
+          total_experience: profile?.totalExperience || null,
+          relevant_experience: profile?.relevantExperience || profile?.totalExperience || null,
+          current_title: profile?.currentTitle?.trim() || null,
+          current_company: profile?.currentCompany?.trim() || null,
+          summary: profile?.summary?.trim() || null,
+          resume_file_url: decodeUploadedFileName(fileName),
+          primaryResumeUrl: decodeUploadedFileName(fileName),
+          file_hash: initialHash,
+          raw_text: rawText || '',
+          parsing_status: parsingStatus,
+          processing_stage: stage,
+          source: source || 'manual_upload',
+          created_by: createdBy,
+        },
+        include: { applications: true, evaluations: true, skills: true, experiences: true, education: true },
+      });
+    } catch (createErr: any) {
+      // Multi-instance race on email/phone/file_hash/canonical_key -> recover existing record cleanly
+      if (isPrismaUniqueConstraintError(createErr)) {
+        const racedExisting = await findExistingCandidateByIdentity({
+          organizationId,
+          fileHash,
+          fileMd5,
+          email: cleanEmail,
+          phone: profile?.phone,
+        });
+        if (racedExisting) {
+          if (dbJobId) {
+            const existingPair = await prisma.candidateApplication.findUnique({ where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: racedExisting.id } }, select: { applicationCode: true } }).catch(() => null);
+            const nextAppCode = existingPair?.applicationCode || await generateNextApplicationCode(organizationId);
+            await prisma.candidateApplication.upsert({
+              where: { job_id_candidate_id: { job_id: dbJobId, candidate_id: racedExisting.id } },
+              update: { organizationId, status: 'active', ...(!existingPair?.applicationCode ? { applicationCode: nextAppCode } : {}) },
+              create: {
+                applicationCode: nextAppCode,
+                organizationId,
+                job_id: dbJobId,
+                candidate_id: racedExisting.id,
+                stage: 'PARSED',
+                currentStage: normalizeToApplicationStage('PARSED'),
+                assignedRecruiterId: isUuid(createdBy) ? createdBy : null,
+                source: source || 'manual_upload',
+                status: 'active',
+              },
+            }).catch(() => null);
+          }
+          return {
+            outcome: 'LINKED_FROM_EXISTING',
+            candidate: racedExisting,
+            isDuplicateInTargetJob: false,
+          };
+        }
+      }
+      throw createErr;
+    }
 
     if (dbJobId) {
       const initialStageStr = parsingStatus === 'PARSED' ? 'PARSED' : 'SOURCED';

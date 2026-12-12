@@ -16,6 +16,7 @@ import { upsertOfferAndPlacementForApplication } from './offerPlacementService';
 import { createManualTaskForCaller, updateTaskForCaller } from './taskService';
 import { buildHireIqAnalytics } from './dashboardReportsService';
 import { transitionApplicationStage } from './pipelineService';
+import { createCandidateWithUniqueCode } from './candidateLifecycleService';
 
 export const CANONICAL_MIGRATION_FIELDS = [
   { key: 'name', label: 'Candidate Full Name', required: true },
@@ -698,10 +699,18 @@ export async function executeMigrationImport(params: {
         email: m.normalizedEmail,
         phone: m.normalizedPhone,
       });
-      await prisma.candidate.create({
-        data: {
+      const preferredMigrationCode = `CAND-${batch.batchCode}-${candidatesCreated + 1}`;
+      const existingCodeOwner = await prisma.candidate
+        .findFirst({
+          where: { organizationId: buildOrgFilter(targetOrgId), candidateCode: preferredMigrationCode },
+          select: { id: true },
+        })
+        .catch(() => null);
+      await createCandidateWithUniqueCode({
+        organizationId: targetOrgId,
+        preferredCode: existingCodeOwner ? null : preferredMigrationCode,
+        candidateData: {
           id: candId,
-          candidateCode: `CAND-${batch.batchCode}-${candidatesCreated + 1}`,
           organizationId: targetOrgId,
           job_id: targetJobId,
           name: m.name,

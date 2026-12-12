@@ -55,6 +55,11 @@ import {
   generateNextCandidateCode,
   parseNoticePeriodDays,
 } from './candidateDatabaseController';
+import {
+  getPrismaUniqueConstraintTarget,
+  invalidateSequenceCache,
+  isPrismaUniqueConstraintError,
+} from '../utils/codeGenerator';
 import { recordActivityLog } from '../services/activityHistoryService';
 import {
   ACTIVE_RECORD_FILTER,
@@ -2735,18 +2740,34 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
           assignedCode = resolution.candidate.candidateCode || undefined;
 
           if (!assignedCode || curCtc || expCtc || nPeriod) {
-            if (!assignedCode) {
-              assignedCode = await generateNextCandidateCode(userOrgId);
+            for (let codeTry = 0; codeTry < 4; codeTry++) {
+              if (!assignedCode) {
+                assignedCode = await generateNextCandidateCode(resolution.candidate.organizationId || userOrgId);
+              }
+              try {
+                await prisma.candidate.update({
+                  where: { id: finalDbId },
+                  data: {
+                    ...(resolution.candidate.candidateCode ? {} : { candidateCode: assignedCode }),
+                    ...(curCtc && !resolution.candidate.currentCtc ? { currentCtc: curCtc } : {}),
+                    ...(expCtc && !resolution.candidate.expectedCtc ? { expectedCtc: expCtc } : {}),
+                    ...(nPeriod && !resolution.candidate.noticePeriod ? { noticePeriod: nPeriod, noticePeriodDays: nDays } : {}),
+                  },
+                });
+                break;
+              } catch (updErr: any) {
+                if (isPrismaUniqueConstraintError(updErr, 'org_code') || isPrismaUniqueConstraintError(updErr, 'candidate_code')) {
+                  invalidateSequenceCache({
+                    organizationId: resolution.candidate.organizationId || userOrgId,
+                    entity: 'CANDIDATE',
+                    prefix: 'CAND',
+                  });
+                  assignedCode = undefined;
+                  continue;
+                }
+                break;
+              }
             }
-            await prisma.candidate.update({
-              where: { id: finalDbId },
-              data: {
-                ...(resolution.candidate.candidateCode ? {} : { candidateCode: assignedCode }),
-                ...(curCtc && !resolution.candidate.currentCtc ? { currentCtc: curCtc } : {}),
-                ...(expCtc && !resolution.candidate.expectedCtc ? { expectedCtc: expCtc } : {}),
-                ...(nPeriod && !resolution.candidate.noticePeriod ? { noticePeriod: nPeriod, noticePeriodDays: nDays } : {}),
-              },
-            }).catch(() => null);
           }
 
           if (resolution.isDuplicateInTargetJob) {
@@ -3047,7 +3068,23 @@ export const uploadCandidateCVs = async (req: AuthRequest, res: Response): Promi
     });
   } catch (error: any) {
     console.error('Error during bulk CV upload:', error);
-    res.status(500).json({ error: 'Bulk CV upload failed on server' });
+    if (isPrismaUniqueConstraintError(error, 'org_code') || isPrismaUniqueConstraintError(error, 'candidate_code')) {
+      res.status(409).json({
+        error: 'Duplicate candidate organization code encountered while saving CV. Please retry.',
+        code: 'DUPLICATE_CANDIDATE_CODE',
+        constraint: getPrismaUniqueConstraintTarget(error),
+      });
+      return;
+    }
+    if (isPrismaUniqueConstraintError(error)) {
+      res.status(409).json({
+        error: 'A candidate profile with the same email, phone, or CV already exists in this organization.',
+        code: 'DUPLICATE_CANDIDATE_IDENTITY',
+        constraint: getPrismaUniqueConstraintTarget(error),
+      });
+      return;
+    }
+    res.status(500).json({ error: error?.message || 'Bulk CV upload failed on server' });
   }
 };
 
