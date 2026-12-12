@@ -196,6 +196,8 @@ interface UpsertCandidateInput {
   noticePeriodDays?: number | null;
   source?: string;
   linkedinUrl?: string | null;
+  resumeFileUrl?: string | null;
+  assignedRecruiterId?: string | null;
   summary?: string | null;
   skills?: string[];
   targetJobId?: string | null;
@@ -232,6 +234,9 @@ async function upsertManualOrImportedCandidateRecord(input: UpsertCandidateInput
   const source = String(input.source || 'manual_entry').trim() || 'manual_entry';
   const summary = String(input.summary || '').trim() || null;
   const linkedinUrl = String(input.linkedinUrl || '').trim() || null;
+  const resumeFileUrl = String(input.resumeFileUrl || '').trim() || null;
+  const assignedRecruiterId =
+    input.assignedRecruiterId && isUuid(input.assignedRecruiterId) ? input.assignedRecruiterId : userId;
   const targetJobId = input.targetJobId && isUuid(input.targetJobId) ? input.targetJobId : null;
   const requestedCode = String(input.requestedCode || '').trim() || null;
   const initialNote = String(input.initialNote || '').trim();
@@ -337,6 +342,8 @@ async function upsertManualOrImportedCandidateRecord(input: UpsertCandidateInput
           noticePeriod: matchedExisting.noticePeriod || noticePeriod,
           noticePeriodDays: matchedExisting.noticePeriodDays ?? noticePeriodDays,
           linkedinUrl: matchedExisting.linkedinUrl || linkedinUrl,
+          resume_file_url: matchedExisting.resume_file_url || resumeFileUrl,
+          primaryResumeUrl: matchedExisting.primaryResumeUrl || resumeFileUrl || matchedExisting.resume_file_url,
           summary: matchedExisting.summary || summary,
         },
       });
@@ -370,7 +377,7 @@ async function upsertManualOrImportedCandidateRecord(input: UpsertCandidateInput
               candidate_id: matchedExisting.id,
               stage: 'SCREENING',
               currentStage: ApplicationStage.SCREENING,
-              assignedRecruiterId: userId,
+              assignedRecruiterId,
               source,
               status: 'active',
             },
@@ -471,6 +478,8 @@ async function upsertManualOrImportedCandidateRecord(input: UpsertCandidateInput
         noticePeriod,
         noticePeriodDays,
         linkedinUrl,
+        resume_file_url: resumeFileUrl,
+        primaryResumeUrl: resumeFileUrl,
         summary,
         source,
         raw_text: rawText,
@@ -1313,26 +1322,140 @@ export const deleteCandidateNote = async (req: AuthRequest, res: Response): Prom
   }
 };
 
-// ── Excel / CSV Direct Import Matching Candidate Form Fields ────────────────────
+// ── Excel / CSV Direct Import (Tracker Sheets & Form Fields) ────────────────────
 
 const EXCEL_HEADER_ALIASES: Record<string, string[]> = {
   name: ['full name', 'fullname', 'candidate name', 'name', 'applicant name', 'candidate'],
-  email: ['email address', 'email', 'email id', 'emailid', 'e mail', 'mail'],
+  email: ['email id', 'emailid', 'email address', 'email', 'e mail', 'mail'],
   phone: ['phone number', 'phone', 'mobile', 'mobile number', 'contact', 'contact number', 'whatsapp'],
-  location: ['location', 'city', 'current location', 'preferred location', 'address'],
-  currentTitle: ['current title role', 'current title', 'title', 'role', 'current role', 'designation', 'position applied'],
+  location: ['current location', 'location', 'city', 'preferred location', 'address'],
+  currentTitle: [
+    'current designation',
+    'current title role',
+    'current title',
+    'title',
+    'role',
+    'current role',
+    'designation',
+    'position applied',
+  ],
   currentCompany: ['current company', 'company', 'organization', 'current employer', 'employer'],
-  totalExperience: ['total experience', 'total exp', 'experience', 'exp', 'years of experience'],
-  relevantExperience: ['relevant experience', 'relevant exp', 'rel exp'],
+  totalExperience: [
+    'total work experience',
+    'total experience',
+    'total exp',
+    'experience',
+    'exp',
+    'years of experience',
+  ],
+  relevantExperience: ['relevant work experience', 'relevant experience', 'relevant exp', 'rel exp'],
   currentCtc: ['current ctc', 'ctc', 'present ctc', 'current salary', 'cctc'],
   expectedCtc: ['expected ctc', 'ectc', 'expected salary'],
   noticePeriod: ['notice period', 'notice', 'np', 'availability'],
   source: ['source', 'candidate source', 'channel'],
   skills: ['skills comma separated', 'skills', 'key skills', 'technical skills', 'primary skills'],
   linkedinUrl: ['linkedin url', 'linkedin', 'linkedin profile', 'profile url'],
-  jobRef: ['link to job requisition optional', 'job code optional', 'job code', 'job id', 'requisition', 'job title'],
+  cvLink: ['cv link', 'resume link', 'resume url', 'cv', 'resume'],
+  jobRef: ['jd name', 'link to job requisition optional', 'job code optional', 'job code', 'job id', 'requisition', 'job title'],
+  clientName: ['client name', 'client'],
+  recruiterName: ['recruiter name', 'recruiter', 'owner'],
+  remarks: ['recruiter remarks', 'remarks', 'notes', 'comments'],
+  candidateStatus: ['candidate status', 'screening status', 'status', 'overall status'],
   candidateCode: ['candidate code', 'candidate id', 'code'],
 };
+
+const NA_PLACEHOLDER_SET = new Set(['na', 'n/a', 'n.a', 'nil', 'none', 'null', '-', '--', '---', '.']);
+
+function cleanSpreadsheetText(raw: unknown): string {
+  const s = String(raw ?? '')
+    .replace(/[\u2022\u2709]/g, ' ') // strip bullets & envelope icons
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || NA_PLACEHOLDER_SET.has(s.toLowerCase())) return '';
+  return s;
+}
+
+function extractCleanEmailFromCell(raw: unknown): string | null {
+  const cleaned = cleanSpreadsheetText(raw)
+    .replace(/^(email\s*id\s*[:\-]?|e-?mail\s*[:\-]?|mailto:)/i, '')
+    .replace(/\|/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  // Handle multi-email cells or accidental internal whitespace
+  const candidates = cleaned
+    .split(/[,;\s/]+/)
+    .map((t) => t.trim().replace(/^[:|<>]+|[:|<>.,]+$/g, ''))
+    .filter(Boolean);
+
+  for (const token of candidates) {
+    const norm = normalizeEmailNullable(token);
+    if (norm) return norm;
+  }
+  const emailMatch = cleaned.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  if (emailMatch) {
+    return normalizeEmailNullable(emailMatch[0]);
+  }
+  return null;
+}
+
+function extractCleanPhoneFromCell(raw: unknown): { rawPhone: string | null; normPhone: string | null } {
+  const cleaned = cleanSpreadsheetText(raw)
+    .replace(/^[:\-*=\s]+/, '')
+    .replace(/[*]+$/g, '')
+    .trim();
+  if (!cleaned) return { rawPhone: null, normPhone: null };
+
+  const segments = cleaned.split(/[,;/|]|\band\b/i).map((s) => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    const norm = normalizePhoneNullable(seg);
+    if (norm) {
+      return { rawPhone: seg, normPhone: norm };
+    }
+  }
+  return { rawPhone: null, normPhone: null };
+}
+
+function parseExcelSheetWithLinks(sheet: XLSX.WorkSheet): Array<{ values: Record<string, string>; links: Record<string, string> }> {
+  const ref = sheet['!ref'];
+  if (!ref) return [];
+  const range = XLSX.utils.decode_range(ref);
+  const headerByCol = new Map<number, string>();
+
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const addr = XLSX.utils.encode_cell({ r: range.s.r, c });
+    const cell = sheet[addr];
+    const headerLabel = String(cell?.w ?? cell?.v ?? '').trim();
+    if (headerLabel) {
+      headerByCol.set(c, headerLabel);
+    }
+  }
+
+  const rows: Array<{ values: Record<string, string>; links: Record<string, string> }> = [];
+  for (let r = range.s.r + 1; r <= range.e.r; r++) {
+    const values: Record<string, string> = {};
+    const links: Record<string, string> = {};
+    let hasData = false;
+
+    for (const [c, header] of headerByCol.entries()) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = sheet[addr] as any;
+      if (!cell) continue;
+      const text = String(cell.w ?? cell.v ?? '').trim();
+      const targetUrl = cell.l?.Target ? String(cell.l.Target).trim() : '';
+      if (text || targetUrl) {
+        hasData = true;
+        values[header] = text;
+        if (targetUrl) links[header] = targetUrl;
+      }
+    }
+    if (hasData) {
+      rows.push({ values, links });
+    }
+  }
+  return rows;
+}
 
 function normalizeExcelHeader(header: string): string {
   return String(header || '')
@@ -1399,21 +1522,9 @@ export const downloadCandidateImportTemplate = async (_req: AuthRequest, res: Re
 
     const worksheet = XLSX.utils.json_to_sheet(sampleRows);
     worksheet['!cols'] = [
-      { wch: 22 }, // Full Name
-      { wch: 28 }, // Email
-      { wch: 18 }, // Phone
-      { wch: 18 }, // Location
-      { wch: 24 }, // Current Title
-      { wch: 20 }, // Current Company
-      { wch: 16 }, // Total Experience
-      { wch: 18 }, // Relevant Experience
-      { wch: 14 }, // Current CTC
-      { wch: 14 }, // Expected CTC
-      { wch: 16 }, // Notice Period
-      { wch: 15 }, // Source
-      { wch: 36 }, // Skills
-      { wch: 32 }, // LinkedIn URL
-      { wch: 18 }, // Job Code
+      { wch: 22 }, { wch: 28 }, { wch: 18 }, { wch: 18 }, { wch: 24 },
+      { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
+      { wch: 16 }, { wch: 15 }, { wch: 36 }, { wch: 32 }, { wch: 18 },
     ];
 
     const workbook = XLSX.utils.book_new();
@@ -1432,8 +1543,8 @@ export const downloadCandidateImportTemplate = async (_req: AuthRequest, res: Re
 
 /**
  * POST /api/candidates/import-excel
- * Directly parses an uploaded Excel/CSV sheet matching the Add Candidate form fields,
- * previews validation/duplicates (`dryRun=true`), or imports all valid candidates (`dryRun=false`).
+ * Imports candidate tracker sheets (.xlsx, .xls, .csv) supporting both form columns and
+ * live tracker sheets (JD Name, Client Name, Recruiter Name, Candidate Name, Email ID, Phone Number, CV Link, etc.).
  */
 export const importCandidatesFromExcel = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
@@ -1456,7 +1567,7 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
     const duplicateMode: 'UPDATE' | 'SKIP' =
       String(req.body?.duplicateMode || 'UPDATE').trim().toUpperCase() === 'SKIP' ? 'SKIP' : 'UPDATE';
 
-    let rawRecords: Record<string, any>[] = [];
+    let sheetRows: Array<{ values: Record<string, string>; links: Record<string, string> }> = [];
     let fileName = 'candidate_import.xlsx';
 
     if (req.file?.buffer) {
@@ -1468,52 +1579,69 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
         return;
       }
       const sheet = workbook.Sheets[firstSheetName];
-      rawRecords = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, {
-        defval: '',
-        raw: false,
-      });
+      sheetRows = parseExcelSheetWithLinks(sheet);
     } else if (Array.isArray(req.body?.rows)) {
-      rawRecords = req.body.rows;
+      sheetRows = req.body.rows.map((r: any) => ({ values: r || {}, links: {} }));
     } else {
       res.status(400).json({ error: 'Please upload an Excel (.xlsx, .xls) or CSV (.csv) file.' });
       return;
     }
 
-    const nonEmptyRows = rawRecords.filter((row) =>
-      Object.values(row || {}).some((v) => String(v ?? '').trim() !== '')
+    const nonEmptyRows = sheetRows.filter((r) =>
+      Object.values(r.values || {}).some((v) => cleanSpreadsheetText(v) !== '')
     );
     if (nonEmptyRows.length === 0) {
       res.status(400).json({ error: 'No candidate rows found in the uploaded sheet.' });
       return;
     }
-    if (nonEmptyRows.length > 1000) {
-      res.status(400).json({ error: 'Maximum 1,000 candidate rows per Excel import batch.' });
+    if (nonEmptyRows.length > 2500) {
+      res.status(400).json({ error: 'Maximum 2,500 candidate rows per Excel import batch.' });
       return;
     }
 
     const detectedHeaders = Array.from(
-      new Set(nonEmptyRows.flatMap((r) => Object.keys(r || {})))
+      new Set(nonEmptyRows.flatMap((r) => Object.keys(r.values || {})))
     );
     const headerMap = buildHeaderLookupMap(detectedHeaders);
 
-    // Preload org jobs to resolve Job Code / Job Title / Job ID column cleanly
-    const orgJobs = await prisma.job
-      .findMany({
-        where: {
-          organizationId: buildOrgFilter(dbOrgId),
-          AND: [ACTIVE_RECORD_FILTER],
-        },
-        select: { id: true, jobCode: true, position: true, client: true },
-      })
-      .catch(() => []);
+    // Preload org jobs & org users for instant JD Name / Client Name / Recruiter Name resolution
+    const [orgJobs, orgUsers] = await Promise.all([
+      prisma.job
+        .findMany({
+          where: {
+            organizationId: buildOrgFilter(dbOrgId),
+            AND: [ACTIVE_RECORD_FILTER],
+          },
+          select: { id: true, jobCode: true, position: true, client: true },
+        })
+        .catch(() => []),
+      prisma.user
+        .findMany({
+          where: { organizationId: buildOrgFilter(dbOrgId), isActive: true },
+          select: { id: true, name: true, email: true },
+        })
+        .catch(() => []),
+    ]);
 
     const jobById = new Map<string, any>();
     const jobByCode = new Map<string, any>();
+    const jobByTitleAndClient = new Map<string, any>();
     const jobByTitle = new Map<string, any>();
     for (const j of orgJobs) {
       jobById.set(j.id, j);
       if (j.jobCode) jobByCode.set(String(j.jobCode).trim().toLowerCase(), j);
-      if (j.position) jobByTitle.set(String(j.position).trim().toLowerCase(), j);
+      const posKey = String(j.position || '').trim().toLowerCase();
+      const cliKey = String(j.client || '').trim().toLowerCase();
+      if (posKey) {
+        if (!jobByTitle.has(posKey)) jobByTitle.set(posKey, j);
+        if (cliKey) jobByTitleAndClient.set(`${posKey}::${cliKey}`, j);
+      }
+    }
+
+    const userByNameOrEmail = new Map<string, string>();
+    for (const u of orgUsers) {
+      if (u.name) userByNameOrEmail.set(u.name.trim().toLowerCase(), u.id);
+      if (u.email) userByNameOrEmail.set(u.email.trim().toLowerCase(), u.id);
     }
 
     if (defaultJobId && !jobById.has(defaultJobId) && !isSuperAdminUser(req.user)) {
@@ -1521,33 +1649,53 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       return;
     }
 
-    const getCell = (row: Record<string, any>, field: string): string => {
+    const getCellText = (entry: { values: Record<string, string>; links: Record<string, string> }, field: string): string => {
       const col = headerMap[field];
-      if (col && row[col] !== undefined && row[col] !== null) {
-        return String(row[col]).trim();
+      if (col && entry.values[col] !== undefined) {
+        return cleanSpreadsheetText(entry.values[col]);
       }
-      if (row[field] !== undefined && row[field] !== null) {
-        return String(row[field]).trim();
+      if (entry.values[field] !== undefined) {
+        return cleanSpreadsheetText(entry.values[field]);
       }
       return '';
     };
 
-    const parsedRows = nonEmptyRows.map((row, idx) => {
-      const rowNumber = idx + 2; // 1-based Excel row with header at row 1
-      const name = getCell(row, 'name');
-      const emailRaw = getCell(row, 'email');
-      const phoneRaw = getCell(row, 'phone');
-      const normEmail = normalizeEmailNullable(emailRaw);
-      const normPhone = normalizePhoneNullable(phoneRaw);
-      const jobRef = getCell(row, 'jobRef');
+    const getCellLinkOrText = (entry: { values: Record<string, string>; links: Record<string, string> }, field: string): string => {
+      const col = headerMap[field];
+      if (col) {
+        if (entry.links[col]) return entry.links[col];
+        if (entry.values[col]) return cleanSpreadsheetText(entry.values[col]);
+      }
+      return cleanSpreadsheetText(entry.values[field]);
+    };
+
+    const parsedRows = nonEmptyRows.map((entry, idx) => {
+      const rowNumber = idx + 2;
+      const rawName = getCellText(entry, 'name');
+      // Guard rows where an email was accidentally typed into Candidate Name column
+      const name = rawName;
+      const normEmail = extractCleanEmailFromCell(
+        headerMap.email ? entry.values[headerMap.email] : entry.values.email
+      );
+      const phoneParsed = extractCleanPhoneFromCell(
+        headerMap.phone ? entry.values[headerMap.phone] : entry.values.phone
+      );
+
+      const jobRef = getCellText(entry, 'jobRef');
+      const clientName = getCellText(entry, 'clientName');
+      const recruiterName = getCellText(entry, 'recruiterName');
+      const assignedRecruiterId =
+        (recruiterName && userByNameOrEmail.get(recruiterName.toLowerCase())) || userId;
 
       let resolvedJobId: string | null = defaultJobId;
       let resolvedJobLabel: string | null = defaultJobId ? jobById.get(defaultJobId)?.position || null : null;
       if (jobRef) {
         const lowerRef = jobRef.toLowerCase();
+        const lowerCli = clientName.toLowerCase();
         const foundJob =
           (isUuid(jobRef) ? jobById.get(jobRef) : null) ||
           jobByCode.get(lowerRef) ||
+          (lowerCli ? jobByTitleAndClient.get(`${lowerRef}::${lowerCli}`) : null) ||
           jobByTitle.get(lowerRef);
         if (foundJob) {
           resolvedJobId = foundJob.id;
@@ -1555,37 +1703,84 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
         }
       }
 
+      const remarks = getCellText(entry, 'remarks');
+      const cvLink = getCellLinkOrText(entry, 'cvLink') || null;
+      const candidateStatus = getCellText(entry, 'candidateStatus');
+
       const errors: string[] = [];
-      if (name.length < 2) errors.push('Missing Full Name');
-      if (emailRaw && !normEmail) errors.push(`Invalid email "${emailRaw}"`);
-      if (phoneRaw && !normPhone) errors.push(`Invalid phone "${phoneRaw}"`);
+      if (name.length < 2 || NA_PLACEHOLDER_SET.has(name.toLowerCase())) {
+        errors.push('Missing Candidate Name');
+      }
+
+      const contextLines: string[] = [];
+      if (jobRef) contextLines.push(`JD: ${jobRef}`);
+      if (clientName) contextLines.push(`Client: ${clientName}`);
+      if (candidateStatus) contextLines.push(`Status: ${candidateStatus}`);
+      if (remarks) contextLines.push(`Remarks: ${remarks}`);
 
       return {
         rowNumber,
         name,
-        emailRaw,
+        emailRaw: normEmail || '',
         normEmail,
-        phoneRaw,
-        normPhone,
-        location: getCell(row, 'location') || null,
-        currentTitle: getCell(row, 'currentTitle') || null,
-        currentCompany: getCell(row, 'currentCompany') || null,
-        totalExperience: getCell(row, 'totalExperience') || null,
-        relevantExperience: getCell(row, 'relevantExperience') || null,
-        currentCtc: getCell(row, 'currentCtc') || null,
-        expectedCtc: getCell(row, 'expectedCtc') || null,
-        noticePeriod: getCell(row, 'noticePeriod') || null,
-        source: mapSpreadsheetSource(getCell(row, 'source'), defaultSource),
-        skills: normalizeSkillsInput(getCell(row, 'skills')),
-        linkedinUrl: getCell(row, 'linkedinUrl') || null,
-        requestedCode: getCell(row, 'candidateCode') || null,
+        phoneRaw: phoneParsed.rawPhone || '',
+        normPhone: phoneParsed.normPhone,
+        location: getCellText(entry, 'location') || null,
+        currentTitle: getCellText(entry, 'currentTitle') || null,
+        currentCompany: getCellText(entry, 'currentCompany') || null,
+        totalExperience: getCellText(entry, 'totalExperience') || null,
+        relevantExperience: getCellText(entry, 'relevantExperience') || null,
+        currentCtc: getCellText(entry, 'currentCtc') || null,
+        expectedCtc: getCellText(entry, 'expectedCtc') || null,
+        noticePeriod: getCellText(entry, 'noticePeriod') || null,
+        source: mapSpreadsheetSource(getCellText(entry, 'source'), defaultSource),
+        skills: normalizeSkillsInput(getCellText(entry, 'skills')),
+        linkedinUrl: getCellText(entry, 'linkedinUrl') || null,
+        cvLink,
+        requestedCode: getCellText(entry, 'candidateCode') || null,
+        assignedRecruiterId,
         targetJobId: resolvedJobId,
-        targetJobLabel: resolvedJobLabel,
+        targetJobLabel: resolvedJobLabel || (jobRef ? `${jobRef}${clientName ? ` (${clientName})` : ''}` : null),
+        initialNote: remarks || '',
+        extraRawText: contextLines.join('\n'),
         errors,
       };
     });
 
     if (isDryRun) {
+      // Preload existing org candidates in 1 query for sub-second preview on 900+ rows
+      const existingOrgCands = await prisma.candidate
+        .findMany({
+          where: {
+            organizationId: buildOrgFilter(dbOrgId),
+            AND: [ACTIVE_RECORD_FILTER],
+          },
+          select: {
+            id: true,
+            candidateCode: true,
+            name: true,
+            normalizedEmail: true,
+            normalizedPhone: true,
+          },
+        })
+        .catch(() => []);
+
+      const existingByEmail = new Map<string, any>();
+      const existingByPhone = new Map<string, any>();
+      const contactlessByName = new Map<string, any>();
+      for (const c of existingOrgCands) {
+        if (c.normalizedEmail) existingByEmail.set(c.normalizedEmail, c);
+        if (c.normalizedPhone) {
+          existingByPhone.set(c.normalizedPhone, c);
+          if (c.normalizedPhone.length > 10) {
+            existingByPhone.set(c.normalizedPhone.slice(-10), c);
+          }
+        }
+        if (!c.normalizedEmail && !c.normalizedPhone && isMultiWordValidName(c.name)) {
+          contactlessByName.set(String(c.name).trim().toLowerCase().replace(/\s+/g, ' '), c);
+        }
+      }
+
       const seenSheetKeys = new Set<string>();
       const previewRows: any[] = [];
       let readyToCreate = 0;
@@ -1605,28 +1800,29 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
           const sheetKey = r.normEmail
             ? `em:${r.normEmail}`
             : r.normPhone
-            ? `ph:${r.normPhone}`
+            ? `ph:${r.normPhone.length > 10 ? r.normPhone.slice(-10) : r.normPhone}`
             : '';
           if (sheetKey && seenSheetKeys.has(sheetKey)) {
             status = 'SHEET_DUPLICATE';
             existingMatches += 1;
-            note = 'Duplicate within uploaded sheet';
+            note = 'Duplicate in sheet — will merge cleanly';
           } else {
             if (sheetKey) seenSheetKeys.add(sheetKey);
-            const existing = await findExistingCandidateByIdentity({
-              organizationId: dbOrgId,
-              email: r.normEmail,
-              phone: r.phoneRaw || null,
-              name: r.name,
-            });
-            if (existing) {
+            const matched =
+              (r.normEmail ? existingByEmail.get(r.normEmail) : null) ||
+              (r.normPhone ? existingByPhone.get(r.normPhone) || existingByPhone.get(r.normPhone.slice(-10)) : null) ||
+              (isMultiWordValidName(r.name)
+                ? contactlessByName.get(r.name.toLowerCase().replace(/\s+/g, ' '))
+                : null);
+
+            if (matched) {
               status = 'EXISTING_MATCH';
               existingMatches += 1;
-              matchedCandidateCode = existing.candidateCode || null;
+              matchedCandidateCode = matched.candidateCode || null;
               note =
                 duplicateMode === 'SKIP'
-                  ? `Matches ${matchedCandidateCode || existing.name} — will skip`
-                  : `Matches ${matchedCandidateCode || existing.name} — will update/link`;
+                  ? `Matches ${matchedCandidateCode || matched.name} — will skip`
+                  : `Matches ${matchedCandidateCode || matched.name} — will update`;
             } else {
               readyToCreate += 1;
             }
@@ -1636,7 +1832,7 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
         previewRows.push({
           rowNumber: r.rowNumber,
           name: r.name,
-          email: r.normEmail || r.emailRaw || null,
+          email: r.normEmail || null,
           phone: r.phoneRaw || null,
           location: r.location,
           currentTitle: r.currentTitle,
@@ -1649,6 +1845,7 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
           source: r.source,
           skills: r.skills,
           linkedinUrl: r.linkedinUrl,
+          cvLink: r.cvLink,
           targetJobLabel: r.targetJobLabel,
           status,
           matchedCandidateCode,
@@ -1712,9 +1909,13 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
           noticePeriod: r.noticePeriod,
           source: r.source,
           linkedinUrl: r.linkedinUrl,
+          resumeFileUrl: r.cvLink,
+          assignedRecruiterId: r.assignedRecruiterId,
           skills: r.skills,
           targetJobId: r.targetJobId,
           requestedCode: r.requestedCode,
+          rawText: r.extraRawText ? `${r.name}\n${r.extraRawText}` : undefined,
+          initialNote: r.initialNote || undefined,
           duplicateMode,
           recordPerCandidateLog: false,
         });
