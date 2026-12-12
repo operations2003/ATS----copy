@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getBackendBaseUrl } from '@/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
@@ -9,27 +10,40 @@ export async function POST(req: NextRequest) {
     const contentType = req.headers.get('content-type') || '';
     const backendUrl = getBackendBaseUrl();
     const qs = req.nextUrl.search || '';
+    const publicFallback = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
+    const normalizedFallback = publicFallback
+      ? publicFallback.endsWith('/api')
+        ? publicFallback
+        : `${publicFallback}/api`
+      : '';
 
-    let backendRes: Response;
-    if (contentType.includes('multipart/form-data')) {
-      const formData = await req.formData();
-      backendRes = await fetch(`${backendUrl}/candidates/import-excel${qs}`, {
-        method: 'POST',
-        headers: {
-          ...(authToken ? { Authorization: authToken } : {}),
-        },
-        body: formData,
-      });
-    } else {
-      const jsonBody = await req.text();
-      backendRes = await fetch(`${backendUrl}/candidates/import-excel${qs}`, {
+    const isMultipart = contentType.includes('multipart/form-data');
+    const cachedFormData = isMultipart ? await req.formData() : null;
+    const cachedJsonText = !isMultipart ? await req.text() : null;
+
+    const forwardTo = async (base: string): Promise<Response> => {
+      if (isMultipart && cachedFormData) {
+        return fetch(`${base}/candidates/import-excel${qs}`, {
+          method: 'POST',
+          headers: {
+            ...(authToken ? { Authorization: authToken } : {}),
+          },
+          body: cachedFormData,
+        });
+      }
+      return fetch(`${base}/candidates/import-excel${qs}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: authToken } : {}),
         },
-        body: jsonBody,
+        body: cachedJsonText || '{}',
       });
+    };
+
+    let backendRes = await forwardTo(backendUrl);
+    if (backendRes.status === 404 && normalizedFallback && normalizedFallback !== backendUrl) {
+      backendRes = await forwardTo(normalizedFallback);
     }
 
     const data = await backendRes.json().catch(() => ({}));

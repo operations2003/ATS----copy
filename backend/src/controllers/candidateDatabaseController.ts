@@ -1567,8 +1567,9 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
     const duplicateMode: 'UPDATE' | 'SKIP' =
       String(req.body?.duplicateMode || 'UPDATE').trim().toUpperCase() === 'SKIP' ? 'SKIP' : 'UPDATE';
 
-    let sheetRows: Array<{ values: Record<string, string>; links: Record<string, string> }> = [];
-    let fileName = 'candidate_import.xlsx';
+    let sheetRows: Array<{ values: Record<string, any>; links: Record<string, string> }> = [];
+    let fileName = String(req.body?.fileName || 'candidate_import.xlsx').trim() || 'candidate_import.xlsx';
+    const recordSummaryLog = req.body?.recordSummaryLog !== false && req.body?.recordSummaryLog !== 'false';
 
     if (req.file?.buffer) {
       fileName = req.file.originalname || fileName;
@@ -1649,7 +1650,7 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       return;
     }
 
-    const getCellText = (entry: { values: Record<string, string>; links: Record<string, string> }, field: string): string => {
+    const getCellText = (entry: { values: Record<string, any>; links: Record<string, string> }, field: string): string => {
       const col = headerMap[field];
       if (col && entry.values[col] !== undefined) {
         return cleanSpreadsheetText(entry.values[col]);
@@ -1660,7 +1661,7 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       return '';
     };
 
-    const getCellLinkOrText = (entry: { values: Record<string, string>; links: Record<string, string> }, field: string): string => {
+    const getCellLinkOrText = (entry: { values: Record<string, any>; links: Record<string, string> }, field: string): string => {
       const col = headerMap[field];
       if (col) {
         if (entry.links[col]) return entry.links[col];
@@ -1670,7 +1671,10 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
     };
 
     const parsedRows = nonEmptyRows.map((entry, idx) => {
-      const rowNumber = idx + 2;
+      const rowNumber =
+        typeof entry.values?.rowNumber === 'number' && Number.isFinite(entry.values.rowNumber)
+          ? entry.values.rowNumber
+          : idx + 2;
       const rawName = getCellText(entry, 'name');
       // Guard rows where an email was accidentally typed into Candidate Name column
       const name = rawName;
@@ -1684,12 +1688,17 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       const jobRef = getCellText(entry, 'jobRef');
       const clientName = getCellText(entry, 'clientName');
       const recruiterName = getCellText(entry, 'recruiterName');
+      const preAssignedRecruiter = entry.values?.assignedRecruiterId;
       const assignedRecruiterId =
-        (recruiterName && userByNameOrEmail.get(recruiterName.toLowerCase())) || userId;
+        (typeof preAssignedRecruiter === 'string' && isUuid(preAssignedRecruiter) ? preAssignedRecruiter : null) ||
+        (recruiterName && userByNameOrEmail.get(recruiterName.toLowerCase())) ||
+        userId;
 
-      let resolvedJobId: string | null = defaultJobId;
-      let resolvedJobLabel: string | null = defaultJobId ? jobById.get(defaultJobId)?.position || null : null;
-      if (jobRef) {
+      const preTargetJobId = entry.values?.targetJobId;
+      let resolvedJobId: string | null =
+        typeof preTargetJobId === 'string' && isUuid(preTargetJobId) ? preTargetJobId : defaultJobId;
+      let resolvedJobLabel: string | null = resolvedJobId ? jobById.get(resolvedJobId)?.position || null : null;
+      if (jobRef && !(typeof preTargetJobId === 'string' && isUuid(preTargetJobId))) {
         const lowerRef = jobRef.toLowerCase();
         const lowerCli = clientName.toLowerCase();
         const foundJob =
@@ -1718,6 +1727,11 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       if (candidateStatus) contextLines.push(`Status: ${candidateStatus}`);
       if (remarks) contextLines.push(`Remarks: ${remarks}`);
 
+      const rawSkillsVal = headerMap.skills ? entry.values[headerMap.skills] : entry.values.skills;
+      const skills = Array.isArray(rawSkillsVal)
+        ? normalizeSkillsInput(rawSkillsVal)
+        : normalizeSkillsInput(cleanSpreadsheetText(rawSkillsVal));
+
       return {
         rowNumber,
         name,
@@ -1734,10 +1748,15 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
         expectedCtc: getCellText(entry, 'expectedCtc') || null,
         noticePeriod: getCellText(entry, 'noticePeriod') || null,
         source: mapSpreadsheetSource(getCellText(entry, 'source'), defaultSource),
-        skills: normalizeSkillsInput(getCellText(entry, 'skills')),
+        skills,
         linkedinUrl: getCellText(entry, 'linkedinUrl') || null,
         cvLink,
-        requestedCode: getCellText(entry, 'candidateCode') || null,
+        requestedCode: getCellText(entry, 'candidateCode') || cleanSpreadsheetText(entry.values?.requestedCode) || null,
+        jobRef: jobRef || null,
+        clientName: clientName || null,
+        recruiterName: recruiterName || null,
+        candidateStatus: candidateStatus || null,
+        remarks: remarks || null,
         assignedRecruiterId,
         targetJobId: resolvedJobId,
         targetJobLabel: resolvedJobLabel || (jobRef ? `${jobRef}${clientName ? ` (${clientName})` : ''}` : null),
@@ -1846,6 +1865,14 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
           skills: r.skills,
           linkedinUrl: r.linkedinUrl,
           cvLink: r.cvLink,
+          jobRef: r.jobRef,
+          clientName: r.clientName,
+          recruiterName: r.recruiterName,
+          candidateStatus: r.candidateStatus,
+          remarks: r.remarks,
+          targetJobId: r.targetJobId,
+          assignedRecruiterId: r.assignedRecruiterId,
+          requestedCode: r.requestedCode,
           targetJobLabel: r.targetJobLabel,
           status,
           matchedCandidateCode,
@@ -1870,89 +1897,100 @@ export const importCandidatesFromExcel = async (req: AuthRequest, res: Response)
       return;
     }
 
-    // Live import
-    const results: any[] = [];
+    // Live import with bounded concurrency (protected per-candidate via withIdentityLock)
+    const results: any[] = new Array(parsedRows.length);
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
     let errorCount = 0;
+    const IMPORT_CONCURRENCY = 5;
+    let cursor = 0;
 
-    for (const r of parsedRows) {
-      if (r.errors.length > 0) {
-        errorCount += 1;
-        results.push({
-          rowNumber: r.rowNumber,
-          name: r.name || `Row ${r.rowNumber}`,
-          status: 'ERROR',
-          error: r.errors.join('; '),
-        });
-        continue;
+    const worker = async () => {
+      while (cursor < parsedRows.length) {
+        const myIndex = cursor++;
+        const r = parsedRows[myIndex];
+        if (r.errors.length > 0) {
+          errorCount += 1;
+          results[myIndex] = {
+            rowNumber: r.rowNumber,
+            name: r.name || `Row ${r.rowNumber}`,
+            status: 'ERROR',
+            error: r.errors.join('; '),
+          };
+          continue;
+        }
+
+        try {
+          const upserted = await upsertManualOrImportedCandidateRecord({
+            dbOrgId,
+            userId,
+            actorName: (req.user as any)?.name || null,
+            actorEmail: req.user?.email || null,
+            actorRole: req.user?.role || null,
+            name: r.name,
+            emailRaw: r.emailRaw,
+            phoneRaw: r.phoneRaw,
+            location: r.location,
+            currentTitle: r.currentTitle,
+            currentCompany: r.currentCompany,
+            totalExperience: r.totalExperience,
+            relevantExperience: r.relevantExperience,
+            currentCtc: r.currentCtc,
+            expectedCtc: r.expectedCtc,
+            noticePeriod: r.noticePeriod,
+            source: r.source,
+            linkedinUrl: r.linkedinUrl,
+            resumeFileUrl: r.cvLink,
+            assignedRecruiterId: r.assignedRecruiterId,
+            skills: r.skills,
+            targetJobId: r.targetJobId,
+            requestedCode: r.requestedCode,
+            rawText: r.extraRawText ? `${r.name}\n${r.extraRawText}` : undefined,
+            initialNote: r.initialNote || undefined,
+            duplicateMode,
+            recordPerCandidateLog: false,
+          });
+
+          if (upserted.outcome === 'CREATED') createdCount += 1;
+          else if (upserted.outcome === 'UPDATED') updatedCount += 1;
+          else skippedCount += 1;
+
+          results[myIndex] = {
+            rowNumber: r.rowNumber,
+            name: r.name,
+            status: upserted.outcome,
+            candidateId: upserted.candidate?.id,
+            candidateCode: upserted.candidateCode,
+          };
+        } catch (rowErr: any) {
+          errorCount += 1;
+          results[myIndex] = {
+            rowNumber: r.rowNumber,
+            name: r.name || `Row ${r.rowNumber}`,
+            status: 'ERROR',
+            error: rowErr?.message || 'Failed to import row',
+          };
+        }
       }
+    };
 
-      try {
-        const upserted = await upsertManualOrImportedCandidateRecord({
-          dbOrgId,
-          userId,
-          actorName: (req.user as any)?.name || null,
-          actorEmail: req.user?.email || null,
-          actorRole: req.user?.role || null,
-          name: r.name,
-          emailRaw: r.emailRaw,
-          phoneRaw: r.phoneRaw,
-          location: r.location,
-          currentTitle: r.currentTitle,
-          currentCompany: r.currentCompany,
-          totalExperience: r.totalExperience,
-          relevantExperience: r.relevantExperience,
-          currentCtc: r.currentCtc,
-          expectedCtc: r.expectedCtc,
-          noticePeriod: r.noticePeriod,
-          source: r.source,
-          linkedinUrl: r.linkedinUrl,
-          resumeFileUrl: r.cvLink,
-          assignedRecruiterId: r.assignedRecruiterId,
-          skills: r.skills,
-          targetJobId: r.targetJobId,
-          requestedCode: r.requestedCode,
-          rawText: r.extraRawText ? `${r.name}\n${r.extraRawText}` : undefined,
-          initialNote: r.initialNote || undefined,
-          duplicateMode,
-          recordPerCandidateLog: false,
-        });
+    const workerCount = Math.min(IMPORT_CONCURRENCY, Math.max(1, parsedRows.length));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-        if (upserted.outcome === 'CREATED') createdCount += 1;
-        else if (upserted.outcome === 'UPDATED') updatedCount += 1;
-        else skippedCount += 1;
-
-        results.push({
-          rowNumber: r.rowNumber,
-          name: r.name,
-          status: upserted.outcome,
-          candidateId: upserted.candidate?.id,
-          candidateCode: upserted.candidateCode,
-        });
-      } catch (rowErr: any) {
-        errorCount += 1;
-        results.push({
-          rowNumber: r.rowNumber,
-          name: r.name || `Row ${r.rowNumber}`,
-          status: 'ERROR',
-          error: rowErr?.message || 'Failed to import row',
-        });
-      }
+    if (recordSummaryLog) {
+      await recordActivityLog({
+        organizationId: dbOrgId,
+        actorId: userId,
+        actorEmail: req.user?.email || null,
+        actorRole: req.user?.role || null,
+        action: 'CANDIDATES_EXCEL_IMPORTED',
+        entityType: 'Candidate',
+        entityId: null,
+        summary: `Imported ${createdCount} new, ${updatedCount} updated, ${skippedCount} skipped from ${fileName}`,
+        newValue: { fileName, totalRows: parsedRows.length, createdCount, updatedCount, skippedCount, errorCount },
+      }).catch(() => null);
     }
-
-    await recordActivityLog({
-      organizationId: dbOrgId,
-      actorId: userId,
-      actorEmail: req.user?.email || null,
-      actorRole: req.user?.role || null,
-      action: 'CANDIDATES_EXCEL_IMPORTED',
-      entityType: 'Candidate',
-      entityId: null,
-      summary: `Imported ${createdCount} new, ${updatedCount} updated, ${skippedCount} skipped from ${fileName}`,
-      newValue: { fileName, totalRows: parsedRows.length, createdCount, updatedCount, skippedCount, errorCount },
-    }).catch(() => null);
 
     res.status(200).json({
       success: true,

@@ -147,6 +147,7 @@ export default function CandidateDatabasePage() {
   const [excelResult, setExcelResult] = useState<any | null>(null);
   const [excelLoading, setExcelLoading] = useState(false);
   const [excelImporting, setExcelImporting] = useState(false);
+  const [excelProgress, setExcelProgress] = useState<{ done: number; total: number } | null>(null);
   const [excelError, setExcelError] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState({
     name: '',
@@ -603,6 +604,47 @@ export default function CandidateDatabasePage() {
     }
   };
 
+  const sendExcelImportRequest = async (payload: FormData | Record<string, any>) => {
+    const backendBase = getResolvedBackendUrl();
+    const isForm = typeof FormData !== 'undefined' && payload instanceof FormData;
+    const buildInit = (): RequestInit => ({
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: isForm ? payload : JSON.stringify(payload),
+    });
+
+    let res: Response | null = null;
+    let primaryErr: any = null;
+    try {
+      res = await fetch(`${backendBase}/candidates/import-excel`, buildInit());
+      if ((res.status === 404 || res.status === 502 || res.status === 504) && !backendBase.startsWith('/api')) {
+        const fallbackRes = await fetch('/api/candidates/import-excel', buildInit()).catch(() => null);
+        if (fallbackRes && (fallbackRes.ok || fallbackRes.status < 500)) {
+          res = fallbackRes;
+        }
+      }
+    } catch (err: any) {
+      primaryErr = err;
+      res = await fetch('/api/candidates/import-excel', buildInit()).catch(() => null);
+    }
+
+    if (!res) {
+      throw new Error(
+        primaryErr?.message ||
+          'Request timed out or blocked by backend gateway. Please ensure both frontend and backend deployments are updated.'
+      );
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Import failed (HTTP ${res.status})`);
+    }
+    return data;
+  };
+
   const postExcelImport = async (file: File, dryRun: boolean) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -610,27 +652,7 @@ export default function CandidateDatabasePage() {
     if (excelDefaultJobId) fd.append('defaultJobId', excelDefaultJobId);
     if (excelDefaultSource) fd.append('defaultSource', excelDefaultSource);
     fd.append('duplicateMode', excelDuplicateMode);
-
-    const backendBase = getResolvedBackendUrl();
-    let res: Response;
-    try {
-      res = await fetch(`${backendBase}/candidates/import-excel`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-    } catch {
-      res = await fetch('/api/candidates/import-excel', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || `Import failed (HTTP ${res.status})`);
-    }
-    return data;
+    return sendExcelImportRequest(fd);
   };
 
   const handleDownloadExcelTemplate = async () => {
@@ -684,13 +706,98 @@ export default function CandidateDatabasePage() {
     if (!excelFile || !token) return;
     setExcelImporting(true);
     setExcelError(null);
+    setExcelProgress(null);
     try {
-      const result = await postExcelImport(excelFile, false);
-      setExcelResult(result);
+      const previewRows: any[] = Array.isArray(excelPreview?.rows) ? excelPreview.rows : [];
+      if (previewRows.length === 0) {
+        const result = await postExcelImport(excelFile, false);
+        setExcelResult(result);
+        setExcelPreview(null);
+        const s = result?.summary || {};
+        setToastMsg(
+          `Excel import finished: ${s.createdCount || 0} created, ${s.updatedCount || 0} updated, ${s.skippedCount || 0} skipped.`
+        );
+        setTimeout(() => setToastMsg(null), 5000);
+        await fetchCandidates();
+        return;
+      }
+
+      // Send parsed rows in compact batches of 35 so each request finishes fast (<2s) even on Vercel
+      const CHUNK_SIZE = 35;
+      const totalRows = previewRows.length;
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+      const allResults: any[] = [];
+
+      setExcelProgress({ done: 0, total: totalRows });
+
+      for (let i = 0; i < totalRows; i += CHUNK_SIZE) {
+        const chunk = previewRows.slice(i, i + CHUNK_SIZE).map((r: any) => ({
+          rowNumber: r.rowNumber,
+          name: r.name || '',
+          email: r.email || '',
+          phone: r.phone || '',
+          location: r.location || '',
+          currentTitle: r.currentTitle || '',
+          currentCompany: r.currentCompany || '',
+          totalExperience: r.totalExperience || '',
+          relevantExperience: r.relevantExperience || '',
+          currentCtc: r.currentCtc || '',
+          expectedCtc: r.expectedCtc || '',
+          noticePeriod: r.noticePeriod || '',
+          source: r.source || excelDefaultSource,
+          skills: Array.isArray(r.skills) ? r.skills : [],
+          linkedinUrl: r.linkedinUrl || '',
+          cvLink: r.cvLink || '',
+          jobRef: r.jobRef || '',
+          clientName: r.clientName || '',
+          recruiterName: r.recruiterName || '',
+          candidateStatus: r.candidateStatus || '',
+          remarks: r.remarks || '',
+          targetJobId: r.targetJobId || excelDefaultJobId || null,
+          assignedRecruiterId: r.assignedRecruiterId || null,
+          requestedCode: r.requestedCode || '',
+        }));
+        const isLastChunk = i + CHUNK_SIZE >= totalRows;
+        const batchRes = await sendExcelImportRequest({
+          dryRun: false,
+          fileName: excelFile.name,
+          defaultJobId: excelDefaultJobId || null,
+          defaultSource: excelDefaultSource,
+          duplicateMode: excelDuplicateMode,
+          recordSummaryLog: isLastChunk,
+          rows: chunk,
+        });
+        const bs = batchRes?.summary || {};
+        createdCount += Number(bs.createdCount || 0);
+        updatedCount += Number(bs.updatedCount || 0);
+        skippedCount += Number(bs.skippedCount || 0);
+        errorCount += Number(bs.errorCount || 0);
+        if (Array.isArray(batchRes?.results)) {
+          allResults.push(...batchRes.results);
+        }
+        setExcelProgress({ done: Math.min(totalRows, i + chunk.length), total: totalRows });
+      }
+
+      const aggregated = {
+        success: true,
+        dryRun: false,
+        fileName: excelFile.name,
+        summary: {
+          totalRows,
+          createdCount,
+          updatedCount,
+          skippedCount,
+          errorCount,
+        },
+        results: allResults,
+      };
+      setExcelResult(aggregated);
       setExcelPreview(null);
-      const s = result?.summary || {};
       setToastMsg(
-        `Excel import finished: ${s.createdCount || 0} created, ${s.updatedCount || 0} updated, ${s.skippedCount || 0} skipped.`
+        `Excel import finished: ${createdCount} created, ${updatedCount} updated, ${skippedCount} skipped.`
       );
       setTimeout(() => setToastMsg(null), 5000);
       await fetchCandidates();
@@ -698,6 +805,7 @@ export default function CandidateDatabasePage() {
       setExcelError(err?.message || 'Failed to import candidates from Excel.');
     } finally {
       setExcelImporting(false);
+      setExcelProgress(null);
     }
   };
 
@@ -1571,7 +1679,9 @@ export default function CandidateDatabasePage() {
                         className="px-5 py-2 rounded-xl bg-[#3563E9] text-white text-xs font-extrabold hover:bg-[#2851D6] disabled:opacity-60 cursor-pointer"
                       >
                         {excelImporting
-                          ? 'Importing...'
+                          ? excelProgress
+                            ? `Importing ${excelProgress.done} / ${excelProgress.total}...`
+                            : 'Importing...'
                           : `Import ${(excelPreview.summary?.readyToCreate || 0) + (excelPreview.summary?.existingMatches || 0)} Candidate(s)`}
                       </button>
                     </div>
