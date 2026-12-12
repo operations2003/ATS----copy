@@ -32,6 +32,8 @@ import {
   createCandidateNote,
   updateCandidateNote,
   deleteCandidateNote,
+  downloadCandidateImportTemplate,
+  importCandidatesFromExcel,
 } from '../controllers/candidateDatabaseController';
 import {
   matchCandidateWithJobController,
@@ -70,10 +72,26 @@ const detailFileUpload = multer({
   },
 });
 
+const ALLOWED_EXCEL_EXTS = new Set(['.xlsx', '.xls', '.csv']);
+const excelUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_EXCEL_EXTS.has(ext)) {
+      cb(new Error(`Unsupported spreadsheet type "${ext || 'unknown'}". Allowed: .xlsx, .xls, .csv`));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
 const router = Router();
 
 // Retrieve all candidates in central candidate pool (scoped to organization + RBAC)
 router.get('/export', protect, requirePermission('CANDIDATES.EXPORT'), exportCandidatesCsvController);
+router.get('/import-excel/template', protect, downloadCandidateImportTemplate);
+router.post('/import-excel', protect, requirePermission('CANDIDATES.CREATE'), excelUpload.single('file'), importCandidatesFromExcel);
 router.get('/', protect, requirePermission('CANDIDATES.READ'), getAllCandidates);
 router.post('/', protect, requirePermission('CANDIDATES.CREATE'), createCandidateManually);
 

@@ -133,12 +133,21 @@ export default function CandidateDatabasePage() {
   const [jobFilter, setJobFilter] = useState('all');
   const [recruiterFilter, setRecruiterFilter] = useState('all');
 
-  // Unified Add Candidate Modal State (Manual Entry + Bulk Resume Upload)
+  // Unified Add Candidate Modal State (Manual Entry + Bulk Resume Upload + Excel Import)
   const [showAddModal, setShowAddModal] = useState(false);
-  const [addModalTab, setAddModalTab] = useState<'manual' | 'upload'>('manual');
+  const [addModalTab, setAddModalTab] = useState<'manual' | 'upload' | 'excel'>('manual');
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [manualCvFile, setManualCvFile] = useState<File | null>(null);
+  const [excelFile, setExcelFile] = useState<File | null>(null);
+  const [excelDefaultJobId, setExcelDefaultJobId] = useState('');
+  const [excelDefaultSource, setExcelDefaultSource] = useState('excel_import');
+  const [excelDuplicateMode, setExcelDuplicateMode] = useState<'UPDATE' | 'SKIP'>('UPDATE');
+  const [excelPreview, setExcelPreview] = useState<any | null>(null);
+  const [excelResult, setExcelResult] = useState<any | null>(null);
+  const [excelLoading, setExcelLoading] = useState(false);
+  const [excelImporting, setExcelImporting] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState({
     name: '',
     email: '',
@@ -594,6 +603,104 @@ export default function CandidateDatabasePage() {
     }
   };
 
+  const postExcelImport = async (file: File, dryRun: boolean) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('dryRun', dryRun ? 'true' : 'false');
+    if (excelDefaultJobId) fd.append('defaultJobId', excelDefaultJobId);
+    if (excelDefaultSource) fd.append('defaultSource', excelDefaultSource);
+    fd.append('duplicateMode', excelDuplicateMode);
+
+    const backendBase = getResolvedBackendUrl();
+    let res: Response;
+    try {
+      res = await fetch(`${backendBase}/candidates/import-excel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+    } catch {
+      res = await fetch('/api/candidates/import-excel', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Import failed (HTTP ${res.status})`);
+    }
+    return data;
+  };
+
+  const handleDownloadExcelTemplate = async () => {
+    if (!token) return;
+    setExcelError(null);
+    const backendBase = getResolvedBackendUrl();
+    try {
+      let res = await fetch(`${backendBase}/candidates/import-excel/template`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      if (!res || !res.ok) {
+        res = await fetch('/api/candidates/import-excel/template', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+      if (!res.ok) {
+        throw new Error('Failed to download Excel template.');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'candidate_import_template.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setExcelError(err?.message || 'Unable to download Excel template.');
+    }
+  };
+
+  const handleExcelFileSelected = async (file: File | null) => {
+    if (!file || !token) return;
+    setExcelFile(file);
+    setExcelResult(null);
+    setExcelError(null);
+    setExcelLoading(true);
+    try {
+      const preview = await postExcelImport(file, true);
+      setExcelPreview(preview);
+    } catch (err: any) {
+      setExcelPreview(null);
+      setExcelError(err?.message || 'Failed to read the Excel file.');
+    } finally {
+      setExcelLoading(false);
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!excelFile || !token) return;
+    setExcelImporting(true);
+    setExcelError(null);
+    try {
+      const result = await postExcelImport(excelFile, false);
+      setExcelResult(result);
+      setExcelPreview(null);
+      const s = result?.summary || {};
+      setToastMsg(
+        `Excel import finished: ${s.createdCount || 0} created, ${s.updatedCount || 0} updated, ${s.skippedCount || 0} skipped.`
+      );
+      setTimeout(() => setToastMsg(null), 5000);
+      await fetchCandidates();
+    } catch (err: any) {
+      setExcelError(err?.message || 'Failed to import candidates from Excel.');
+    } finally {
+      setExcelImporting(false);
+    }
+  };
+
   const parsedCount = candidates.filter((c) => c.parsingStatus !== 'FAILED').length;
   const totalAppsCount = candidates.reduce((acc, c) => acc + (c.applicationsCount || 0), 0);
   const evaluatedCount = candidates.filter((c) => typeof c.matchScore === 'number').length;
@@ -629,6 +736,19 @@ export default function CandidateDatabasePage() {
               type="button"
               onClick={() => {
                 setCreateError(null);
+                setExcelError(null);
+                setAddModalTab('excel');
+                setShowAddModal(true);
+              }}
+              className="px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 font-bold text-sm hover:bg-emerald-100 transition-colors cursor-pointer"
+            >
+              Import Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setAddModalTab('manual');
                 setShowAddModal(true);
               }}
               className="px-4 py-2.5 rounded-xl bg-[#3563E9] text-white font-bold text-sm hover:bg-[#2851D6] transition-colors cursor-pointer shadow-sm"
@@ -907,7 +1027,7 @@ export default function CandidateDatabasePage() {
               </button>
             </div>
 
-            <div className="inline-flex rounded-xl bg-slate-100 p-1 mb-5">
+            <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 mb-5">
               <button
                 type="button"
                 onClick={() => setAddModalTab('manual')}
@@ -918,6 +1038,17 @@ export default function CandidateDatabasePage() {
                 }`}
               >
                 Manual Entry (+ Optional CV)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModalTab('excel')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  addModalTab === 'excel'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Import Excel / CSV
               </button>
               <button
                 type="button"
@@ -1259,6 +1390,235 @@ export default function CandidateDatabasePage() {
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {addModalTab === 'excel' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">
+                      Direct Excel / CSV Import (All Candidate Form Fields Supported)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Columns: Full Name *, Email Address, Phone Number, Location, Current Title / Role, Current Company, Total Experience, Relevant Experience, Current CTC, Expected CTC, Notice Period, Source, Skills, LinkedIn URL, Job Code.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadExcelTemplate}
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-100 cursor-pointer shrink-0"
+                  >
+                    Download Excel Template (.xlsx)
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">
+                      Default Job Requisition (if sheet has no Job Code)
+                    </label>
+                    <select
+                      value={excelDefaultJobId}
+                      onChange={(e) => setExcelDefaultJobId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="">Talent Pool Only (No initial job)</option>
+                      {jobs.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.jobCode ? `[${j.jobCode}] ` : ''}{j.position}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">
+                      Default Source (if column blank)
+                    </label>
+                    <select
+                      value={excelDefaultSource}
+                      onChange={(e) => setExcelDefaultSource(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="excel_import">Excel Import</option>
+                      {SOURCE_OPTIONS.map((s) => (
+                        <option key={s.value} value={s.value}>{s.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">
+                      When Duplicate Candidate Matches
+                    </label>
+                    <select
+                      value={excelDuplicateMode}
+                      onChange={(e) => setExcelDuplicateMode(e.target.value === 'SKIP' ? 'SKIP' : 'UPDATE')}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="UPDATE">Update Missing Fields &amp; Link Job</option>
+                      <option value="SKIP">Skip Existing Duplicates</option>
+                    </select>
+                  </div>
+                </div>
+
+                {excelError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {excelError}
+                  </div>
+                )}
+
+                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-6 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    disabled={excelLoading || excelImporting}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      handleExcelFileSelected(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="font-bold text-slate-800 text-sm">
+                    {excelLoading
+                      ? 'Reading & Validating Excel Sheet...'
+                      : excelFile
+                      ? `Selected: ${excelFile.name} (Click to choose a different file)`
+                      : 'Click to Upload Excel (.xlsx, .xls) or CSV (.csv)'}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    Automatically validates columns, checks duplicates, and previews rows before importing.
+                  </div>
+                </label>
+
+                {excelPreview && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Total Rows</div>
+                        <div className="text-lg font-extrabold text-slate-900">{excelPreview.summary?.totalRows || 0}</div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                        <div className="text-[10px] font-bold uppercase text-emerald-700">New Candidates</div>
+                        <div className="text-lg font-extrabold text-emerald-800">{excelPreview.summary?.readyToCreate || 0}</div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                        <div className="text-[10px] font-bold uppercase text-amber-700">Existing Matches</div>
+                        <div className="text-lg font-extrabold text-amber-800">{excelPreview.summary?.existingMatches || 0}</div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                        <div className="text-[10px] font-bold uppercase text-rose-700">Invalid Rows</div>
+                        <div className="text-lg font-extrabold text-rose-800">{excelPreview.summary?.invalidRows || 0}</div>
+                      </div>
+                    </div>
+
+                    <div className="max-h-60 overflow-auto rounded-xl border border-slate-200">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 sticky top-0">
+                          <tr className="border-b border-slate-200">
+                            <th className="py-2 px-3">Row</th>
+                            <th className="py-2 px-3">Name &amp; Contact</th>
+                            <th className="py-2 px-3">Role / Company</th>
+                            <th className="py-2 px-3">Exp / CTC / Notice</th>
+                            <th className="py-2 px-3">Skills</th>
+                            <th className="py-2 px-3">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(excelPreview.rows || []).map((r: any) => (
+                            <tr key={r.rowNumber} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3 font-semibold text-slate-500">#{r.rowNumber}</td>
+                              <td className="py-2 px-3">
+                                <div className="font-bold text-slate-900">{r.name || '—'}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  {r.email || 'no email'} · {r.phone || 'no phone'}
+                                  {r.location ? ` · ${r.location}` : ''}
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 text-slate-700">
+                                {r.currentTitle || '—'}
+                                {r.currentCompany ? ` @ ${r.currentCompany}` : ''}
+                              </td>
+                              <td className="py-2 px-3 text-[11px] text-slate-600">
+                                {r.totalExperience || '—'}
+                                {(r.currentCtc || r.expectedCtc) && (
+                                  <div>{r.currentCtc || '—'} → {r.expectedCtc || '—'}</div>
+                                )}
+                                {r.noticePeriod && <div>Notice: {r.noticePeriod}</div>}
+                              </td>
+                              <td className="py-2 px-3 text-[11px] text-slate-600 max-w-[180px] truncate">
+                                {Array.isArray(r.skills) && r.skills.length > 0 ? r.skills.join(', ') : '—'}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded font-bold text-[10px] ${
+                                    r.status === 'READY'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : r.status === 'INVALID'
+                                      ? 'bg-rose-50 text-rose-700'
+                                      : 'bg-amber-50 text-amber-700'
+                                  }`}
+                                >
+                                  {r.status}
+                                </span>
+                                {r.note && <div className="text-[10px] text-slate-500 mt-0.5">{r.note}</div>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExcelFile(null);
+                          setExcelPreview(null);
+                        }}
+                        className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        disabled={excelImporting}
+                        onClick={handleConfirmExcelImport}
+                        className="px-5 py-2 rounded-xl bg-[#3563E9] text-white text-xs font-extrabold hover:bg-[#2851D6] disabled:opacity-60 cursor-pointer"
+                      >
+                        {excelImporting
+                          ? 'Importing Candidates...'
+                          : `Import ${(excelPreview.summary?.readyToCreate || 0) + (excelPreview.summary?.existingMatches || 0)} Candidate(s)`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {excelResult && (
+                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                    <div className="text-sm font-extrabold text-emerald-900">
+                      Excel Import Complete ({excelResult.fileName})
+                    </div>
+                    <div className="text-xs text-emerald-800">
+                      Created: <strong>{excelResult.summary?.createdCount || 0}</strong> · Updated/Merged:{' '}
+                      <strong>{excelResult.summary?.updatedCount || 0}</strong> · Skipped Duplicates:{' '}
+                      <strong>{excelResult.summary?.skippedCount || 0}</strong> · Errors:{' '}
+                      <strong>{excelResult.summary?.errorCount || 0}</strong>
+                    </div>
+                    {Array.isArray(excelResult.results) &&
+                      excelResult.results.some((r: any) => r.status === 'ERROR') && (
+                        <div className="mt-2 max-h-28 overflow-y-auto space-y-1 text-[11px] text-rose-700">
+                          {excelResult.results
+                            .filter((r: any) => r.status === 'ERROR')
+                            .map((r: any) => (
+                              <div key={r.rowNumber}>
+                                Row #{r.rowNumber} ({r.name}): {r.error}
+                              </div>
+                            ))}
+                        </div>
+                      )}
                   </div>
                 )}
               </div>

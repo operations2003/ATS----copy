@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import * as XLSX from 'xlsx';
 import { Response } from 'express';
 import { ApplicationStage, ParsingStatus } from '@prisma/client';
 import { AuthRequest } from '../middleware/authMiddleware';
@@ -21,6 +22,7 @@ import {
   isMultiWordValidName,
   syncCandidateChildRelations,
   loadResumeBinary,
+  withIdentityLock,
 } from '../services/candidateLifecycleService';
 import { computeRecordDiff, recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
 import {
@@ -174,66 +176,74 @@ async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest,
   return candidate;
 }
 
+interface UpsertCandidateInput {
+  dbOrgId: string;
+  userId: string;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  actorRole?: string | null;
+  name: string;
+  emailRaw?: string;
+  phoneRaw?: string;
+  location?: string | null;
+  currentTitle?: string | null;
+  currentCompany?: string | null;
+  totalExperience?: string | null;
+  relevantExperience?: string | null;
+  currentCtc?: string | null;
+  expectedCtc?: string | null;
+  noticePeriod?: string | null;
+  noticePeriodDays?: number | null;
+  source?: string;
+  linkedinUrl?: string | null;
+  summary?: string | null;
+  skills?: string[];
+  targetJobId?: string | null;
+  requestedCode?: string | null;
+  rawText?: string;
+  initialNote?: string;
+  duplicateMode?: 'UPDATE' | 'SKIP';
+  recordPerCandidateLog?: boolean;
+}
+
 /**
- * POST /api/candidates
- * Manually creates a permanent candidate profile in Candidate Database, optionally linking & evaluating against a job.
+ * Shared idempotent create-or-merge helper used by both manual single entry and Excel batch import.
  */
-export const createCandidateManually = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const callerOrg = req.user?.organizationId || 'org-tasknera';
-    const userId = req.user?.userId || req.user?.id || '';
-    if (!isUuid(userId)) {
-      res.status(401).json({ error: 'Authenticated user account required' });
-      return;
-    }
+async function upsertManualOrImportedCandidateRecord(input: UpsertCandidateInput): Promise<{
+  outcome: 'CREATED' | 'UPDATED' | 'SKIPPED';
+  candidate: any;
+  candidateCode: string | null;
+}> {
+  const { dbOrgId, userId, name } = input;
+  const emailRaw = String(input.emailRaw || '').trim();
+  const normEmail = normalizeEmailNullable(emailRaw);
+  const phoneRaw = String(input.phoneRaw || '').trim();
+  const normPhone = normalizePhoneNullable(phoneRaw);
+  const skills = Array.isArray(input.skills) ? input.skills : [];
+  const totalExperience = String(input.totalExperience || '').trim() || null;
+  const relevantExperience = String(input.relevantExperience || totalExperience || '').trim() || null;
+  const currentTitle = String(input.currentTitle || '').trim() || null;
+  const currentCompany = String(input.currentCompany || '').trim() || null;
+  const location = String(input.location || '').trim() || null;
+  const currentCtc = String(input.currentCtc || '').trim() || null;
+  const expectedCtc = String(input.expectedCtc || '').trim() || null;
+  const noticePeriod = String(input.noticePeriod || '').trim() || null;
+  const noticePeriodDays = input.noticePeriodDays ?? parseNoticePeriodDays(noticePeriod);
+  const source = String(input.source || 'manual_entry').trim() || 'manual_entry';
+  const summary = String(input.summary || '').trim() || null;
+  const linkedinUrl = String(input.linkedinUrl || '').trim() || null;
+  const targetJobId = input.targetJobId && isUuid(input.targetJobId) ? input.targetJobId : null;
+  const requestedCode = String(input.requestedCode || '').trim() || null;
+  const initialNote = String(input.initialNote || '').trim();
+  const duplicateMode = input.duplicateMode || 'UPDATE';
 
-    const body = req.body || {};
-    const name = String(body.name || '').trim();
-    if (name.length < 2) {
-      res.status(400).json({ error: 'Candidate name is required (minimum 2 characters).' });
-      return;
-    }
+  const lockKeys = [
+    normEmail ? `org:${dbOrgId}:email:${normEmail}` : '',
+    normPhone ? `org:${dbOrgId}:phone:${normPhone}` : '',
+    isMultiWordValidName(name) ? `org:${dbOrgId}:name:${name.toLowerCase().replace(/\s+/g, ' ')}` : '',
+  ];
 
-    const emailRaw = String(body.email || '').trim();
-    const normEmail = normalizeEmailNullable(emailRaw);
-    if (emailRaw && !normEmail) {
-      res.status(400).json({ error: 'Please provide a valid email address.' });
-      return;
-    }
-
-    const phoneRaw = String(body.phone || '').trim();
-    const normPhone = normalizePhoneNullable(phoneRaw);
-    if (phoneRaw && !normPhone) {
-      res.status(400).json({ error: 'Please provide a valid phone number (7–15 digits).' });
-      return;
-    }
-
-    const dbOrgId = (await resolveAuditOrgId(prisma, callerOrg)) || callerOrg;
-    const skills = normalizeSkillsInput(body.skills);
-    const totalExperience = String(body.totalExperience || body.experience || '').trim() || null;
-    const relevantExperience = String(body.relevantExperience || totalExperience || '').trim() || null;
-    const currentTitle = String(body.currentTitle || '').trim() || null;
-    const currentCompany = String(body.currentCompany || '').trim() || null;
-    const location = String(body.location || '').trim() || null;
-    const currentCtc = String(body.currentCtc || '').trim() || null;
-    const expectedCtc = String(body.expectedCtc || '').trim() || null;
-    const noticePeriod = String(body.noticePeriod || '').trim() || null;
-    const noticePeriodDays = parseNoticePeriodDays(body.noticePeriodDays ?? noticePeriod);
-    const source = String(body.source || 'manual_entry').trim() || 'manual_entry';
-    const summary = String(body.summary || '').trim() || null;
-    const linkedinUrl = String(body.linkedinUrl || '').trim() || null;
-    const targetJobId = body.jobId && isUuid(String(body.jobId)) ? String(body.jobId) : null;
-    const initialNote = String(body.initialNote || body.notes || '').trim();
-    const requestedCode = String(body.candidateCode || body.orgCode || body.code || '').trim() || null;
-
-    if (targetJobId) {
-      const targetJob = await prisma.job.findUnique({ where: { id: targetJobId }, select: { id: true, organizationId: true } });
-      if (!targetJob || (!isSuperAdminUser(req.user) && !isSameOrg(targetJob.organizationId, callerOrg))) {
-        res.status(404).json({ error: 'Selected job requisition not found in your organization.' });
-        return;
-      }
-    }
-
+  return withIdentityLock(lockKeys, async () => {
     const existingByIdentity = await findExistingCandidateByIdentity({
       organizationId: dbOrgId,
       email: normEmail,
@@ -287,9 +297,20 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       (existingByIdentity && isSameIntendedCandidate(existingByIdentity) ? existingByIdentity : null);
 
     if (matchedExisting) {
+      const preservedCode =
+        matchedExisting.candidateCode ||
+        (existingByCode ? await generateNextCandidateCode(dbOrgId) : requestedCode || (await generateNextCandidateCode(dbOrgId)));
+
+      if (duplicateMode === 'SKIP') {
+        return {
+          outcome: 'SKIPPED',
+          candidate: matchedExisting,
+          candidateCode: preservedCode,
+        };
+      }
+
       const mergedEmail = matchedExisting.email || normEmail;
       const mergedPhone = matchedExisting.phone || (phoneRaw || null);
-      const preservedCode = matchedExisting.candidateCode || (existingByCode ? await generateNextCandidateCode(dbOrgId) : requestedCode || await generateNextCandidateCode(dbOrgId));
       const updatedCanonicalKey = buildCandidateCanonicalKey({
         id: matchedExisting.id,
         email: mergedEmail,
@@ -321,15 +342,12 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       });
 
       if (skills.length > 0) {
-        const existingSkills = new Set(
-          (Array.isArray(matchedExisting.skills) ? matchedExisting.skills : []).map((s: any) =>
-            String(s?.skill || '').trim().toLowerCase()
-          )
-        );
         const mergedSkills = Array.from(
           new Set([
-            ...(Array.isArray(matchedExisting.skills) ? matchedExisting.skills.map((s: any) => String(s?.skill || '').trim()).filter(Boolean) : []),
-            ...skills.filter((s) => !existingSkills.has(s.toLowerCase()) || true),
+            ...(Array.isArray(matchedExisting.skills)
+              ? matchedExisting.skills.map((s: any) => String(s?.skill || '').trim()).filter(Boolean)
+              : []),
+            ...skills,
           ])
         );
         await syncCandidateChildRelations(matchedExisting.id, { skills: mergedSkills });
@@ -366,8 +384,8 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
             toStage: ApplicationStage.SCREENING,
             title: 'Existing candidate updated and linked to requisition',
             actorId: userId,
-            actorName: (req.user as any)?.name || req.user?.email || null,
-            actorRole: req.user?.role || null,
+            actorName: input.actorName || input.actorEmail || null,
+            actorRole: input.actorRole || null,
             eventKey: `app_created:${app.id}`,
           });
         }
@@ -382,8 +400,8 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
             note: initialNote,
             category: 'GENERAL',
             authorId: userId,
-            authorName: (req.user as any)?.name || req.user?.email || 'Recruiter',
-            authorEmail: req.user?.email || null,
+            authorName: input.actorName || input.actorEmail || 'Recruiter',
+            authorEmail: input.actorEmail || null,
           },
         });
       }
@@ -399,39 +417,36 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
           evaluations: true,
         },
       });
-      const mappedExisting = mapDbCandidateToRecord(refreshedFull || matchedExisting, targetJobId || 'pool');
-      res.status(200).json({
-        success: true,
-        updatedExisting: true,
-        message: `Updated existing candidate profile (${preservedCode}).`,
-        candidate: mappedExisting,
-      });
-      return;
+
+      return {
+        outcome: 'UPDATED',
+        candidate: refreshedFull || matchedExisting,
+        candidateCode: preservedCode,
+      };
     }
 
-    // If requestedCode already belongs to a DIFFERENT record (or soft-deleted record), allocate a fresh unique org code
     const candidateId = crypto.randomUUID();
     const candidateCode =
-      requestedCode && !existingByCode
-        ? requestedCode
-        : await generateNextCandidateCode(dbOrgId);
+      requestedCode && !existingByCode ? requestedCode : await generateNextCandidateCode(dbOrgId);
     const canonicalKey = buildCandidateCanonicalKey({
       id: candidateId,
       email: normEmail,
       phone: normPhone,
     });
-    const rawText = String(body.rawText || '').trim() || buildSyntheticRawText({
-      name,
-      currentTitle,
-      currentCompany,
-      totalExperience,
-      location,
-      skills,
-      summary,
-      currentCtc,
-      expectedCtc,
-      noticePeriod,
-    });
+    const rawText =
+      String(input.rawText || '').trim() ||
+      buildSyntheticRawText({
+        name,
+        currentTitle,
+        currentCompany,
+        totalExperience,
+        location,
+        skills,
+        summary,
+        currentCtc,
+        expectedCtc,
+        noticePeriod,
+      });
 
     const created = await createCandidateWithUniqueCode({
       organizationId: dbOrgId,
@@ -492,10 +507,10 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
         jobId: targetJobId,
         eventType: 'APPLICATION_CREATED',
         toStage: ApplicationStage.SCREENING,
-        title: 'Candidate added manually and linked to requisition',
+        title: 'Candidate added and linked to requisition',
         actorId: userId,
-        actorName: (req.user as any)?.name || req.user?.email || null,
-        actorRole: req.user?.role || null,
+        actorName: input.actorName || input.actorEmail || null,
+        actorRole: input.actorRole || null,
         eventKey: `app_created:${app.id}`,
       });
     }
@@ -509,33 +524,35 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
           note: initialNote,
           category: 'GENERAL',
           authorId: userId,
-          authorName: (req.user as any)?.name || req.user?.email || 'Recruiter',
-          authorEmail: req.user?.email || null,
+          authorName: input.actorName || input.actorEmail || 'Recruiter',
+          authorEmail: input.actorEmail || null,
         },
       });
     }
 
-    await recordActivityLog({
-      organizationId: dbOrgId,
-      actorId: userId,
-      actorEmail: req.user?.email || null,
-      actorRole: req.user?.role || null,
-      action: 'CANDIDATE_CREATED_MANUALLY',
-      entityType: 'Candidate',
-      entityId: created.id,
-      summary: `Created candidate ${finalCandidateCode} (${name})`,
-      previousValue: null,
-      newValue: {
-        candidateCode: finalCandidateCode,
-        name,
-        email: normEmail,
-        phone: phoneRaw || null,
-        location,
-        source,
-        targetJobId,
-      },
-      changes: { source, targetJobId, skillsCount: skills.length },
-    });
+    if (input.recordPerCandidateLog !== false) {
+      await recordActivityLog({
+        organizationId: dbOrgId,
+        actorId: userId,
+        actorEmail: input.actorEmail || null,
+        actorRole: input.actorRole || null,
+        action: 'CANDIDATE_CREATED_MANUALLY',
+        entityType: 'Candidate',
+        entityId: created.id,
+        summary: `Created candidate ${finalCandidateCode} (${name})`,
+        previousValue: null,
+        newValue: {
+          candidateCode: finalCandidateCode,
+          name,
+          email: normEmail,
+          phone: phoneRaw || null,
+          location,
+          source,
+          targetJobId,
+        },
+        changes: { source, targetJobId, skillsCount: skills.length },
+      });
+    }
 
     const fullCandidate = await prisma.candidate.findUnique({
       where: { id: created.id },
@@ -549,10 +566,118 @@ export const createCandidateManually = async (req: AuthRequest, res: Response): 
       },
     });
 
-    const mapped = mapDbCandidateToRecord(fullCandidate || created, targetJobId || 'pool');
+    return {
+      outcome: 'CREATED',
+      candidate: fullCandidate || created,
+      candidateCode: finalCandidateCode,
+    };
+  });
+}
+
+/**
+ * POST /api/candidates
+ * Manually creates a permanent candidate profile in Candidate Database, optionally linking & evaluating against a job.
+ */
+export const createCandidateManually = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+    const userId = req.user?.userId || req.user?.id || '';
+    if (!isUuid(userId)) {
+      res.status(401).json({ error: 'Authenticated user account required' });
+      return;
+    }
+
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Candidate name is required (minimum 2 characters).' });
+      return;
+    }
+
+    const emailRaw = String(body.email || '').trim();
+    const normEmail = normalizeEmailNullable(emailRaw);
+    if (emailRaw && !normEmail) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+
+    const phoneRaw = String(body.phone || '').trim();
+    const normPhone = normalizePhoneNullable(phoneRaw);
+    if (phoneRaw && !normPhone) {
+      res.status(400).json({ error: 'Please provide a valid phone number (7–15 digits).' });
+      return;
+    }
+
+    const dbOrgId = (await resolveAuditOrgId(prisma, callerOrg)) || callerOrg;
+    const skills = normalizeSkillsInput(body.skills);
+    const totalExperience = String(body.totalExperience || body.experience || '').trim() || null;
+    const relevantExperience = String(body.relevantExperience || totalExperience || '').trim() || null;
+    const currentTitle = String(body.currentTitle || '').trim() || null;
+    const currentCompany = String(body.currentCompany || '').trim() || null;
+    const location = String(body.location || '').trim() || null;
+    const currentCtc = String(body.currentCtc || '').trim() || null;
+    const expectedCtc = String(body.expectedCtc || '').trim() || null;
+    const noticePeriod = String(body.noticePeriod || '').trim() || null;
+    const noticePeriodDays = parseNoticePeriodDays(body.noticePeriodDays ?? noticePeriod);
+    const source = String(body.source || 'manual_entry').trim() || 'manual_entry';
+    const summary = String(body.summary || '').trim() || null;
+    const linkedinUrl = String(body.linkedinUrl || '').trim() || null;
+    const targetJobId = body.jobId && isUuid(String(body.jobId)) ? String(body.jobId) : null;
+    const initialNote = String(body.initialNote || body.notes || '').trim();
+    const requestedCode = String(body.candidateCode || body.orgCode || body.code || '').trim() || null;
+
+    if (targetJobId) {
+      const targetJob = await prisma.job.findUnique({ where: { id: targetJobId }, select: { id: true, organizationId: true } });
+      if (!targetJob || (!isSuperAdminUser(req.user) && !isSameOrg(targetJob.organizationId, callerOrg))) {
+        res.status(404).json({ error: 'Selected job requisition not found in your organization.' });
+        return;
+      }
+    }
+
+    const result = await upsertManualOrImportedCandidateRecord({
+      dbOrgId,
+      userId,
+      actorName: (req.user as any)?.name || null,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      name,
+      emailRaw,
+      phoneRaw,
+      location,
+      currentTitle,
+      currentCompany,
+      totalExperience,
+      relevantExperience,
+      currentCtc,
+      expectedCtc,
+      noticePeriod,
+      noticePeriodDays,
+      source,
+      linkedinUrl,
+      summary,
+      skills,
+      targetJobId,
+      requestedCode,
+      rawText: body.rawText,
+      initialNote,
+      duplicateMode: 'UPDATE',
+      recordPerCandidateLog: true,
+    });
+
+    const mapped = mapDbCandidateToRecord(result.candidate, targetJobId || 'pool');
+
+    if (result.outcome === 'UPDATED') {
+      res.status(200).json({
+        success: true,
+        updatedExisting: true,
+        message: `Updated existing candidate profile (${result.candidateCode}).`,
+        candidate: mapped,
+      });
+      return;
+    }
 
     // Run AI evaluation automatically if linked to a job and requested
-    if (targetJobId && body.runEvaluation !== false && rawText.length >= 25) {
+    if (targetJobId && body.runEvaluation !== false && (result.candidate?.raw_text || '').length >= 25) {
       await evaluateAndEnrichCandidateRecord(mapped, targetJobId, req as any, userId).catch((err) => {
         console.warn('[Manual Candidate Eval Notice]:', err?.message || err);
       });
@@ -1185,5 +1310,464 @@ export const deleteCandidateNote = async (req: AuthRequest, res: Response): Prom
   } catch (err: any) {
     console.error('[Delete Candidate Note Error]:', err);
     res.status(500).json({ error: 'Failed to delete recruiter note' });
+  }
+};
+
+// ── Excel / CSV Direct Import Matching Candidate Form Fields ────────────────────
+
+const EXCEL_HEADER_ALIASES: Record<string, string[]> = {
+  name: ['full name', 'fullname', 'candidate name', 'name', 'applicant name', 'candidate'],
+  email: ['email address', 'email', 'email id', 'emailid', 'e mail', 'mail'],
+  phone: ['phone number', 'phone', 'mobile', 'mobile number', 'contact', 'contact number', 'whatsapp'],
+  location: ['location', 'city', 'current location', 'preferred location', 'address'],
+  currentTitle: ['current title role', 'current title', 'title', 'role', 'current role', 'designation', 'position applied'],
+  currentCompany: ['current company', 'company', 'organization', 'current employer', 'employer'],
+  totalExperience: ['total experience', 'total exp', 'experience', 'exp', 'years of experience'],
+  relevantExperience: ['relevant experience', 'relevant exp', 'rel exp'],
+  currentCtc: ['current ctc', 'ctc', 'present ctc', 'current salary', 'cctc'],
+  expectedCtc: ['expected ctc', 'ectc', 'expected salary'],
+  noticePeriod: ['notice period', 'notice', 'np', 'availability'],
+  source: ['source', 'candidate source', 'channel'],
+  skills: ['skills comma separated', 'skills', 'key skills', 'technical skills', 'primary skills'],
+  linkedinUrl: ['linkedin url', 'linkedin', 'linkedin profile', 'profile url'],
+  jobRef: ['link to job requisition optional', 'job code optional', 'job code', 'job id', 'requisition', 'job title'],
+  candidateCode: ['candidate code', 'candidate id', 'code'],
+};
+
+function normalizeExcelHeader(header: string): string {
+  return String(header || '')
+    .toLowerCase()
+    .replace(/[*():_/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildHeaderLookupMap(headers: string[]): Record<string, string> {
+  const fieldToCol: Record<string, string> = {};
+  for (const col of headers) {
+    const norm = normalizeExcelHeader(col);
+    if (!norm) continue;
+    for (const [field, aliases] of Object.entries(EXCEL_HEADER_ALIASES)) {
+      if (fieldToCol[field]) continue;
+      if (aliases.includes(norm) || aliases.some((a) => norm === a)) {
+        fieldToCol[field] = col;
+      }
+    }
+  }
+  return fieldToCol;
+}
+
+function mapSpreadsheetSource(rawSource: string, fallbackSource: string): string {
+  const s = String(rawSource || '').trim().toLowerCase();
+  if (!s) return fallbackSource || 'excel_import';
+  if (s.includes('naukri')) return 'naukri';
+  if (s.includes('linkedin')) return 'linkedin';
+  if (s.includes('referral')) return 'referral';
+  if (s.includes('job board') || s.includes('indeed') || s.includes('foundit')) return 'job_board';
+  if (s.includes('career') || s.includes('portal')) return 'career_portal';
+  if (s.includes('vendor') || s.includes('agency')) return 'vendor';
+  if (s.includes('resume')) return 'resume_upload';
+  if (s.includes('manual')) return 'manual_entry';
+  return s.replace(/\s+/g, '_');
+}
+
+/**
+ * GET /api/candidates/import-excel/template
+ * Downloads a ready-to-use .xlsx template containing all form fields from the Add Candidate modal.
+ */
+export const downloadCandidateImportTemplate = async (_req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const sampleRows = [
+      {
+        'Full Name *': 'Ananya Sharma',
+        'Email Address': 'ananya.sharma@example.com',
+        'Phone Number': '+91 9876543210',
+        'Location': 'Bengaluru',
+        'Current Title / Role': 'Senior Java Developer',
+        'Current Company': 'Acme Corp',
+        'Total Experience': '4.5 years',
+        'Relevant Experience': '3 years',
+        'Current CTC': '8.5 LPA',
+        'Expected CTC': '12 LPA',
+        'Notice Period': '30 days',
+        'Source': 'Manual Entry',
+        'Skills (comma-separated)': 'Java, Spring Boot, Microservices, MongoDB, AWS',
+        'LinkedIn URL': 'https://linkedin.com/in/ananya-sharma',
+        'Job Code (Optional)': '',
+      },
+    ];
+
+    const worksheet = XLSX.utils.json_to_sheet(sampleRows);
+    worksheet['!cols'] = [
+      { wch: 22 }, // Full Name
+      { wch: 28 }, // Email
+      { wch: 18 }, // Phone
+      { wch: 18 }, // Location
+      { wch: 24 }, // Current Title
+      { wch: 20 }, // Current Company
+      { wch: 16 }, // Total Experience
+      { wch: 18 }, // Relevant Experience
+      { wch: 14 }, // Current CTC
+      { wch: 14 }, // Expected CTC
+      { wch: 16 }, // Notice Period
+      { wch: 15 }, // Source
+      { wch: 36 }, // Skills
+      { wch: 32 }, // LinkedIn URL
+      { wch: 18 }, // Job Code
+    ];
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Candidates');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="candidate_import_template.xlsx"');
+    res.setHeader('Content-Length', String(buffer.length));
+    res.status(200).send(buffer);
+  } catch (err: any) {
+    console.error('[Candidate Import Template Error]:', err);
+    res.status(500).json({ error: 'Failed to generate Excel import template' });
+  }
+};
+
+/**
+ * POST /api/candidates/import-excel
+ * Directly parses an uploaded Excel/CSV sheet matching the Add Candidate form fields,
+ * previews validation/duplicates (`dryRun=true`), or imports all valid candidates (`dryRun=false`).
+ */
+export const importCandidatesFromExcel = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const callerOrg = req.user?.organizationId || 'org-tasknera';
+    const userId = req.user?.userId || req.user?.id || '';
+    if (!isUuid(userId)) {
+      res.status(401).json({ error: 'Authenticated user account required' });
+      return;
+    }
+
+    const dbOrgId = (await resolveAuditOrgId(prisma, callerOrg)) || callerOrg;
+    const isDryRun = ['true', '1', 'yes'].includes(
+      String(req.body?.dryRun ?? req.query?.dryRun ?? '').trim().toLowerCase()
+    );
+    const defaultJobId =
+      req.body?.defaultJobId && isUuid(String(req.body.defaultJobId))
+        ? String(req.body.defaultJobId)
+        : null;
+    const defaultSource = String(req.body?.defaultSource || 'excel_import').trim() || 'excel_import';
+    const duplicateMode: 'UPDATE' | 'SKIP' =
+      String(req.body?.duplicateMode || 'UPDATE').trim().toUpperCase() === 'SKIP' ? 'SKIP' : 'UPDATE';
+
+    let rawRecords: Record<string, any>[] = [];
+    let fileName = 'candidate_import.xlsx';
+
+    if (req.file?.buffer) {
+      fileName = req.file.originalname || fileName;
+      const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
+      const firstSheetName = workbook.SheetNames?.[0];
+      if (!firstSheetName) {
+        res.status(400).json({ error: 'The uploaded Excel file has no sheets.' });
+        return;
+      }
+      const sheet = workbook.Sheets[firstSheetName];
+      rawRecords = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, {
+        defval: '',
+        raw: false,
+      });
+    } else if (Array.isArray(req.body?.rows)) {
+      rawRecords = req.body.rows;
+    } else {
+      res.status(400).json({ error: 'Please upload an Excel (.xlsx, .xls) or CSV (.csv) file.' });
+      return;
+    }
+
+    const nonEmptyRows = rawRecords.filter((row) =>
+      Object.values(row || {}).some((v) => String(v ?? '').trim() !== '')
+    );
+    if (nonEmptyRows.length === 0) {
+      res.status(400).json({ error: 'No candidate rows found in the uploaded sheet.' });
+      return;
+    }
+    if (nonEmptyRows.length > 1000) {
+      res.status(400).json({ error: 'Maximum 1,000 candidate rows per Excel import batch.' });
+      return;
+    }
+
+    const detectedHeaders = Array.from(
+      new Set(nonEmptyRows.flatMap((r) => Object.keys(r || {})))
+    );
+    const headerMap = buildHeaderLookupMap(detectedHeaders);
+
+    // Preload org jobs to resolve Job Code / Job Title / Job ID column cleanly
+    const orgJobs = await prisma.job
+      .findMany({
+        where: {
+          organizationId: buildOrgFilter(dbOrgId),
+          AND: [ACTIVE_RECORD_FILTER],
+        },
+        select: { id: true, jobCode: true, position: true, client: true },
+      })
+      .catch(() => []);
+
+    const jobById = new Map<string, any>();
+    const jobByCode = new Map<string, any>();
+    const jobByTitle = new Map<string, any>();
+    for (const j of orgJobs) {
+      jobById.set(j.id, j);
+      if (j.jobCode) jobByCode.set(String(j.jobCode).trim().toLowerCase(), j);
+      if (j.position) jobByTitle.set(String(j.position).trim().toLowerCase(), j);
+    }
+
+    if (defaultJobId && !jobById.has(defaultJobId) && !isSuperAdminUser(req.user)) {
+      res.status(404).json({ error: 'Selected default job requisition not found in your organization.' });
+      return;
+    }
+
+    const getCell = (row: Record<string, any>, field: string): string => {
+      const col = headerMap[field];
+      if (col && row[col] !== undefined && row[col] !== null) {
+        return String(row[col]).trim();
+      }
+      if (row[field] !== undefined && row[field] !== null) {
+        return String(row[field]).trim();
+      }
+      return '';
+    };
+
+    const parsedRows = nonEmptyRows.map((row, idx) => {
+      const rowNumber = idx + 2; // 1-based Excel row with header at row 1
+      const name = getCell(row, 'name');
+      const emailRaw = getCell(row, 'email');
+      const phoneRaw = getCell(row, 'phone');
+      const normEmail = normalizeEmailNullable(emailRaw);
+      const normPhone = normalizePhoneNullable(phoneRaw);
+      const jobRef = getCell(row, 'jobRef');
+
+      let resolvedJobId: string | null = defaultJobId;
+      let resolvedJobLabel: string | null = defaultJobId ? jobById.get(defaultJobId)?.position || null : null;
+      if (jobRef) {
+        const lowerRef = jobRef.toLowerCase();
+        const foundJob =
+          (isUuid(jobRef) ? jobById.get(jobRef) : null) ||
+          jobByCode.get(lowerRef) ||
+          jobByTitle.get(lowerRef);
+        if (foundJob) {
+          resolvedJobId = foundJob.id;
+          resolvedJobLabel = foundJob.jobCode ? `[${foundJob.jobCode}] ${foundJob.position}` : foundJob.position;
+        }
+      }
+
+      const errors: string[] = [];
+      if (name.length < 2) errors.push('Missing Full Name');
+      if (emailRaw && !normEmail) errors.push(`Invalid email "${emailRaw}"`);
+      if (phoneRaw && !normPhone) errors.push(`Invalid phone "${phoneRaw}"`);
+
+      return {
+        rowNumber,
+        name,
+        emailRaw,
+        normEmail,
+        phoneRaw,
+        normPhone,
+        location: getCell(row, 'location') || null,
+        currentTitle: getCell(row, 'currentTitle') || null,
+        currentCompany: getCell(row, 'currentCompany') || null,
+        totalExperience: getCell(row, 'totalExperience') || null,
+        relevantExperience: getCell(row, 'relevantExperience') || null,
+        currentCtc: getCell(row, 'currentCtc') || null,
+        expectedCtc: getCell(row, 'expectedCtc') || null,
+        noticePeriod: getCell(row, 'noticePeriod') || null,
+        source: mapSpreadsheetSource(getCell(row, 'source'), defaultSource),
+        skills: normalizeSkillsInput(getCell(row, 'skills')),
+        linkedinUrl: getCell(row, 'linkedinUrl') || null,
+        requestedCode: getCell(row, 'candidateCode') || null,
+        targetJobId: resolvedJobId,
+        targetJobLabel: resolvedJobLabel,
+        errors,
+      };
+    });
+
+    if (isDryRun) {
+      const seenSheetKeys = new Set<string>();
+      const previewRows: any[] = [];
+      let readyToCreate = 0;
+      let existingMatches = 0;
+      let invalidRows = 0;
+
+      for (const r of parsedRows) {
+        let status: 'READY' | 'EXISTING_MATCH' | 'SHEET_DUPLICATE' | 'INVALID' = 'READY';
+        let matchedCandidateCode: string | null = null;
+        let note = '';
+
+        if (r.errors.length > 0) {
+          status = 'INVALID';
+          invalidRows += 1;
+          note = r.errors.join('; ');
+        } else {
+          const sheetKey = r.normEmail
+            ? `em:${r.normEmail}`
+            : r.normPhone
+            ? `ph:${r.normPhone}`
+            : '';
+          if (sheetKey && seenSheetKeys.has(sheetKey)) {
+            status = 'SHEET_DUPLICATE';
+            existingMatches += 1;
+            note = 'Duplicate within uploaded sheet';
+          } else {
+            if (sheetKey) seenSheetKeys.add(sheetKey);
+            const existing = await findExistingCandidateByIdentity({
+              organizationId: dbOrgId,
+              email: r.normEmail,
+              phone: r.phoneRaw || null,
+              name: r.name,
+            });
+            if (existing) {
+              status = 'EXISTING_MATCH';
+              existingMatches += 1;
+              matchedCandidateCode = existing.candidateCode || null;
+              note =
+                duplicateMode === 'SKIP'
+                  ? `Matches ${matchedCandidateCode || existing.name} — will skip`
+                  : `Matches ${matchedCandidateCode || existing.name} — will update/link`;
+            } else {
+              readyToCreate += 1;
+            }
+          }
+        }
+
+        previewRows.push({
+          rowNumber: r.rowNumber,
+          name: r.name,
+          email: r.normEmail || r.emailRaw || null,
+          phone: r.phoneRaw || null,
+          location: r.location,
+          currentTitle: r.currentTitle,
+          currentCompany: r.currentCompany,
+          totalExperience: r.totalExperience,
+          relevantExperience: r.relevantExperience || r.totalExperience,
+          currentCtc: r.currentCtc,
+          expectedCtc: r.expectedCtc,
+          noticePeriod: r.noticePeriod,
+          source: r.source,
+          skills: r.skills,
+          linkedinUrl: r.linkedinUrl,
+          targetJobLabel: r.targetJobLabel,
+          status,
+          matchedCandidateCode,
+          note,
+        });
+      }
+
+      res.status(200).json({
+        success: true,
+        dryRun: true,
+        fileName,
+        detectedHeaders,
+        mappedFields: Object.keys(headerMap),
+        summary: {
+          totalRows: parsedRows.length,
+          readyToCreate,
+          existingMatches,
+          invalidRows,
+        },
+        rows: previewRows,
+      });
+      return;
+    }
+
+    // Live import
+    const results: any[] = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let errorCount = 0;
+
+    for (const r of parsedRows) {
+      if (r.errors.length > 0) {
+        errorCount += 1;
+        results.push({
+          rowNumber: r.rowNumber,
+          name: r.name || `Row ${r.rowNumber}`,
+          status: 'ERROR',
+          error: r.errors.join('; '),
+        });
+        continue;
+      }
+
+      try {
+        const upserted = await upsertManualOrImportedCandidateRecord({
+          dbOrgId,
+          userId,
+          actorName: (req.user as any)?.name || null,
+          actorEmail: req.user?.email || null,
+          actorRole: req.user?.role || null,
+          name: r.name,
+          emailRaw: r.emailRaw,
+          phoneRaw: r.phoneRaw,
+          location: r.location,
+          currentTitle: r.currentTitle,
+          currentCompany: r.currentCompany,
+          totalExperience: r.totalExperience,
+          relevantExperience: r.relevantExperience,
+          currentCtc: r.currentCtc,
+          expectedCtc: r.expectedCtc,
+          noticePeriod: r.noticePeriod,
+          source: r.source,
+          linkedinUrl: r.linkedinUrl,
+          skills: r.skills,
+          targetJobId: r.targetJobId,
+          requestedCode: r.requestedCode,
+          duplicateMode,
+          recordPerCandidateLog: false,
+        });
+
+        if (upserted.outcome === 'CREATED') createdCount += 1;
+        else if (upserted.outcome === 'UPDATED') updatedCount += 1;
+        else skippedCount += 1;
+
+        results.push({
+          rowNumber: r.rowNumber,
+          name: r.name,
+          status: upserted.outcome,
+          candidateId: upserted.candidate?.id,
+          candidateCode: upserted.candidateCode,
+        });
+      } catch (rowErr: any) {
+        errorCount += 1;
+        results.push({
+          rowNumber: r.rowNumber,
+          name: r.name || `Row ${r.rowNumber}`,
+          status: 'ERROR',
+          error: rowErr?.message || 'Failed to import row',
+        });
+      }
+    }
+
+    await recordActivityLog({
+      organizationId: dbOrgId,
+      actorId: userId,
+      actorEmail: req.user?.email || null,
+      actorRole: req.user?.role || null,
+      action: 'CANDIDATES_EXCEL_IMPORTED',
+      entityType: 'Candidate',
+      entityId: null,
+      summary: `Imported ${createdCount} new, ${updatedCount} updated, ${skippedCount} skipped from ${fileName}`,
+      newValue: { fileName, totalRows: parsedRows.length, createdCount, updatedCount, skippedCount, errorCount },
+    }).catch(() => null);
+
+    res.status(200).json({
+      success: true,
+      dryRun: false,
+      fileName,
+      summary: {
+        totalRows: parsedRows.length,
+        createdCount,
+        updatedCount,
+        skippedCount,
+        errorCount,
+      },
+      results,
+    });
+  } catch (err: any) {
+    console.error('[Import Candidates Excel Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to import candidates from Excel' });
   }
 };
