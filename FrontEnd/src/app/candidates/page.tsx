@@ -60,17 +60,6 @@ interface RecruiterOption {
   email: string;
 }
 
-interface UploadQueueItem {
-  id: string;
-  file: File;
-  name: string;
-  size: number;
-  status: 'QUEUED' | 'UPLOADING' | 'PARSED' | 'DUPLICATE' | 'FAILED';
-  candidateId?: string;
-  candidateCode?: string;
-  error?: string;
-}
-
 interface DuplicateCandidateSummary {
   id: string;
   candidateCode?: string | null;
@@ -133,9 +122,9 @@ export default function CandidateDatabasePage() {
   const [jobFilter, setJobFilter] = useState('all');
   const [recruiterFilter, setRecruiterFilter] = useState('all');
 
-  // Unified Add Candidate Modal State (Manual Entry + Bulk Resume Upload + Excel Import)
+  // Unified Add Candidate Modal State (Manual Entry + Excel Import)
   const [showAddModal, setShowAddModal] = useState(false);
-  const [addModalTab, setAddModalTab] = useState<'manual' | 'upload' | 'excel'>('manual');
+  const [addModalTab, setAddModalTab] = useState<'manual' | 'excel'>('manual');
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [manualCvFile, setManualCvFile] = useState<File | null>(null);
@@ -164,15 +153,6 @@ export default function CandidateDatabasePage() {
     jobId: '',
     runEvaluation: true,
   });
-
-  // Bulk Upload Tab State
-  const [uploadTargetJobId, setUploadTargetJobId] = useState('pool');
-  const [uploadSource, setUploadSource] = useState('resume_upload');
-  const [uploadCurCtc, setUploadCurCtc] = useState('');
-  const [uploadExpCtc, setUploadExpCtc] = useState('');
-  const [uploadNotice, setUploadNotice] = useState('');
-  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
-  const [isUploading, setIsUploading] = useState(false);
 
   // Permanent Candidate Delete Modal State
   const [deleteTarget, setDeleteTarget] = useState<CandidateListItem | null>(null);
@@ -371,107 +351,6 @@ export default function CandidateDatabasePage() {
     } finally {
       setCreateSubmitting(false);
     }
-  };
-
-  const handleFilesSelected = async (fileList: FileList | null) => {
-    if (!fileList || !fileList.length || !token) return;
-    // Deduplicate identical files chosen together in one batch selection
-    const seenSelection = new Set<string>();
-    const uniqueFiles = Array.from(fileList).filter((f) => {
-      const k = `${f.name.toLowerCase()}::${f.size}`;
-      if (seenSelection.has(k)) return false;
-      seenSelection.add(k);
-      return true;
-    });
-    const newItems: UploadQueueItem[] = uniqueFiles.map((f, idx) => ({
-      id: `${Date.now()}-${idx}-${f.name}`,
-      file: f,
-      name: f.name,
-      size: f.size,
-      status: 'QUEUED',
-    }));
-    setUploadQueue((prev) => [...newItems, ...prev]);
-    setIsUploading(true);
-
-    let batchParsed = 0;
-    let batchDuplicates = 0;
-    let batchFailed = 0;
-
-    const backendBase = getResolvedBackendUrl();
-    const endpointPath =
-      uploadTargetJobId && uploadTargetJobId !== 'pool'
-        ? `/jobs/${encodeURIComponent(uploadTargetJobId)}/candidates/upload`
-        : '/candidates/upload';
-
-    for (const item of newItems) {
-      setUploadQueue((prev) => prev.map((q) => (q.id === item.id ? { ...q, status: 'UPLOADING' } : q)));
-      const fd = new FormData();
-      fd.append('jobId', uploadTargetJobId || 'pool');
-      fd.append('source', uploadSource || 'resume_upload');
-      if (uploadCurCtc.trim()) fd.append('currentCtc', uploadCurCtc.trim());
-      if (uploadExpCtc.trim()) fd.append('expectedCtc', uploadExpCtc.trim());
-      if (uploadNotice.trim()) fd.append('noticePeriod', uploadNotice.trim());
-      fd.append('files', item.file);
-
-      try {
-        let res: Response;
-        try {
-          res = await fetch(`${backendBase}${endpointPath}`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body: fd,
-          });
-        } catch {
-          res = await fetch(`/api${endpointPath}`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body: fd,
-          });
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data?.error || `HTTP ${res.status}`);
-        }
-        const cand = data?.candidate || data?.candidates?.[0];
-        const isDup = Boolean(data?.isDuplicate || cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE');
-        const isFail = cand?.parsingStatus === 'FAILED';
-        if (isDup) batchDuplicates += 1;
-        else if (isFail) batchFailed += 1;
-        else batchParsed += 1;
-
-        setUploadQueue((prev) =>
-          prev.map((q) =>
-            q.id === item.id
-              ? {
-                  ...q,
-                  status: isDup ? 'DUPLICATE' : isFail ? 'FAILED' : 'PARSED',
-                  candidateId: cand?.id,
-                  candidateCode: cand?.candidateCode,
-                  error: cand?.errorMessage || data?.message,
-                }
-              : q
-          )
-        );
-      } catch (err: any) {
-        batchFailed += 1;
-        setUploadQueue((prev) =>
-          prev.map((q) =>
-            q.id === item.id ? { ...q, status: 'FAILED', error: err?.message || 'Upload failed' } : q
-          )
-        );
-      }
-    }
-
-    setIsUploading(false);
-    if (batchDuplicates > 0 || batchParsed > 0) {
-      const parts: string[] = [];
-      if (batchParsed > 0) parts.push(`${batchParsed} added`);
-      if (batchDuplicates > 0) parts.push(`${batchDuplicates} duplicate skipped`);
-      if (batchFailed > 0) parts.push(`${batchFailed} failed`);
-      setToastMsg(`Upload complete: ${parts.join(', ')}.`);
-      setTimeout(() => setToastMsg(null), 4500);
-    }
-    await fetchCandidates();
   };
 
   const handleDownloadCv = async (cand: CandidateListItem) => {
@@ -1093,7 +972,7 @@ export default function CandidateDatabasePage() {
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900">Add Candidate</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Create a candidate manually (with optional resume) or bulk-upload resume(s) for automatic parsing.
+                  Create a candidate manually (with optional resume) or import candidates from an Excel / CSV sheet.
                 </p>
               </div>
               <button
@@ -1127,17 +1006,6 @@ export default function CandidateDatabasePage() {
                 }`}
               >
                 Import Excel / CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddModalTab('upload')}
-                className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  addModalTab === 'upload'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Upload Resume(s) & Auto-Parse
               </button>
             </div>
 
@@ -1354,123 +1222,6 @@ export default function CandidateDatabasePage() {
                   </div>
                 </form>
               </>
-            ) : addModalTab === 'upload' ? (
-              <div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 text-sm">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Target Job (Optional)</label>
-                    <select
-                      value={uploadTargetJobId}
-                      onChange={(e) => setUploadTargetJobId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    >
-                      <option value="pool">Candidate Database Pool (Parse Only)</option>
-                      {jobs.map((j) => (
-                        <option key={j.id} value={j.id}>
-                          {j.position} — {j.client} (Parse + AI Score)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Candidate Source</label>
-                    <select
-                      value={uploadSource}
-                      onChange={(e) => setUploadSource(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    >
-                      {SOURCE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <input
-                    value={uploadCurCtc}
-                    onChange={(e) => setUploadCurCtc(e.target.value)}
-                    placeholder="Default Current CTC (optional)"
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                  <input
-                    value={uploadExpCtc}
-                    onChange={(e) => setUploadExpCtc(e.target.value)}
-                    placeholder="Default Expected CTC (optional)"
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                  <input
-                    value={uploadNotice}
-                    onChange={(e) => setUploadNotice(e.target.value)}
-                    placeholder="Default Notice Period (optional)"
-                    className="px-3 py-2 rounded-xl border border-slate-200 sm:col-span-2"
-                  />
-                </div>
-
-                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
-                  <input
-                    type="file"
-                    multiple
-                    accept=".pdf,.doc,.docx,.txt"
-                    className="hidden"
-                    disabled={isUploading}
-                    onChange={(e) => {
-                      handleFilesSelected(e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
-                  <div className="font-bold text-slate-800 text-sm">
-                    {isUploading ? 'Parsing & Evaluating Resumes...' : 'Click to Select Resume Files (PDF, DOCX, TXT)'}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1">
-                    Automatically extracts name, contact, skills, experience, compensation & generates unique Candidate ID.
-                  </div>
-                </label>
-
-                {uploadQueue.length > 0 && (
-                  <div className="mt-4 space-y-2 max-h-56 overflow-y-auto">
-                    {uploadQueue.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 pr-3">
-                          <div className="font-bold text-slate-800 truncate">{item.name}</div>
-                          {item.error && (
-                            <div
-                              className={`truncate mt-0.5 ${
-                                item.status === 'DUPLICATE' ? 'text-amber-700 font-medium' : 'text-rose-600'
-                              }`}
-                            >
-                              {item.error}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className={`px-2 py-0.5 rounded font-bold ${
-                              item.status === 'PARSED'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : item.status === 'DUPLICATE'
-                                ? 'bg-amber-50 text-amber-700'
-                                : item.status === 'FAILED'
-                                ? 'bg-rose-50 text-rose-700'
-                                : 'bg-blue-50 text-blue-700'
-                            }`}
-                          >
-                            {item.status}
-                          </span>
-                          {item.candidateId && (
-                            <Link
-                              href={`/candidates/${item.candidateId}`}
-                              className="px-2.5 py-1 rounded-lg bg-[#3563E9] text-white font-bold"
-                            >
-                              Open Profile
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
             ) : (
               <div className="space-y-4">
                 {excelError && (
