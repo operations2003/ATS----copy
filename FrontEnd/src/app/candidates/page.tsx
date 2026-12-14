@@ -92,18 +92,6 @@ interface DuplicatePreviewResponse {
   reviewGroups: DuplicateGroupItem[];
 }
 
-const SOURCE_OPTIONS = [
-  { value: 'manual_entry', label: 'Manual Entry' },
-  { value: 'resume_upload', label: 'Resume Upload' },
-  { value: 'naukri', label: 'Naukri' },
-  { value: 'linkedin', label: 'LinkedIn' },
-  { value: 'referral', label: 'Referral' },
-  { value: 'job_board', label: 'Job Board' },
-  { value: 'career_portal', label: 'Career Portal' },
-  { value: 'vendor', label: 'Vendor / Agency' },
-  { value: 'other', label: 'Other' },
-];
-
 export default function CandidateDatabasePage() {
   const { user, token, isAuthenticated, isLoading: authLoading } = useAuth();
   const [candidates, setCandidates] = useState<CandidateListItem[]>([]);
@@ -1110,7 +1098,7 @@ export default function CandidateDatabasePage() {
                         placeholder="12 LPA"
                       />
                     </div>
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="block text-xs font-bold text-slate-600 mb-1">Notice Period</label>
                       <input
                         value={createForm.noticePeriod}
@@ -1118,18 +1106,6 @@ export default function CandidateDatabasePage() {
                         className="w-full px-3 py-2 rounded-xl border border-slate-200"
                         placeholder="Immediate / 30 days / 60 days"
                       />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">Source</label>
-                      <select
-                        value={createForm.source}
-                        onChange={(e) => setCreateForm((p) => ({ ...p, source: e.target.value }))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                      >
-                        {SOURCE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>{opt.label}</option>
-                        ))}
-                      </select>
                     </div>
                   </div>
 
@@ -1153,6 +1129,7 @@ export default function CandidateDatabasePage() {
                         placeholder="https://linkedin.com/in/..."
                       />
                     </div>
+                    
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">Link to Job Requisition (Optional)</label>
                       <select
