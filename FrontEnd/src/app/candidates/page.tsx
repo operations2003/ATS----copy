@@ -140,9 +140,6 @@ export default function CandidateDatabasePage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [manualCvFile, setManualCvFile] = useState<File | null>(null);
   const [excelFile, setExcelFile] = useState<File | null>(null);
-  const [excelDefaultJobId, setExcelDefaultJobId] = useState('');
-  const [excelDefaultSource, setExcelDefaultSource] = useState('excel_import');
-  const [excelDuplicateMode, setExcelDuplicateMode] = useState<'UPDATE' | 'SKIP'>('UPDATE');
   const [excelPreview, setExcelPreview] = useState<any | null>(null);
   const [excelResult, setExcelResult] = useState<any | null>(null);
   const [excelLoading, setExcelLoading] = useState(false);
@@ -649,40 +646,9 @@ export default function CandidateDatabasePage() {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('dryRun', dryRun ? 'true' : 'false');
-    if (excelDefaultJobId) fd.append('defaultJobId', excelDefaultJobId);
-    if (excelDefaultSource) fd.append('defaultSource', excelDefaultSource);
-    fd.append('duplicateMode', excelDuplicateMode);
+    fd.append('defaultSource', 'excel_import');
+    fd.append('duplicateMode', 'UPDATE');
     return sendExcelImportRequest(fd);
-  };
-
-  const handleDownloadExcelTemplate = async () => {
-    if (!token) return;
-    setExcelError(null);
-    const backendBase = getResolvedBackendUrl();
-    try {
-      let res = await fetch(`${backendBase}/candidates/import-excel/template`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => null);
-      if (!res || !res.ok) {
-        res = await fetch('/api/candidates/import-excel/template', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      }
-      if (!res.ok) {
-        throw new Error('Failed to download Excel template.');
-      }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'candidate_import_template.xlsx';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err: any) {
-      setExcelError(err?.message || 'Unable to download Excel template.');
-    }
   };
 
   const handleExcelFileSelected = async (file: File | null) => {
@@ -747,7 +713,7 @@ export default function CandidateDatabasePage() {
           currentCtc: r.currentCtc || '',
           expectedCtc: r.expectedCtc || '',
           noticePeriod: r.noticePeriod || '',
-          source: r.source || excelDefaultSource,
+          source: r.source || 'excel_import',
           skills: Array.isArray(r.skills) ? r.skills : [],
           linkedinUrl: r.linkedinUrl || '',
           cvLink: r.cvLink || '',
@@ -756,7 +722,7 @@ export default function CandidateDatabasePage() {
           recruiterName: r.recruiterName || '',
           candidateStatus: r.candidateStatus || '',
           remarks: r.remarks || '',
-          targetJobId: r.targetJobId || excelDefaultJobId || null,
+          targetJobId: r.targetJobId || null,
           assignedRecruiterId: r.assignedRecruiterId || null,
           requestedCode: r.requestedCode || '',
         }));
@@ -764,9 +730,9 @@ export default function CandidateDatabasePage() {
         const batchRes = await sendExcelImportRequest({
           dryRun: false,
           fileName: excelFile.name,
-          defaultJobId: excelDefaultJobId || null,
-          defaultSource: excelDefaultSource,
-          duplicateMode: excelDuplicateMode,
+          defaultJobId: null,
+          defaultSource: 'excel_import',
+          duplicateMode: 'UPDATE',
           recordSummaryLog: isLastChunk,
           rows: chunk,
         });
