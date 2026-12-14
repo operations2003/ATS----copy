@@ -382,12 +382,13 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           current_title: true,
           resume_file_url: true,
           created_by: true,
+          created_at: true,
           user: { select: { id: true, name: true, email: true, role: true } },
           skills: { select: { skill: true } },
           applications: {
             orderBy: { updated_at: 'desc' },
             take: 1,
-            select: { job_id: true, stage: true, match_score: true },
+            select: { job_id: true, stage: true, match_score: true, created_at: true, submittedAt: true },
           },
           evaluations: {
             orderBy: { createdAt: 'desc' },
@@ -410,12 +411,14 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
     const jobById = new Map(jobs.map((j) => [j.id, j]));
     const pipelineStateByCand = new Map<string, any>();
     const pipelineActionByCand = new Map<string, string>();
+    const pipelineLogDateByCand = new Map<string, Date>();
     for (const log of pipelineLogs) {
       const d = (log.details || {}) as any;
       const key = String(d.candidateId || log.targetId || '');
       if (key && !pipelineStateByCand.has(key)) {
         pipelineStateByCand.set(key, d);
         pipelineActionByCand.set(key, String(log.action || ''));
+        pipelineLogDateByCand.set(key, log.createdAt);
       }
     }
 
@@ -529,6 +532,14 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         cvLink: savedState.cvLink || c.resume_file_url || '',
         skills: Array.isArray(c.skills) ? c.skills.map((s) => s.skill) : [],
         hiringActivities: c.hiringActivities || [],
+        screenedAt: (
+          c.hiringActivities?.[c.hiringActivities.length - 1]?.createdAt ||
+          app?.submittedAt ||
+          app?.created_at ||
+          pipelineLogDateByCand.get(c.id) ||
+          c.created_at
+        ).toISOString(),
+        createdAt: c.created_at.toISOString(),
       };
     });
 

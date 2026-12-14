@@ -108,6 +108,7 @@ interface BoardCandidate {
   phoneNumber?: string;
   totalWorkExperience?: string;
   cvLink?: string;
+  screenedAt?: string;
   decision?: 'SUBMIT' | 'REVIEW' | 'DO NOT SUBMIT';
 }
 
@@ -335,6 +336,7 @@ export default function ClientJobPipelinePage() {
           phoneNumber: rawC.phoneNumber ? String(rawC.phoneNumber) : '',
           totalWorkExperience: rawC.totalWorkExperience ? String(rawC.totalWorkExperience) : '',
           cvLink: rawC.cvLink ? String(rawC.cvLink) : '',
+          screenedAt: rawC.screenedAt || rawC.createdAt || '',
           decision: rawC.decision,
         });
       }
@@ -358,6 +360,7 @@ export default function ClientJobPipelinePage() {
           phoneNumber: jc.phone || '',
           totalWorkExperience: jc.totalExperience || '',
           cvLink: jc.fileName || '',
+          screenedAt: jc.uploadedAt || '',
           decision: 'SUBMIT',
         });
       }
@@ -968,6 +971,17 @@ export default function ClientJobPipelinePage() {
                                       <span className="truncate max-w-[130px]">{cand.recruiterName}</span>
                                     )}
                                   </div>
+                                  {cand.screenedAt && col.key === 'Screened' && (
+                                    <div className="mt-1 text-[10px] font-medium text-slate-400">
+                                      {new Date(cand.screenedAt).toLocaleString('en-GB', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        year: 'numeric',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div

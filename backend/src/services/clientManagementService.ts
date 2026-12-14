@@ -265,8 +265,9 @@ export async function buildClientDetailsPayload(
   });
 
   const jobIds = jobs.map((j) => j.id);
+  const jobMap = new Map(jobs.map((j) => [j.id, j]));
 
-  const [applications, submissions, feedbacks] = await Promise.all([
+  const [applications, submissions, feedbacks, directJobCandidates, pipelineStateLogs] = await Promise.all([
     jobIds.length > 0
       ? prisma.candidateApplication.findMany({
           where: {
@@ -285,13 +286,17 @@ export async function buildClientDetailsPayload(
                 location: true,
                 current_title: true,
                 total_experience: true,
+                created_at: true,
+                user: { select: { id: true, name: true, email: true } },
               },
             },
             job: { select: { id: true, jobCode: true, position: true, client: true } },
             assignedRecruiter: { select: { id: true, name: true, email: true } },
-            evaluations: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, score: true, atsScore: true } },
+            evaluations: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, score: true, atsScore: true, decision: true, createdAt: true } },
             submissions: { orderBy: { submittedAt: 'desc' }, take: 1 },
             clientFeedbacks: { orderBy: { createdAt: 'desc' } },
+            events: { orderBy: { createdAt: 'asc' }, take: 10 },
+            hiringActivities: { orderBy: { createdAt: 'asc' }, take: 5 },
           },
           orderBy: { updated_at: 'desc' },
         })
@@ -329,6 +334,43 @@ export async function buildClientDetailsPayload(
       },
       orderBy: { createdAt: 'desc' },
     }),
+    jobIds.length > 0
+      ? prisma.candidate.findMany({
+          where: {
+            job_id: { in: jobIds },
+            AND: [ACTIVE_RECORD_FILTER],
+          },
+          select: {
+            id: true,
+            candidateCode: true,
+            name: true,
+            job_id: true,
+            created_at: true,
+            user: { select: { name: true, email: true } },
+            evaluations: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { decision: true, atsScore: true, score: true, createdAt: true },
+            },
+            hiringActivities: {
+              orderBy: { createdAt: 'asc' },
+              take: 5,
+              select: { status: true, createdAt: true, updatedBy: true },
+            },
+          },
+          orderBy: { created_at: 'desc' },
+        })
+      : Promise.resolve([]),
+    prisma.auditLog
+      .findMany({
+        where: {
+          targetType: 'PIPELINE_CANDIDATE_STATE',
+          ...(orgFilter ? { organizationId: orgFilter } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+      })
+      .catch(() => []),
   ]);
 
   // Deduplicate submissions across Submission rows + CandidateApplications in SUBMITTED_TO_CLIENT or later
@@ -588,29 +630,205 @@ export async function buildClientDetailsPayload(
       };
     }),
     submittedCandidates,
-    feedbackHistory: feedbacks.map((fb) => ({
-      id: fb.id,
-      clientId: fb.clientId,
-      applicationId: fb.applicationId,
-      applicationCode: fb.application?.applicationCode || null,
-      submissionId: fb.submissionId,
-      candidateId: fb.candidateId,
-      candidateName: fb.candidate?.name || 'Candidate',
-      candidateCode: fb.candidate?.candidateCode || null,
-      jobId: fb.jobId,
-      jobTitle: fb.job?.position || 'Position',
-      jobCode: fb.job?.jobCode || null,
-      feedbackType: fb.feedbackType,
-      roundName: fb.roundName,
-      decision: fb.decision,
-      rating: fb.rating,
-      comments: fb.comments,
-      rejectionReason: fb.rejectionReason,
-      reviewerName: fb.reviewerName || fb.reviewedBy?.name || 'Client Reviewer',
-      reviewerEmail: fb.reviewerEmail || fb.reviewedBy?.email || null,
-      reviewerRole: fb.reviewerRole,
-      createdAt: fb.createdAt.toISOString(),
-    })),
+    feedbackHistory: (() => {
+      const explicitFeedbacks = feedbacks.map((fb) => ({
+        id: fb.id,
+        clientId: fb.clientId,
+        applicationId: fb.applicationId,
+        applicationCode: fb.application?.applicationCode || null,
+        submissionId: fb.submissionId,
+        candidateId: fb.candidateId,
+        candidateName: fb.candidate?.name || 'Candidate',
+        candidateCode: fb.candidate?.candidateCode || null,
+        jobId: fb.jobId,
+        jobTitle: fb.job?.position || 'Position',
+        jobCode: fb.job?.jobCode || null,
+        feedbackType: fb.feedbackType,
+        roundName: fb.roundName,
+        decision: fb.decision,
+        rating: fb.rating,
+        comments: fb.comments,
+        rejectionReason: fb.rejectionReason,
+        reviewerName: fb.reviewerName || fb.reviewedBy?.name || 'Client Reviewer',
+        reviewerEmail: fb.reviewerEmail || fb.reviewedBy?.email || null,
+        reviewerRole: fb.reviewerRole,
+        createdAt: fb.createdAt.toISOString(),
+      }));
+
+      // Include every candidate added in the Screened phase across this client's jobs with exact date & time
+      const screenedEntries: any[] = [];
+      const seenScreenedKeys = new Set<string>();
+      const pipelineByCandId = new Map<string, any>();
+      for (const log of pipelineStateLogs) {
+        const d = (log.details || {}) as Record<string, any>;
+        const cid = String(d.candidateId || log.targetId || '').trim();
+        if (cid && !pipelineByCandId.has(cid)) {
+          pipelineByCandId.set(cid, { ...d, _logCreatedAt: log.createdAt });
+        }
+      }
+
+      for (const app of applications) {
+        const normStage = normalizeToApplicationStage(app.currentStage || app.stage);
+        const evalDecision = String((app.evaluations?.[0] as any)?.decision || app.decision || '').toUpperCase().trim();
+        if (
+          app.status === 'rejected' ||
+          normStage === ApplicationStage.REJECTED ||
+          evalDecision === 'REJECT' ||
+          evalDecision === 'DO NOT SUBMIT'
+        ) {
+          continue;
+        }
+        const key = `${app.candidate_id}:${app.job_id}`;
+        if (seenScreenedKeys.has(key)) continue;
+        seenScreenedKeys.add(key);
+
+        const screenedEv = (app.events || []).find((ev: any) =>
+          /screen/i.test(String(ev.toStage || '')) || /screen/i.test(String(ev.title || ''))
+        );
+        const firstActivity = (app.hiringActivities || [])[0];
+        const pipeState = pipelineByCandId.get(app.candidate_id);
+        const rawScore = app.match_score ?? app.evaluations?.[0]?.atsScore ?? app.evaluations?.[0]?.score ?? null;
+        const scorePct = typeof rawScore === 'number' && Number.isFinite(rawScore) ? Math.round(rawScore) : null;
+        const screenedAt =
+          screenedEv?.createdAt ||
+          firstActivity?.createdAt ||
+          app.submittedAt ||
+          app.created_at ||
+          pipeState?._logCreatedAt ||
+          app.stageEnteredAt ||
+          app.updated_at;
+
+        screenedEntries.push({
+          id: `screened-app-${app.id}`,
+          clientId: client.id,
+          applicationId: app.id,
+          applicationCode: app.applicationCode || null,
+          submissionId: null,
+          candidateId: app.candidate_id,
+          candidateName: app.candidate?.name || 'Candidate',
+          candidateCode: app.candidate?.candidateCode || null,
+          jobId: app.job_id,
+          jobTitle: app.job?.position || 'Position',
+          jobCode: app.job?.jobCode || null,
+          feedbackType: 'SCREENED_STAGE',
+          roundName: 'Screened',
+          decision: 'SCREENED',
+          rating: null,
+          comments:
+            scorePct !== null
+              ? `Added in Screened phase (ATS Score: ${scorePct}%)`
+              : 'Added in Screened phase',
+          rejectionReason: null,
+          reviewerName:
+            app.assignedRecruiter?.name ||
+            app.candidate?.user?.name ||
+            app.assignedRecruiter?.email ||
+            app.candidate?.user?.email ||
+            'Recruiter',
+          reviewerEmail: app.assignedRecruiter?.email || app.candidate?.user?.email || null,
+          reviewerRole: 'Recruiter',
+          createdAt: new Date(screenedAt).toISOString(),
+        });
+      }
+
+      for (const cand of directJobCandidates) {
+        if (!cand.job_id) continue;
+        const evalDecision = String(cand.evaluations?.[0]?.decision || '').toUpperCase().trim();
+        if (evalDecision === 'REJECT' || evalDecision === 'DO NOT SUBMIT') continue;
+        const key = `${cand.id}:${cand.job_id}`;
+        if (seenScreenedKeys.has(key)) continue;
+        seenScreenedKeys.add(key);
+
+        const jobRec = jobMap.get(cand.job_id);
+        const firstAct = cand.hiringActivities?.[0];
+        const pipeState = pipelineByCandId.get(cand.id);
+        const rawScore = cand.evaluations?.[0]?.atsScore ?? cand.evaluations?.[0]?.score ?? null;
+        const scorePct = typeof rawScore === 'number' && Number.isFinite(rawScore) ? Math.round(rawScore) : null;
+        const screenedAt = firstAct?.createdAt || pipeState?._logCreatedAt || cand.created_at;
+
+        screenedEntries.push({
+          id: `screened-cand-${cand.id}-${cand.job_id}`,
+          clientId: client.id,
+          applicationId: null,
+          applicationCode: null,
+          submissionId: null,
+          candidateId: cand.id,
+          candidateName: cand.name || 'Candidate',
+          candidateCode: cand.candidateCode || null,
+          jobId: cand.job_id,
+          jobTitle: jobRec?.position || 'Position',
+          jobCode: jobRec?.jobCode || null,
+          feedbackType: 'SCREENED_STAGE',
+          roundName: 'Screened',
+          decision: 'SCREENED',
+          rating: null,
+          comments:
+            scorePct !== null
+              ? `Added in Screened phase (ATS Score: ${scorePct}%)`
+              : 'Added in Screened phase',
+          rejectionReason: null,
+          reviewerName: firstAct?.updatedBy || cand.user?.name || cand.user?.email || 'Recruiter',
+          reviewerEmail: cand.user?.email || null,
+          reviewerRole: 'Recruiter',
+          createdAt: new Date(screenedAt).toISOString(),
+        });
+      }
+
+      const jobIdSet = new Set(jobIds);
+      const clientNameNorm = String(client.name || '').trim().toLowerCase();
+      for (const log of pipelineStateLogs) {
+        const d = (log.details || {}) as Record<string, any>;
+        const candId = String(d.candidateId || log.targetId || '').trim();
+        const reqId = String(d.requisitionId || '').trim();
+        const pipeClientNorm = String(d.clientName || '').trim().toLowerCase();
+        const decisionNorm = String(d.decision || '').toUpperCase().trim();
+        if (!candId || decisionNorm === 'REJECT' || decisionNorm === 'DO NOT SUBMIT') continue;
+
+        const matchesClientJob = jobIdSet.has(reqId);
+        const matchesClientName = Boolean(clientNameNorm && pipeClientNorm && pipeClientNorm === clientNameNorm);
+        if (!matchesClientJob && !matchesClientName) continue;
+
+        const effectiveJobId = matchesClientJob ? reqId : jobIds[0] || '';
+        const key = `${candId}:${effectiveJobId}`;
+        if (seenScreenedKeys.has(key)) continue;
+        seenScreenedKeys.add(key);
+
+        const jobRec = matchesClientJob ? jobMap.get(reqId) : null;
+        const scoreNum = Number(d.score);
+        const scorePct = Number.isFinite(scoreNum) && scoreNum > 0 ? Math.round(scoreNum) : null;
+
+        screenedEntries.push({
+          id: `screened-pipe-${candId}-${effectiveJobId || 'client'}`,
+          clientId: client.id,
+          applicationId: null,
+          applicationCode: null,
+          submissionId: null,
+          candidateId: candId,
+          candidateName: String(d.name || 'Candidate'),
+          candidateCode: null,
+          jobId: effectiveJobId,
+          jobTitle: String(jobRec?.position || d.requisitionTitle || d.role || 'Position'),
+          jobCode: jobRec?.jobCode || null,
+          feedbackType: 'SCREENED_STAGE',
+          roundName: 'Screened',
+          decision: 'SCREENED',
+          rating: null,
+          comments:
+            scorePct !== null
+              ? `Added in Screened phase (ATS Score: ${scorePct}%)`
+              : 'Added in Screened phase',
+          rejectionReason: null,
+          reviewerName: String(d.recruiterName || log.action || 'Recruiter'),
+          reviewerEmail: null,
+          reviewerRole: 'Recruiter',
+          createdAt: new Date(log.createdAt).toISOString(),
+        });
+      }
+
+      return [...explicitFeedbacks, ...screenedEntries].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    })(),
     performance: {
       byJob: perJobStats,
       funnel: {

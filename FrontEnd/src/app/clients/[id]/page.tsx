@@ -163,6 +163,7 @@ export default function ClientDetailsPage() {
 
   const [details, setDetails] = useState<ClientDetailsResponse | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'jobs' | 'submissions' | 'feedback' | 'performance'>('overview');
+  const [feedbackFilter, setFeedbackFilter] = useState<'all' | 'screened' | 'client'>('all');
   const [jobSearch, setJobSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -829,46 +830,121 @@ export default function ClientDetailsPage() {
             )}
 
             {/* TAB 4: CLIENT FEEDBACK HISTORY */}
-            {activeTab === 'feedback' && (
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
-                <h2 className="text-sm font-extrabold text-slate-900 border-b border-slate-100 pb-2">
-                  Client Feedback History ({details.feedbackHistory.length})
-                </h2>
-                {details.feedbackHistory.length === 0 ? (
-                  <p className="text-xs text-slate-400 py-8 text-center">No client feedback recorded yet.</p>
-                ) : (
-                  details.feedbackHistory.map((fb) => (
-                    <div key={fb.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-900">{fb.candidateName}</span>
-                          <span className="text-slate-400">•</span>
-                          <span className="font-semibold text-slate-700">{fb.jobTitle}</span>
-                          {fb.roundName && (
-                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-                              {fb.roundName}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#3563E9] text-[10px] font-extrabold">
-                            {fb.decision || 'REVIEWED'}
-                          </span>
-                          {fb.rating ? <span className="font-mono font-bold text-amber-600">{fb.rating}/5 ★</span> : null}
-                        </div>
-                      </div>
-                      {fb.comments && <p className="text-slate-700">{fb.comments}</p>}
-                      {fb.rejectionReason && (
-                        <p className="text-rose-700 font-semibold">Rejection Reason: {fb.rejectionReason}</p>
-                      )}
-                      <div className="text-[11px] text-slate-400">
-                        Reviewer: {fb.reviewerName || 'Client'} • {new Date(fb.createdAt).toLocaleString('en-GB')}
-                      </div>
+            {activeTab === 'feedback' && (() => {
+              const allFb = details.feedbackHistory || [];
+              const screenedFbCount = allFb.filter((f) => f.feedbackType === 'SCREENED_STAGE' || f.decision === 'SCREENED').length;
+              const clientFbCount = allFb.length - screenedFbCount;
+              const visibleFeedbacks = allFb.filter((f) => {
+                const isScreenedEntry = f.feedbackType === 'SCREENED_STAGE' || f.decision === 'SCREENED';
+                if (feedbackFilter === 'screened') return isScreenedEntry;
+                if (feedbackFilter === 'client') return !isScreenedEntry;
+                return true;
+              });
+
+              return (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-slate-900">
+                        Feedback &amp; Screened Activity ({visibleFeedbacks.length})
+                      </h2>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Shows every candidate added in the Screened phase along with date, time, and client feedback history.
+                      </p>
                     </div>
-                  ))
-                )}
-              </div>
-            )}
+                    <div className="inline-flex rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
+                      {[
+                        { id: 'all', label: `All (${allFb.length})` },
+                        { id: 'screened', label: `Screened (${screenedFbCount})` },
+                        { id: 'client', label: `Client Feedback (${clientFbCount})` },
+                      ].map((chip) => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => setFeedbackFilter(chip.id as any)}
+                          className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
+                            feedbackFilter === chip.id
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {visibleFeedbacks.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-8 text-center">
+                      No screened candidates or client feedback recorded yet.
+                    </p>
+                  ) : (
+                    visibleFeedbacks.map((fb) => {
+                      const isScreenedEntry = fb.feedbackType === 'SCREENED_STAGE' || fb.decision === 'SCREENED';
+                      const dt = new Date(fb.createdAt);
+                      const dateStr = Number.isFinite(dt.getTime())
+                        ? dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                        : '—';
+                      const timeStr = Number.isFinite(dt.getTime())
+                        ? dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                        : '—';
+
+                      return (
+                        <div key={fb.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                href={`/candidates/${encodeURIComponent(fb.candidateId)}`}
+                                className="font-extrabold text-slate-900 hover:text-[#3563E9]"
+                              >
+                                {fb.candidateName}
+                              </Link>
+                              <span className="text-slate-400">•</span>
+                              <span className="font-semibold text-slate-700">{fb.jobTitle}</span>
+                              {fb.roundName && (
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    isScreenedEntry
+                                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      : 'bg-indigo-50 text-indigo-700'
+                                  }`}
+                                >
+                                  {fb.roundName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] font-bold">
+                                {dateStr} · {timeStr}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                                  isScreenedEntry
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-blue-50 border-blue-200 text-[#3563E9]'
+                                }`}
+                              >
+                                {fb.decision || 'REVIEWED'}
+                              </span>
+                              {fb.rating ? <span className="font-mono font-bold text-amber-600">{fb.rating}/5 ★</span> : null}
+                            </div>
+                          </div>
+                          {fb.comments && <p className="text-slate-700">{fb.comments}</p>}
+                          {fb.rejectionReason && (
+                            <p className="text-rose-700 font-semibold">Rejection Reason: {fb.rejectionReason}</p>
+                          )}
+                          <div className="text-[11px] text-slate-500">
+                            {isScreenedEntry ? 'Added By' : 'Reviewer'}:{' '}
+                            <span className="font-semibold text-slate-700">{fb.reviewerName || 'Recruiter'}</span> •{' '}
+                            <span>Date: {dateStr}</span> • <span>Time: {timeStr}</span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })()}
 
             {/* TAB 5: CLIENT-WISE RECRUITMENT PERFORMANCE */}
             {activeTab === 'performance' && (
