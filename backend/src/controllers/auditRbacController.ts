@@ -106,7 +106,7 @@ export const listRoleDefinitionsController = async (req: AuthRequest, res: Respo
             ? 'Monitors assigned teams, approves final stages/offers, views team PII/audit logs, and exports MIS.'
             : tier === 'TEAM_LEAD'
             ? 'Manages assigned team candidates/jobs/tasks and shortlist approvals without delete or MIS export access.'
-            : 'Accesses only permitted records with restricted sensitive candidate PII, no delete, no export, and no protected stage moves.'),
+            : 'Accesses permitted records with candidate profile visibility, without delete, export, or protected stage moves.'),
         permissions:
           tier === 'ADMIN'
             ? [...MODULE_PERMISSIONS]

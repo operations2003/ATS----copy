@@ -598,10 +598,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
 
     const limitParam = Math.min(Math.max(parseInt(String(req.query.limit || '100'), 10) || 100, 1), 500);
     const pageParam = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
-    const [scope, canViewPii] = await Promise.all([
-      resolveAccessScope(req.user),
-      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
-    ]);
+    const scope = await resolveAccessScope(req.user);
 
     let dbQueryFailed = false;
     let totalCount = 0;
@@ -895,7 +892,7 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       const key = c.id;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
-        resultList.push(sanitizeCandidateForCaller(c, canViewPii));
+        resultList.push(sanitizeCandidateForCaller(c, true));
       }
     }
 
@@ -935,10 +932,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
     const isClientAdmin = callerRole === 'CLIENT_ADMIN' || callerRole === 'ADMIN';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
 
-    const [scope, canViewPii] = await Promise.all([
-      resolveAccessScope(req.user),
-      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
-    ]);
+    const scope = await resolveAccessScope(req.user);
 
     // Verify job belongs to user's organization
     let checkJob: any = null;
@@ -1469,7 +1463,7 @@ export const getCandidatesForJob = async (req: AuthRequest, res: Response): Prom
       parsedCount: enrichedList.filter(c => c.parsingStatus === 'PARSED').length,
       processingCount: enrichedList.filter(c => c.parsingStatus === 'PROCESSING' || c.parsingStatus === 'UPLOADED').length,
       failedCount: enrichedList.filter(c => c.parsingStatus === 'FAILED').length,
-      candidates: enrichedList.map((item) => sanitizeCandidateForCaller(item, canViewPii))
+      candidates: enrichedList.map((item) => sanitizeCandidateForCaller(item, true))
     });
   } catch (error: any) {
     console.error('Error fetching candidates:', error);
@@ -1489,10 +1483,7 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
     const callerRole = req.user?.role || 'MEMBER';
     const isSuperAdmin = callerRole === 'SUPER_ADMIN' || req.user?.email?.toLowerCase().trim() === 'operations@tasknera.com' || req.user?.email?.toLowerCase().trim() === 'admin@gmail.com';
     const userOrgId = req.user?.organizationId || 'org-tasknera';
-    const [scope, canViewPii] = await Promise.all([
-      resolveAccessScope(req.user),
-      userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII'),
-    ]);
+    const scope = await resolveAccessScope(req.user);
 
     // Check memory store
     const candidates = CANDIDATE_STORE.get(jobId);
@@ -1514,7 +1505,7 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
       res.json({
         success: true,
         jobId,
-        candidate: sanitizeCandidateForCaller(candidate, canViewPii),
+        candidate: sanitizeCandidateForCaller(candidate, true),
       });
       return;
     }
@@ -1555,7 +1546,7 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
             return;
           }
           const record = mapDbCandidateToRecord(c, jobId);
-          res.json({ success: true, jobId, candidate: sanitizeCandidateForCaller(record, canViewPii) });
+          res.json({ success: true, jobId, candidate: sanitizeCandidateForCaller(record, true) });
           return;
         }
       } catch (e) {

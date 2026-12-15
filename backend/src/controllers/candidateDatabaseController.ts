@@ -822,7 +822,6 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
       }
     }
 
-    const canViewPii = await userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII');
     const sanitizedCandidate = sanitizeCandidateForCaller(
       {
         ...mapped,
@@ -836,7 +835,7 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
         hasOriginalCvBinary: Boolean(resumeCheck?.buffer),
         originalCvFileName: resumeCheck?.fileName || candFull.resume_file_url || null,
       },
-      canViewPii
+      true
     );
 
     res.json({
@@ -1027,12 +1026,11 @@ export const updateCandidateProfile = async (req: AuthRequest, res: Response): P
       },
     });
 
-    const canViewPii = await userHasPermission(req.user, 'CANDIDATES.VIEW_SENSITIVE_PII');
     res.json({
       success: true,
       candidate: sanitizeCandidateForCaller(
         mapDbCandidateToRecord(refreshed || updated, updated.job_id || 'pool'),
-        canViewPii
+        true
       ),
     });
   } catch (err: any) {
