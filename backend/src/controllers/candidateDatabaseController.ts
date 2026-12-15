@@ -1316,10 +1316,26 @@ export const deleteCandidateNote = async (req: AuthRequest, res: Response): Prom
 // ── Excel / CSV Direct Import (Tracker Sheets & Form Fields) ────────────────────
 
 const EXCEL_HEADER_ALIASES: Record<string, string[]> = {
-  name: ['full name', 'fullname', 'candidate name', 'name', 'applicant name', 'candidate'],
-  email: ['email id', 'emailid', 'email address', 'email', 'e mail', 'mail'],
-  phone: ['phone number', 'phone', 'mobile', 'mobile number', 'contact', 'contact number', 'whatsapp'],
-  location: ['current location', 'location', 'city', 'preferred location', 'address'],
+  name: ['full name', 'fullname', 'candidate full name', 'candidate name', 'name', 'applicant name', 'candidate'],
+  email: ['email id', 'emailid', 'email address', 'email', 'e mail', 'e-mail', 'e mail id', 'mail'],
+  phone: ['phone number', 'phone no', 'phone', 'mobile', 'mobile no', 'mobile number', 'contact', 'contact no', 'contact number', 'whatsapp'],
+  location: [
+    'current location',
+    'location',
+    'location site',
+    'site location',
+    'work location',
+    'job location',
+    'candidate location',
+    'present location',
+    'base location',
+    'preferred location',
+    'city',
+    'site',
+    'hometown',
+    'place',
+    'address',
+  ],
   currentTitle: [
     'current designation',
     'current title role',
@@ -1456,15 +1472,37 @@ function normalizeExcelHeader(header: string): string {
     .trim();
 }
 
+const EXCEL_HEADER_PREFIX_FALLBACKS: Array<{ field: string; prefixes: string[] }> = [
+  { field: 'location', prefixes: ['location ', 'city ', 'work location', 'site '] },
+  { field: 'phone', prefixes: ['phone ', 'mobile ', 'contact no'] },
+  { field: 'email', prefixes: ['email ', 'e mail '] },
+  { field: 'name', prefixes: ['full name ', 'candidate name '] },
+];
+
 function buildHeaderLookupMap(headers: string[]): Record<string, string> {
   const fieldToCol: Record<string, string> = {};
+  const usedCols = new Set<string>();
   for (const col of headers) {
     const norm = normalizeExcelHeader(col);
     if (!norm) continue;
     for (const [field, aliases] of Object.entries(EXCEL_HEADER_ALIASES)) {
       if (fieldToCol[field]) continue;
-      if (aliases.includes(norm) || aliases.some((a) => norm === a)) {
+      if (aliases.includes(norm)) {
         fieldToCol[field] = col;
+        usedCols.add(col);
+      }
+    }
+  }
+  for (const col of headers) {
+    if (usedCols.has(col)) continue;
+    const norm = normalizeExcelHeader(col);
+    if (!norm) continue;
+    for (const rule of EXCEL_HEADER_PREFIX_FALLBACKS) {
+      if (fieldToCol[rule.field]) continue;
+      if (rule.prefixes.some((p) => norm.startsWith(p))) {
+        fieldToCol[rule.field] = col;
+        usedCols.add(col);
+        break;
       }
     }
   }
