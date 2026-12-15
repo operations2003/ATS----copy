@@ -76,6 +76,10 @@ interface RecommendedJobItem {
   matchedSkills: string[];
   missingSkills: string[];
   matchReasons: string[];
+  locationMatch?: {
+    status: 'MATCHED' | 'METRO_MATCH' | 'REMOTE' | 'MISMATCH' | 'UNKNOWN';
+    reason: string;
+  };
   alreadyApplied?: boolean;
   currentStage?: string | null;
   existingScore?: number | null;
@@ -2118,6 +2122,26 @@ export default function CandidateDatabasePage() {
                             {job.alreadyApplied && (
                               <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
                                 Linked{job.currentStage ? ` · ${job.currentStage}` : ''}
+                              </span>
+                            )}
+                            {job.locationMatch && job.locationMatch.status !== 'UNKNOWN' && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                                  job.locationMatch.status === 'MISMATCH'
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : job.locationMatch.status === 'REMOTE'
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                                title={job.locationMatch.reason}
+                              >
+                                {job.locationMatch.status === 'MATCHED'
+                                  ? '✓ Location Match'
+                                  : job.locationMatch.status === 'METRO_MATCH'
+                                  ? '✓ Regional Match'
+                                  : job.locationMatch.status === 'REMOTE'
+                                  ? 'Remote Fit'
+                                  : 'Location Mismatch'}
                               </span>
                             )}
                           </div>

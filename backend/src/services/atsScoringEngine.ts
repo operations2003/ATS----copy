@@ -1525,6 +1525,10 @@ export function evaluateExperienceRequirement(
 // 5. LOCATION, WORK MODE & AVAILABILITY EVALUATORS
 // ============================================================================
 
+import {
+  evaluateLocationCompatibility,
+} from "../utils/locationUtils";
+
 const NCR_LOCATIONS = new Set([
   "gurugram",
   "gurgaon",
@@ -1542,104 +1546,37 @@ export function evaluateLocationRequirement(
   candidate: CandidateRecord,
   requirementText: string,
 ): SkillMatchResult {
-  const reqLower = requirementText.toLowerCase();
-  const candLoc = (candidate.location || "").toLowerCase().trim();
+  const compat = evaluateLocationCompatibility({
+    jobLocation: requirementText,
+    candidateLocation: candidate.location || "",
+    candidateTextFallback: candidate.rawText || "",
+  });
 
-  if (
-    !candLoc ||
-    candLoc === "unknown" ||
-    candLoc === "remote" ||
-    candLoc.length < 2
-  ) {
+  if (compat.status === "REMOTE" || compat.status === "MATCHED" || compat.status === "METRO_MATCH") {
+    return {
+      status: "MATCHED",
+      evidence: compat.reason,
+      source: "Location Details",
+      confidence: "EXPLICIT",
+    };
+  }
+
+  if (compat.status === "UNKNOWN") {
     return {
       status: "UNKNOWN",
-      evidence: "Candidate location is not specified in CV.",
+      evidence: compat.reason || "Candidate location is not specified in CV.",
       source: "Candidate Contact Info",
       confidence: "WEAK_INFERENCE",
       failureReason: "Location not documented in CV.",
     };
   }
 
-  // Check NCR
-  const isNcrReq =
-    reqLower.includes("ncr") ||
-    reqLower.includes("gurugram") ||
-    reqLower.includes("gurgaon") ||
-    reqLower.includes("noida") ||
-    reqLower.includes("delhi");
-  if (isNcrReq) {
-    const isCandNcr = Array.from(NCR_LOCATIONS).some((loc) =>
-      candLoc.includes(loc),
-    );
-    if (isCandNcr) {
-      return {
-        status: "MATCHED",
-        evidence: `Candidate is located in ${candidate.location} (matches NCR requirement).`,
-        source: "Location Details",
-        confidence: "EXPLICIT",
-      };
-    } else {
-      return {
-        status: "NOT_MATCHED",
-        evidence: `Candidate is located in "${candidate.location}", which is outside the required NCR region.`,
-        source: "Location Details",
-        confidence: "EXPLICIT",
-        failureReason: `Location mismatch: Candidate is in ${candidate.location} vs required NCR region.`,
-      };
-    }
-  }
-
-  // Check Bangalore
-  const isBlrReq =
-    reqLower.includes("bangalore") || reqLower.includes("bengaluru");
-  if (isBlrReq) {
-    const isCandBlr = Array.from(BANGALORE_LOCATIONS).some((loc) =>
-      candLoc.includes(loc),
-    );
-    if (isCandBlr) {
-      return {
-        status: "MATCHED",
-        evidence: `Candidate is based in ${candidate.location} (matches Bangalore requirement).`,
-        source: "Location Details",
-        confidence: "EXPLICIT",
-      };
-    } else {
-      return {
-        status: "NOT_MATCHED",
-        evidence: `Candidate is in ${candidate.location}, outside required Bangalore location.`,
-        source: "Location Details",
-        confidence: "EXPLICIT",
-        failureReason: `Location mismatch: Candidate in ${candidate.location} vs required Bangalore.`,
-      };
-    }
-  }
-
-  // General substring matching for other cities
-  const cityKeywords = reqLower
-    .replace(
-      /(location|preferred|required|only|locals|candidates|based|in|at|onsite|hybrid|remote)/gi,
-      " ",
-    )
-    .split(/[\s,;/]+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length > 2 && !GENERIC_STOP_WORDS.has(w));
-
-  const matchedCity = cityKeywords.find((city) => candLoc.includes(city));
-  if (matchedCity) {
-    return {
-      status: "MATCHED",
-      evidence: `Candidate location "${candidate.location}" matches requirement.`,
-      source: "Location Details",
-      confidence: "EXPLICIT",
-    };
-  }
-
   return {
     status: "NOT_MATCHED",
-    evidence: `Candidate location "${candidate.location}" does not match required "${requirementText}".`,
+    evidence: compat.reason,
     source: "Location Details",
     confidence: "EXPLICIT",
-    failureReason: `Candidate located in ${candidate.location} vs required ${requirementText}.`,
+    failureReason: compat.reason,
   };
 }
 

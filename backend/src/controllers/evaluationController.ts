@@ -23,6 +23,7 @@ import {
   saveEvaluationWithVersion,
   getEvaluationVersionHistory,
 } from '../services/evaluationHistoryService';
+import { evaluateLocationCompatibility } from '../utils/locationUtils';
 
 /**
  * Standard requirement helper for fallback jobs or unseeded requisitions across multiple domains
@@ -159,6 +160,8 @@ async function getJobAndRequirements(jobId: string, fallbackPosition?: string, f
           title: dbJob.position,
           client: dbJob.client,
           company: dbJob.client,
+          location: dbJob.location || undefined,
+          workMode: dbJob.work_mode || undefined,
           jd_text: dbJob.jd_text || dbJob.original_jd || undefined,
           original_jd: dbJob.original_jd || dbJob.jd_text || undefined,
           normalized_jd: dbJob.normalized_jd,
@@ -248,6 +251,8 @@ async function getJobAndRequirements(jobId: string, fallbackPosition?: string, f
           title: storeJob.position || storeJob.title || fallbackPosition,
           client: storeJob.client || storeJob.company || fallbackClient,
           company: storeJob.client || storeJob.company || fallbackClient,
+          location: storeJob.location || undefined,
+          workMode: storeJob.workMode || storeJob.work_mode || undefined,
           jd_text: storeJob.jd_text || storeJob.original_jd || undefined,
           original_jd: storeJob.original_jd || storeJob.jd_text || undefined,
           normalized_jd: storeJob.normalized_jd || storeJob.normalizedJd,
@@ -2326,6 +2331,7 @@ const KNOWN_JOB_TERMS = [
 function buildJobMatchingProfile(input: {
   resolvedPosition: string;
   resolvedLocation: string;
+  workMode?: string | null;
   resolvedJdText: string;
   mandatorySkills?: string[];
   preferredSkills?: string[];
@@ -2396,20 +2402,14 @@ function buildJobMatchingProfile(input: {
     }
   }
 
-  const jobLocTokens = input.resolvedLocation
-    .toLowerCase()
-    .split(/[,/|()\s]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 3 && !['india', 'remote', 'hybrid', 'onsite', 'work', 'from', 'home'].includes(t));
-
   return {
     resolvedPosition: input.resolvedPosition,
     resolvedLocation: input.resolvedLocation,
+    workMode: String(input.workMode || '').trim(),
     jdSkills,
     titleKeywords,
     minExpTarget,
     maxExpTarget,
-    jobLocTokens,
   };
 }
 
@@ -2447,7 +2447,7 @@ function scoreCandidateAgainstJobProfile(
     .join(' \n ')
     .toLowerCase();
 
-  // 1. Skills score (45 pts)
+  // 1. Skills score (40 pts)
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
   let weightedSkillHit = 0;
@@ -2469,9 +2469,9 @@ function scoreCandidateAgainstJobProfile(
     }
   }
   const skillScore =
-    weightedSkillTotal > 0 ? Math.round((weightedSkillHit / weightedSkillTotal) * 45) : 18;
+    weightedSkillTotal > 0 ? Math.round((weightedSkillHit / weightedSkillTotal) * 40) : 16;
 
-  // 2. Role / Title alignment (30 pts)
+  // 2. Role / Title alignment (25 pts)
   let titleScore = 0;
   const candTitleLower = candTitle.toLowerCase();
   let titleKeywordHits = 0;
@@ -2483,9 +2483,9 @@ function scoreCandidateAgainstJobProfile(
     }
   }
   if (jobProfile.titleKeywords.length > 0) {
-    titleScore = Math.min(30, Math.round((titleKeywordHits / Math.max(1, jobProfile.titleKeywords.length * 1.1)) * 30));
+    titleScore = Math.min(25, Math.round((titleKeywordHits / Math.max(1, jobProfile.titleKeywords.length * 1.1)) * 25));
   } else {
-    titleScore = 15;
+    titleScore = 12;
   }
 
   // 3. Experience alignment (15 pts)
@@ -2503,31 +2503,35 @@ function scoreCandidateAgainstJobProfile(
     expScore = 12;
   }
 
-  // 4. Location & CV availability bonus (10 pts)
-  let bonusScore = 0;
-  const candLocLower = candLoc.toLowerCase();
-  const locMatched =
-    jobProfile.jobLocTokens.length > 0 && jobProfile.jobLocTokens.some((tok) => candLocLower.includes(tok));
-  if (locMatched) bonusScore += 6;
-  else if (jobProfile.resolvedLocation.toLowerCase().includes('remote')) bonusScore += 4;
-  if (cand.resume_file_url || cand.primaryResumeUrl || (cand.raw_text && cand.raw_text.length > 80)) {
-    bonusScore += 4;
-  }
+  // 4. Location & Work Mode alignment (16 pts, with penalty for onsite/hybrid city mismatch)
+  const locationMatch = evaluateLocationCompatibility({
+    jobLocation: jobProfile.resolvedLocation,
+    workMode: jobProfile.workMode,
+    candidateLocation: candLoc,
+    candidateTextFallback: `${cand.summary || ''}\n${(cand.raw_text || '').slice(0, 1200)}`,
+  });
 
-  const matchScore = Math.max(0, Math.min(99, skillScore + titleScore + expScore + bonusScore));
+  // 5. CV availability bonus (4 pts)
+  const resumeBonus =
+    cand.resume_file_url || cand.primaryResumeUrl || (cand.raw_text && cand.raw_text.length > 80)
+      ? 4
+      : 0;
+
+  const rawMatchScore = skillScore + titleScore + expScore + locationMatch.score + resumeBonus - locationMatch.penalty;
+  const matchScore = Math.max(0, Math.min(99, rawMatchScore));
 
   const matchReasons: string[] = [];
   if (matchedSkills.length > 0) {
     matchReasons.push(`Matches ${matchedSkills.length}/${jobProfile.jdSkills.length} key skills (${matchedSkills.slice(0, 4).join(', ')})`);
   }
-  if (titleScore >= 18 && candTitle) {
+  if (titleScore >= 15 && candTitle) {
     matchReasons.push(`Role aligns: ${candTitle}`);
   }
   if (candYears !== null && jobProfile.minExpTarget !== null && candYears >= jobProfile.minExpTarget) {
     matchReasons.push(`Experience (${candExpStr || `${candYears} yrs`}) meets ${jobProfile.minExpTarget}+ yrs requirement`);
   }
-  if (locMatched && candLoc) {
-    matchReasons.push(`Location match: ${candLoc}`);
+  if (locationMatch.status !== 'UNKNOWN' && locationMatch.reason) {
+    matchReasons.push(locationMatch.reason);
   }
 
   const recommendationTier =
@@ -2537,12 +2541,13 @@ function scoreCandidateAgainstJobProfile(
     candSkills,
     candTitle,
     candCompany,
-    candLoc,
+    candLoc: locationMatch.candidateLocation || candLoc,
     matchScore,
     recommendationTier,
     matchedSkills,
     missingSkills,
     matchReasons,
+    locationMatch,
   };
 }
 
@@ -2654,6 +2659,7 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
     const jobProfile = buildJobMatchingProfile({
       resolvedPosition,
       resolvedLocation,
+      workMode: dbJob?.work_mode || jobData?.workMode || '',
       resolvedJdText,
       mandatorySkills: dbJob?.mandatorySkills || jobData?.mandatorySkills || [],
       preferredSkills: dbJob?.preferredSkills || jobData?.preferredSkills || [],
@@ -2718,6 +2724,7 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
         matchedSkills: scored.matchedSkills.slice(0, 8),
         missingSkills: scored.missingSkills.slice(0, 5),
         matchReasons: scored.matchReasons,
+        locationMatch: scored.locationMatch,
         alreadyInJob,
       });
     }
@@ -2900,6 +2907,7 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
       const jobProfile = buildJobMatchingProfile({
         resolvedPosition: String(job.position || '').trim(),
         resolvedLocation: String(job.location || '').trim(),
+        workMode: job.work_mode || '',
         resolvedJdText: String(job.jd_text || '').trim(),
         mandatorySkills: job.mandatorySkills || [],
         preferredSkills: job.preferredSkills || [],
@@ -2930,6 +2938,7 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
         matchedSkills: scored.matchedSkills.slice(0, 8),
         missingSkills: scored.missingSkills.slice(0, 5),
         matchReasons: scored.matchReasons,
+        locationMatch: scored.locationMatch,
         alreadyApplied,
         currentStage: appInfo?.stage || null,
         existingScore: evalScore,
@@ -2953,7 +2962,10 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
         currentTitle: cand.current_title || '',
         totalExperience: cand.relevant_experience || cand.total_experience || '',
         location: cand.location || '',
-        skills: (cand.skills || []).map((s) => s.skill).filter(Boolean).slice(0, 12),
+        skills: (cand.skills || [])
+          .map((s: any) => (typeof s === 'string' ? s : s?.skill))
+          .filter(Boolean)
+          .slice(0, 12),
       },
       totalJobsEvaluated: orgJobs.length,
       totalMatchedCount: recommendedJobs.filter((j) => j.matchScore >= 40).length,

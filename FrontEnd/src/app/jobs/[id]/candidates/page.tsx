@@ -3064,6 +3064,26 @@ export default function JobCandidatesPage() {
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
                             {rec.totalExperience && <span>Exp: <strong className="text-slate-700">{rec.totalExperience}</strong></span>}
                             {rec.location && <span>Loc: <strong className="text-slate-700">{rec.location}</strong></span>}
+                            {rec.locationMatch && rec.locationMatch.status !== 'UNKNOWN' && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                                  rec.locationMatch.status === 'MISMATCH'
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : rec.locationMatch.status === 'REMOTE'
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                                title={rec.locationMatch.reason}
+                              >
+                                {rec.locationMatch.status === 'MATCHED'
+                                  ? '✓ Location Match'
+                                  : rec.locationMatch.status === 'METRO_MATCH'
+                                  ? '✓ Regional Match'
+                                  : rec.locationMatch.status === 'REMOTE'
+                                  ? 'Remote Fit'
+                                  : 'Location Mismatch'}
+                              </span>
+                            )}
                             {(rec.currentCtc || rec.expectedCtc) && (
                               <span>CTC: <strong className="text-slate-700">{rec.currentCtc || '—'} → {rec.expectedCtc || '—'}</strong></span>
                             )}

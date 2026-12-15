@@ -209,6 +209,9 @@ export async function evaluateCandidateWithGemini(params: {
     title?: string;
     client?: string;
     company?: string;
+    location?: string;
+    workMode?: string;
+    work_mode?: string;
     jd_text?: string;
   };
   requirements: Array<{
@@ -277,6 +280,8 @@ export async function evaluateCandidateWithGemini(params: {
   const userPrompt = `JOB DESCRIPTION:
 Title: ${job.position || job.title || 'Requisition Position'}
 Client: ${job.client || job.company || 'Enterprise Client'}
+Location: ${job.location || 'Not specified'}
+Work Mode: ${job.workMode || job.work_mode || 'Not specified'}
 JD Text:
 ${(job.jd_text || '').slice(0, 6000) || '(No full JD text provided; use requirements below)'}
 

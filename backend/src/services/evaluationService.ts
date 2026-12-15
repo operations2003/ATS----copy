@@ -15,6 +15,10 @@ import {
   evaluateCandidateWithGemini,
   getConfigurableScoringWeights,
 } from './geminiEvaluationService';
+import {
+  evaluateLocationCompatibility,
+  LocationCompatibilityResult,
+} from '../utils/locationUtils';
 
 export class AiScoringFailedError extends Error {
   public readonly retryable: boolean;
@@ -74,6 +78,9 @@ export interface CandidateEvaluationPayload {
   jobId: string;
   jobTitle: string;
   jobClient: string;
+  jobLocation?: string;
+  jobWorkMode?: string;
+  locationMatch?: LocationCompatibilityResult;
   rawScore?: number;
   baseDeterministicScore?: number;
   aiSemanticAdjustment?: number;
@@ -218,7 +225,7 @@ async function getHealthyEvaluationServiceUrl(): Promise<string | null> {
  */
 export async function evaluateCandidateAgainstRequirements(
   candidate: CandidateRecord,
-  job: { id: string; position?: string; title?: string; client?: string; company?: string; jd_text?: string; normalized_jd?: any },
+  job: { id: string; position?: string; title?: string; client?: string; company?: string; location?: string; workMode?: string; work_mode?: string; jd_text?: string; normalized_jd?: any },
   requirements: Array<{
     id: string;
     requirement: string;
@@ -410,10 +417,39 @@ export async function evaluateCandidateAgainstRequirements(
   const experienceGaps = Array.from(
     new Set([...(aiEval.experienceGaps || []), ...(centralResult.experienceGaps || [])])
   );
-  const summaryText = (useAiScores && aiEval.summary) ? aiEval.summary : centralResult.summary;
-  const parameterExplanations = (useAiScores && aiEval.parameterExplanations)
-    ? aiEval.parameterExplanations
-    : centralResult.parameterExplanations;
+  const locationAnalysis = evaluateLocationCompatibility({
+    jobLocation: job.location || job.normalized_jd?.location || '',
+    workMode: job.workMode || job.work_mode || job.normalized_jd?.work_mode || '',
+    candidateLocation: candidate.location || '',
+    candidateTextFallback: candidate.rawText || candidate.summary || '',
+  });
+  if (
+    locationAnalysis.status === 'MISMATCH' &&
+    !experienceGaps.some((g) => g.toLowerCase().includes('location'))
+  ) {
+    experienceGaps.push(locationAnalysis.reason);
+  }
+
+  const baseSummaryText = (useAiScores && aiEval.summary) ? aiEval.summary : centralResult.summary;
+  const summaryText =
+    locationAnalysis.status === 'MISMATCH' &&
+    baseSummaryText &&
+    !baseSummaryText.toLowerCase().includes('location')
+      ? `${baseSummaryText} (${locationAnalysis.reason})`
+      : baseSummaryText;
+
+  const baseParamExplanations = (useAiScores && aiEval.parameterExplanations)
+    ? { ...aiEval.parameterExplanations }
+    : { ...centralResult.parameterExplanations };
+  if (locationAnalysis.status !== 'UNKNOWN' && locationAnalysis.reason) {
+    const prevRel = String(baseParamExplanations.profileRelevance || '').trim();
+    if (!prevRel.toLowerCase().includes('location') && !prevRel.toLowerCase().includes('remote')) {
+      baseParamExplanations.profileRelevance = prevRel
+        ? `${prevRel} Location analysis: ${locationAnalysis.reason}.`
+        : `Location analysis: ${locationAnalysis.reason}.`;
+    }
+  }
+  const parameterExplanations = baseParamExplanations;
 
   if (useAiScores && aiEval.modelUsed) {
     evaluator = `Gemini AI (${aiEval.modelUsed}) + Centralized Evidence Verification v${CENTRALIZED_ATS_SCORING_VERSION}`;
@@ -464,6 +500,9 @@ export async function evaluateCandidateAgainstRequirements(
     jobId: job.id,
     jobTitle: job.position || job.title || 'Job Position',
     jobClient: job.client || job.company || 'Client',
+    jobLocation: job.location || job.normalized_jd?.location || '',
+    jobWorkMode: job.workMode || job.work_mode || job.normalized_jd?.work_mode || '',
+    locationMatch: locationAnalysis,
     rawScore: finalScore,
     baseDeterministicScore: centralResult.atsScore,
     aiSemanticAdjustment: finalScore - centralResult.atsScore,
