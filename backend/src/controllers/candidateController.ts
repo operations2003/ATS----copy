@@ -64,7 +64,6 @@ import {
 import { recordActivityLog } from '../services/activityHistoryService';
 import {
   ACTIVE_RECORD_FILTER,
-  buildCandidateScopeWhere,
   canAccessCandidateRecord,
   canAccessJobRecord,
   resolveAccessScope,
@@ -606,10 +605,6 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
     try {
       const andConditions: any[] = [ACTIVE_RECORD_FILTER];
       const poolWhere: any = {};
-      const scopeWhere = buildCandidateScopeWhere(scope);
-      if (scopeWhere) {
-        andConditions.push(scopeWhere);
-      }
       if (!isSuperAdmin) {
         poolWhere.organizationId = buildOrgFilter(userOrgId);
       } else if (req.query.organizationId) {
@@ -855,7 +850,6 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
       for (const c of filePool) {
         if ((c as any).deletedAt) continue;
         if (!isSuperAdmin && (c.organizationId || 'org-tasknera') !== userOrgId) continue;
-        if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
         if (!combinedMap.has(c.id)) {
           combinedMap.set(c.id, c);
         }
@@ -866,7 +860,6 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
           for (const c of list) {
             if ((c as any).deletedAt) continue;
             if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
-            if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
             if (!combinedMap.has(c.id)) {
               combinedMap.set(c.id, c);
             }
@@ -876,7 +869,6 @@ export const getAllCandidates = async (req: AuthRequest, res: Response): Promise
         for (const c of GLOBAL_CANDIDATES.values()) {
           if ((c as any).deletedAt) continue;
           if (!isSuperAdmin && !isSameOrg(c.organizationId, userOrgId)) continue;
-          if (!scope.isAdmin && !canAccessCandidateRecord(scope, c as any)) continue;
           if (!combinedMap.has(c.id)) {
             combinedMap.set(c.id, c);
           }
@@ -1498,10 +1490,6 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
         res.status(403).json({ error: 'Forbidden: Candidate profile belongs to another organization.' });
         return;
       }
-      if (!canAccessCandidateRecord(scope, candidate as any)) {
-        res.status(403).json({ error: 'Forbidden: Candidate profile is outside your assigned records or team scope.' });
-        return;
-      }
       res.json({
         success: true,
         jobId,
@@ -1539,10 +1527,6 @@ export const getCandidateById = async (req: AuthRequest, res: Response): Promise
           const candOrg = c.organizationId || (c as any).user?.organizationId || 'org-tasknera';
           if (!isSuperAdmin && candOrg !== userOrgId) {
             res.status(403).json({ error: 'Forbidden: Candidate profile belongs to another organization.' });
-            return;
-          }
-          if (!canAccessCandidateRecord(scope, c as any)) {
-            res.status(403).json({ error: 'Forbidden: Candidate profile is outside your assigned records or team scope.' });
             return;
           }
           const record = mapDbCandidateToRecord(c, jobId);
@@ -4055,11 +4039,6 @@ export const downloadCandidateCv = async (req: AuthRequest, res: Response): Prom
 
     if (!isSuperAdmin && !isSameOrg(resolvedOrg, userOrgId)) {
       res.status(403).json({ error: 'Unauthorized: Cannot download CV from another organization' });
-      return;
-    }
-
-    if (!canAccessCandidateRecord(scope, (dbCandidate || memCandidate) as any)) {
-      res.status(403).json({ error: 'Forbidden: Candidate CV is outside your assigned records or team scope.' });
       return;
     }
 

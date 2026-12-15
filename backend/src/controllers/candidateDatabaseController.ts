@@ -27,8 +27,6 @@ import {
 import { computeRecordDiff, recordActivityLog, recordApplicationEvent } from '../services/activityHistoryService';
 import {
   ACTIVE_RECORD_FILTER,
-  canAccessCandidateRecord,
-  resolveAccessScope,
   sanitizeCandidateForCaller,
   userHasPermission,
 } from '../services/rbacService';
@@ -166,11 +164,6 @@ async function resolveAuthorizedCandidate(candidateId: string, req: AuthRequest,
   const candOrg = candidate.organizationId || 'org-tasknera';
   if (!isSuperAdminUser(req.user) && !isSameOrg(candOrg, callerOrg)) {
     res.status(403).json({ error: 'Forbidden: Candidate belongs to another organization.' });
-    return null;
-  }
-  const scope = await resolveAccessScope(req.user);
-  if (!canAccessCandidateRecord(scope, candidate)) {
-    res.status(403).json({ error: 'Forbidden: This candidate profile is outside your assigned records or team scope.' });
     return null;
   }
   return candidate;
