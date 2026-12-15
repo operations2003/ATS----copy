@@ -60,6 +60,27 @@ interface RecruiterOption {
   email: string;
 }
 
+interface RecommendedJobItem {
+  jobId: string;
+  jobCode?: string | null;
+  position: string;
+  clientId?: string | null;
+  clientName: string;
+  location?: string;
+  workMode?: string;
+  salary?: string;
+  status?: string;
+  openingsCount?: number;
+  matchScore: number;
+  recommendationTier: 'STRONG_FIT' | 'GOOD_FIT' | 'POTENTIAL_FIT';
+  matchedSkills: string[];
+  missingSkills: string[];
+  matchReasons: string[];
+  alreadyApplied?: boolean;
+  currentStage?: string | null;
+  existingScore?: number | null;
+}
+
 interface DuplicateCandidateSummary {
   id: string;
   candidateCode?: string | null;
@@ -164,6 +185,13 @@ export default function CandidateDatabasePage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Best-Fit Jobs Recommendation Modal State
+  const [jobsModalCandidate, setJobsModalCandidate] = useState<CandidateListItem | null>(null);
+  const [recommendedJobs, setRecommendedJobs] = useState<RecommendedJobItem[]>([]);
+  const [recommendedJobsLoading, setRecommendedJobsLoading] = useState(false);
+  const [recommendedJobsError, setRecommendedJobsError] = useState<string | null>(null);
+  const [evaluatingJobId, setEvaluatingJobId] = useState<string | null>(null);
 
   // Duplicate Detection & Cleanup Modal State
   const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
@@ -410,6 +438,64 @@ export default function CandidateDatabasePage() {
       setDeleteError(err?.message || 'Failed to delete candidate from database.');
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const loadRecommendedJobsForCandidate = useCallback(
+    async (candId: string) => {
+      if (!token) return;
+      setRecommendedJobsLoading(true);
+      setRecommendedJobsError(null);
+      try {
+        const res = await fetchApi<{
+          recommendedJobs?: RecommendedJobItem[];
+        }>(`/candidates/${encodeURIComponent(candId)}/recommended-jobs`, { cache: 'no-store' }, token);
+        setRecommendedJobs(Array.isArray(res?.recommendedJobs) ? res.recommendedJobs : []);
+      } catch (err: any) {
+        setRecommendedJobsError(err?.message || 'Failed to compute best-fit jobs for this candidate.');
+      } finally {
+        setRecommendedJobsLoading(false);
+      }
+    },
+    [token]
+  );
+
+  const handleOpenCandidateJobsModal = async (cand: CandidateListItem) => {
+    setJobsModalCandidate(cand);
+    setRecommendedJobs([]);
+    await loadRecommendedJobsForCandidate(cand.id);
+  };
+
+  const handleRunAiMatchForRecommendedJob = async (candidateId: string, jobId: string) => {
+    if (!token || evaluatingJobId) return;
+    setEvaluatingJobId(jobId);
+    try {
+      const res = await fetchApi<{
+        evaluation?: { atsScore?: number; score?: number };
+        score?: number;
+        atsScore?: number;
+      }>(
+        `/candidates/${encodeURIComponent(candidateId)}/match-with-job`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobId }),
+        },
+        token
+      );
+      const score = res?.evaluation?.atsScore ?? res?.evaluation?.score ?? res?.atsScore ?? res?.score ?? null;
+      setToastMsg(
+        score !== null
+          ? `AI evaluation completed (${Math.round(Number(score))}% match) & candidate linked to job.`
+          : 'Candidate evaluated & linked to job cleanly.'
+      );
+      setTimeout(() => setToastMsg(null), 4000);
+      await Promise.all([loadRecommendedJobsForCandidate(candidateId), fetchCandidates()]);
+    } catch (err: any) {
+      setToastMsg(err?.message || 'Failed to evaluate candidate against job.');
+      setTimeout(() => setToastMsg(null), 4000);
+    } finally {
+      setEvaluatingJobId(null);
     }
   };
 
@@ -1026,6 +1112,14 @@ export default function CandidateDatabasePage() {
                           >
                             View Profile
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCandidateJobsModal(cand)}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-[#3563E9] text-xs font-bold hover:bg-indigo-100 transition-colors cursor-pointer"
+                            title="Show best-fit jobs for this candidate"
+                          >
+                            Jobs
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleDownloadCv(cand)}
@@ -1902,6 +1996,215 @@ export default function CandidateDatabasePage() {
                 type="button"
                 onClick={() => setShowDuplicatesModal(false)}
                 className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Best-Fit Jobs Recommendation Modal */}
+      {jobsModalCandidate && (
+        <div
+          className="fixed inset-0 z-[330] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !evaluatingJobId) setJobsModalCandidate(null);
+          }}
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[86vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-100">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {jobsModalCandidate.candidateCode && (
+                    <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#3563E9] text-[10px] font-bold font-mono">
+                      {jobsModalCandidate.candidateCode}
+                    </span>
+                  )}
+                  <h3 className="text-base font-extrabold text-slate-900 truncate">
+                    Best-Fit Jobs for {jobsModalCandidate.name}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  {[
+                    jobsModalCandidate.currentTitle,
+                    jobsModalCandidate.totalExperience ? `${jobsModalCandidate.totalExperience} exp` : '',
+                    jobsModalCandidate.location,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'Ranked active requisitions by skill, role, experience & location fit'}
+                </p>
+                {jobsModalCandidate.skills && jobsModalCandidate.skills.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {jobsModalCandidate.skills.slice(0, 8).map((sk) => (
+                      <span
+                        key={sk}
+                        className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold"
+                      >
+                        {sk}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(evaluatingJobId)}
+                onClick={() => setJobsModalCandidate(null)}
+                className="text-slate-400 hover:text-slate-700 text-lg font-bold cursor-pointer disabled:opacity-50"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-3 bg-slate-50/40">
+              {recommendedJobsLoading ? (
+                <div className="py-12 text-center text-xs font-semibold text-slate-500">
+                  Matching candidate profile against open job requisitions...
+                </div>
+              ) : recommendedJobsError ? (
+                <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {recommendedJobsError}
+                </div>
+              ) : recommendedJobs.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500 bg-white border border-slate-200 rounded-xl">
+                  No open job requisitions found to evaluate against right now.
+                </div>
+              ) : (
+                recommendedJobs.map((job, idx) => {
+                  const isTopFit = idx === 0 && job.matchScore >= 40;
+                  const tierClass =
+                    job.recommendationTier === 'STRONG_FIT'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : job.recommendationTier === 'GOOD_FIT'
+                      ? 'bg-blue-50 text-[#3563E9] border-blue-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200';
+                  const tierLabel =
+                    job.recommendationTier === 'STRONG_FIT'
+                      ? 'Strong Fit'
+                      : job.recommendationTier === 'GOOD_FIT'
+                      ? 'Good Fit'
+                      : 'Potential Fit';
+
+                  return (
+                    <div
+                      key={job.jobId}
+                      className={`rounded-xl border p-4 bg-white transition-all space-y-3 ${
+                        isTopFit ? 'border-emerald-400 ring-1 ring-emerald-200 shadow-xs' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                            {isTopFit && (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wide">
+                                ★ Best Fit Role
+                              </span>
+                            )}
+                            {job.jobCode && (
+                              <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                {job.jobCode}
+                              </span>
+                            )}
+                            <span className="text-[11px] font-bold text-[#3563E9]">
+                              {job.clientName}
+                            </span>
+                            {job.alreadyApplied && (
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                Linked{job.currentStage ? ` · ${job.currentStage}` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <h4 className="text-sm font-extrabold text-slate-900">{job.position}</h4>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {[job.location, job.workMode, job.salary].filter(Boolean).join(' · ') || 'Standard Role Terms'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className={`px-3 py-1.5 rounded-xl border text-center ${tierClass}`}>
+                            <div className="text-base font-black leading-none">{job.matchScore}%</div>
+                            <div className="text-[9px] font-extrabold uppercase tracking-wider mt-0.5">
+                              {tierLabel}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {(job.matchedSkills.length > 0 || job.missingSkills.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {job.matchedSkills.slice(0, 6).map((sk) => (
+                            <span
+                              key={`m-${sk}`}
+                              className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold"
+                            >
+                              ✓ {sk}
+                            </span>
+                          ))}
+                          {job.missingSkills.slice(0, 4).map((sk) => (
+                            <span
+                              key={`g-${sk}`}
+                              className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-medium"
+                            >
+                              Gap: {sk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {job.matchReasons.length > 0 && (
+                        <p className="text-[11px] text-slate-600">
+                          {job.matchReasons.join(' • ')}
+                        </p>
+                      )}
+
+                      <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] text-slate-500">
+                          {job.existingScore !== null && job.existingScore !== undefined ? (
+                            <span className="font-bold text-slate-700">
+                              Saved AI Evaluation: {Math.round(job.existingScore)}%
+                            </span>
+                          ) : (
+                            <span>Not AI-evaluated for this role yet</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={
+                              job.clientId
+                                ? `/clients/${encodeURIComponent(job.clientId)}/jobs/${encodeURIComponent(job.jobId)}`
+                                : `/jobs/${encodeURIComponent(job.jobId)}`
+                            }
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold"
+                          >
+                            Open Job
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={Boolean(evaluatingJobId)}
+                            onClick={() => handleRunAiMatchForRecommendedJob(jobsModalCandidate.id, job.jobId)}
+                            className="px-3 py-1.5 rounded-lg bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {evaluatingJobId === job.jobId
+                              ? 'Evaluating...'
+                              : job.alreadyApplied
+                              ? 'Re-Run AI Match'
+                              : 'Evaluate & Link'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 px-6 py-3.5 border-t border-slate-100 bg-white">
+              <button
+                type="button"
+                disabled={Boolean(evaluatingJobId)}
+                onClick={() => setJobsModalCandidate(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
               >
                 Close
               </button>

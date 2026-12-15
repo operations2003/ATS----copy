@@ -39,6 +39,7 @@ import {
   matchCandidateWithJobController,
   getCandidateEvaluationHistoryController,
   getAvailableJobsForCandidateController,
+  getRecommendedJobsForCandidateController,
   attachCandidateToJobController,
   evaluateCandidateJobController
 } from '../controllers/evaluationController';
@@ -122,6 +123,7 @@ router.post('/batch/:batchId/retry-failed', protect, retryAllFailedInBatch);
 
 // Available jobs in organization for matching against a candidate (filtered by permissions)
 router.get('/:candidateId/available-jobs', protect, getAvailableJobsForCandidateController);
+router.get('/:candidateId/recommended-jobs', protect, requirePermission('CANDIDATES.READ'), getRecommendedJobsForCandidateController);
 
 // Attach candidate to a job (create/reuse CandidateJob)
 router.post('/:candidateId/jobs', protect, attachCandidateToJobController);

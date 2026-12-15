@@ -2309,6 +2309,243 @@ function textContainsTerm(haystackLower: string, term: string): boolean {
   return haystackLower.includes(clean);
 }
 
+const KNOWN_JOB_TERMS = [
+  'react', 'react.js', 'next.js', 'typescript', 'javascript', 'node.js', 'python', 'java', 'spring boot',
+  'golang', 'c++', '.net', 'angular', 'vue', 'tailwind', 'html', 'css', 'sql', 'postgresql', 'mysql',
+  'mongodb', 'redis', 'aws', 'azure', 'gcp', 'docker', 'kubernetes', 'ci/cd', 'terraform', 'devops',
+  'microservices', 'rest api', 'graphql', 'sap', 'sap fico', 's/4hana', 'salesforce', 'hubspot', 'zoho',
+  'crm', 'b2b sales', 'lead generation', 'cold calling', 'negotiation', 'account management',
+  'recruitment', 'talent acquisition', 'sourcing', 'screening', 'onboarding', 'hr operations', 'payroll',
+  'excel', 'accounting', 'tally', 'gst', 'gaap', 'seo', 'sem', 'digital marketing', 'figma', 'ui/ux',
+  'machine learning', 'data science', 'power bi', 'tableau', 'qa', 'testing', 'selenium', 'cypress',
+  'customer service', 'customer support', 'voice process', 'chat support', 'email support', 'email & chats',
+  'technical support', 'data management', 'bpo', 'inbound', 'outbound', 'communication', 'ticketing',
+  'servicenow', 'zendesk', 'freshdesk', 'troubleshooting', 'international voice', 'tamil', 'telugu', 'malayalam', 'hindi',
+];
+
+function buildJobMatchingProfile(input: {
+  resolvedPosition: string;
+  resolvedLocation: string;
+  resolvedJdText: string;
+  mandatorySkills?: string[];
+  preferredSkills?: string[];
+  skillsRequired?: string[];
+  requirements?: any[];
+  minExperience?: number | null;
+  maxExperience?: number | null;
+}) {
+  const rawSkillCandidates = new Set<string>();
+  const addSkillPhrase = (raw: string, mandatory: boolean) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    if ((clean.length <= 45 && !clean.includes(' ')) || clean.split(/\s+/).length <= 4) {
+      rawSkillCandidates.add(`${mandatory ? 'M:' : 'P:'}${clean}`);
+    }
+  };
+  (input.mandatorySkills || []).forEach((s: string) => addSkillPhrase(s, true));
+  (input.preferredSkills || []).forEach((s: string) => addSkillPhrase(s, false));
+  (input.skillsRequired || []).forEach((s: string) => addSkillPhrase(s, true));
+  (input.requirements || []).forEach((r: any) => {
+    const reqText = String(r?.requirement || '').trim();
+    if (reqText) addSkillPhrase(reqText, Boolean(r?.is_mandatory ?? r?.isMandatory ?? true));
+  });
+
+  const jdCombinedText = [
+    input.resolvedPosition,
+    input.resolvedJdText,
+    ...(input.requirements || []).map((r: any) => String(r?.requirement || '')),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  for (const term of KNOWN_JOB_TERMS) {
+    if (textContainsTerm(jdCombinedText, term)) {
+      rawSkillCandidates.add(`P:${term}`);
+    }
+  }
+
+  const jdSkillsMap = new Map<string, { label: string; mandatory: boolean }>();
+  for (const entry of rawSkillCandidates) {
+    const mandatory = entry.startsWith('M:');
+    const label = entry.slice(2).trim();
+    const norm = normalizeSkillToken(label);
+    if (!norm || norm.length < 2) continue;
+    const prev = jdSkillsMap.get(norm);
+    if (!prev || (mandatory && !prev.mandatory)) {
+      jdSkillsMap.set(norm, { label, mandatory });
+    }
+  }
+  const jdSkills = Array.from(jdSkillsMap.values()).slice(0, 24);
+
+  const titleKeywords = input.resolvedPosition
+    .toLowerCase()
+    .split(/[^a-z0-9+#.]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !TITLE_STOP_WORDS.has(w));
+
+  let minExpTarget: number | null =
+    typeof input.minExperience === 'number' && input.minExperience > 0 ? input.minExperience : null;
+  let maxExpTarget: number | null =
+    typeof input.maxExperience === 'number' && input.maxExperience > 0 ? input.maxExperience : null;
+  if (minExpTarget === null) {
+    const m = jdCombinedText.match(/(\d+)\s*(?:-|to)\s*(\d+)\s*(?:\+?\s*)?(?:years?|yrs?)/i) ||
+      jdCombinedText.match(/(\d+)\s*\+?\s*(?:years?|yrs?)/i);
+    if (m) {
+      minExpTarget = parseInt(m[1], 10);
+      if (m[2]) maxExpTarget = parseInt(m[2], 10);
+    }
+  }
+
+  const jobLocTokens = input.resolvedLocation
+    .toLowerCase()
+    .split(/[,/|()\s]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !['india', 'remote', 'hybrid', 'onsite', 'work', 'from', 'home'].includes(t));
+
+  return {
+    resolvedPosition: input.resolvedPosition,
+    resolvedLocation: input.resolvedLocation,
+    jdSkills,
+    titleKeywords,
+    minExpTarget,
+    maxExpTarget,
+    jobLocTokens,
+  };
+}
+
+function scoreCandidateAgainstJobProfile(
+  cand: {
+    name?: string | null;
+    current_title?: string | null;
+    current_company?: string | null;
+    location?: string | null;
+    total_experience?: string | null;
+    relevant_experience?: string | null;
+    summary?: string | null;
+    raw_text?: string | null;
+    resume_file_url?: string | null;
+    primaryResumeUrl?: string | null;
+    skills?: Array<{ skill?: string | null } | string>;
+  },
+  jobProfile: ReturnType<typeof buildJobMatchingProfile>,
+) {
+  const candSkills = (cand.skills || [])
+    .map((s) => (typeof s === 'string' ? s : String(s?.skill || '')).trim())
+    .filter(Boolean);
+  const candTitle = String(cand.current_title || '').trim();
+  const candCompany = String(cand.current_company || '').trim();
+  const candLoc = String(cand.location || '').trim();
+  const candExpStr = String(cand.relevant_experience || cand.total_experience || '').trim();
+
+  const candSearchText = [
+    candTitle,
+    candCompany,
+    candSkills.join(' '),
+    cand.summary || '',
+    (cand.raw_text || '').slice(0, 4000),
+  ]
+    .join(' \n ')
+    .toLowerCase();
+
+  // 1. Skills score (45 pts)
+  const matchedSkills: string[] = [];
+  const missingSkills: string[] = [];
+  let weightedSkillHit = 0;
+  let weightedSkillTotal = 0;
+  for (const sk of jobProfile.jdSkills) {
+    const weight = sk.mandatory ? 1.5 : 1.0;
+    weightedSkillTotal += weight;
+    const variants = expandSkillVariants(sk.label);
+    const hit =
+      candSkills.some((cs) => {
+        const csNorm = normalizeSkillToken(cs);
+        return variants.some((v) => csNorm === v || csNorm.includes(v) || v.includes(csNorm));
+      }) || variants.some((v) => textContainsTerm(candSearchText, v));
+    if (hit) {
+      matchedSkills.push(sk.label);
+      weightedSkillHit += weight;
+    } else {
+      missingSkills.push(sk.label);
+    }
+  }
+  const skillScore =
+    weightedSkillTotal > 0 ? Math.round((weightedSkillHit / weightedSkillTotal) * 45) : 18;
+
+  // 2. Role / Title alignment (30 pts)
+  let titleScore = 0;
+  const candTitleLower = candTitle.toLowerCase();
+  let titleKeywordHits = 0;
+  for (const kw of jobProfile.titleKeywords) {
+    if (textContainsTerm(candTitleLower, kw)) {
+      titleKeywordHits += 1.5;
+    } else if (textContainsTerm(candSearchText, kw)) {
+      titleKeywordHits += 0.7;
+    }
+  }
+  if (jobProfile.titleKeywords.length > 0) {
+    titleScore = Math.min(30, Math.round((titleKeywordHits / Math.max(1, jobProfile.titleKeywords.length * 1.1)) * 30));
+  } else {
+    titleScore = 15;
+  }
+
+  // 3. Experience alignment (15 pts)
+  let expScore = 8;
+  const candYears = extractYearsFloat(candExpStr || cand.total_experience);
+  if (jobProfile.minExpTarget !== null && candYears !== null) {
+    if (candYears >= jobProfile.minExpTarget && (!jobProfile.maxExpTarget || candYears <= jobProfile.maxExpTarget + 2)) {
+      expScore = 15;
+    } else if (candYears >= Math.max(0, jobProfile.minExpTarget - 1)) {
+      expScore = 11;
+    } else {
+      expScore = 4;
+    }
+  } else if (candYears !== null && candYears > 0) {
+    expScore = 12;
+  }
+
+  // 4. Location & CV availability bonus (10 pts)
+  let bonusScore = 0;
+  const candLocLower = candLoc.toLowerCase();
+  const locMatched =
+    jobProfile.jobLocTokens.length > 0 && jobProfile.jobLocTokens.some((tok) => candLocLower.includes(tok));
+  if (locMatched) bonusScore += 6;
+  else if (jobProfile.resolvedLocation.toLowerCase().includes('remote')) bonusScore += 4;
+  if (cand.resume_file_url || cand.primaryResumeUrl || (cand.raw_text && cand.raw_text.length > 80)) {
+    bonusScore += 4;
+  }
+
+  const matchScore = Math.max(0, Math.min(99, skillScore + titleScore + expScore + bonusScore));
+
+  const matchReasons: string[] = [];
+  if (matchedSkills.length > 0) {
+    matchReasons.push(`Matches ${matchedSkills.length}/${jobProfile.jdSkills.length} key skills (${matchedSkills.slice(0, 4).join(', ')})`);
+  }
+  if (titleScore >= 18 && candTitle) {
+    matchReasons.push(`Role aligns: ${candTitle}`);
+  }
+  if (candYears !== null && jobProfile.minExpTarget !== null && candYears >= jobProfile.minExpTarget) {
+    matchReasons.push(`Experience (${candExpStr || `${candYears} yrs`}) meets ${jobProfile.minExpTarget}+ yrs requirement`);
+  }
+  if (locMatched && candLoc) {
+    matchReasons.push(`Location match: ${candLoc}`);
+  }
+
+  const recommendationTier =
+    matchScore >= 75 ? 'STRONG_FIT' : matchScore >= 50 ? 'GOOD_FIT' : 'POTENTIAL_FIT';
+
+  return {
+    candSkills,
+    candTitle,
+    candCompany,
+    candLoc,
+    matchScore,
+    recommendationTier,
+    matchedSkills,
+    missingSkills,
+    matchReasons,
+  };
+}
+
 /**
  * GET /api/jobs/:jobId/recommended-candidates
  * Scans the shared organization Candidate Database and returns ranked matching recommendations for the JD.
@@ -2414,84 +2651,17 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
       if (c.job_id === jobId) alreadyLinkedIds.add(c.id);
     });
 
-    // Extract clean skill terms from Job mandatory/preferred skills & JD requirements
-    const rawSkillCandidates = new Set<string>();
-    const addSkillPhrase = (raw: string, mandatory: boolean) => {
-      const clean = String(raw || '').trim();
-      if (!clean) return;
-      if (clean.length <= 40 && !clean.includes(' ') || clean.split(/\s+/).length <= 3) {
-        rawSkillCandidates.add(`${mandatory ? 'M:' : 'P:'}${clean}`);
-      }
-    };
-    (dbJob?.mandatorySkills || jobData?.mandatorySkills || []).forEach((s: string) => addSkillPhrase(s, true));
-    (dbJob?.preferredSkills || jobData?.preferredSkills || []).forEach((s: string) => addSkillPhrase(s, false));
-    (dbJob?.skillsRequired || jobData?.skillsRequired || []).forEach((s: string) => addSkillPhrase(s, true));
-
-    // Extract meaningful technical / functional terms from requirements & JD text
-    const jdCombinedText = [
+    const jobProfile = buildJobMatchingProfile({
       resolvedPosition,
+      resolvedLocation,
       resolvedJdText,
-      ...(requirements || []).map((r: any) => String(r.requirement || '')),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    const KNOWN_JOB_TERMS = [
-      'react', 'react.js', 'next.js', 'typescript', 'javascript', 'node.js', 'python', 'java', 'spring boot',
-      'golang', 'c++', '.net', 'angular', 'vue', 'tailwind', 'html', 'css', 'sql', 'postgresql', 'mysql',
-      'mongodb', 'redis', 'aws', 'azure', 'gcp', 'docker', 'kubernetes', 'ci/cd', 'terraform', 'devops',
-      'microservices', 'rest api', 'graphql', 'sap', 'sap fico', 's/4hana', 'salesforce', 'hubspot', 'zoho',
-      'crm', 'b2b sales', 'lead generation', 'cold calling', 'negotiation', 'account management',
-      'recruitment', 'talent acquisition', 'sourcing', 'screening', 'onboarding', 'hr operations', 'payroll',
-      'excel', 'accounting', 'tally', 'gst', 'gaap', 'seo', 'sem', 'digital marketing', 'figma', 'ui/ux',
-      'machine learning', 'data science', 'power bi', 'tableau', 'qa', 'testing', 'selenium', 'cypress',
-    ];
-    for (const term of KNOWN_JOB_TERMS) {
-      if (textContainsTerm(jdCombinedText, term)) {
-        rawSkillCandidates.add(`P:${term}`);
-      }
-    }
-
-    // Deduplicate extracted skills keeping mandatory priority
-    const jdSkillsMap = new Map<string, { label: string; mandatory: boolean }>();
-    for (const entry of rawSkillCandidates) {
-      const mandatory = entry.startsWith('M:');
-      const label = entry.slice(2).trim();
-      const norm = normalizeSkillToken(label);
-      if (!norm || norm.length < 2) continue;
-      const prev = jdSkillsMap.get(norm);
-      if (!prev || (mandatory && !prev.mandatory)) {
-        jdSkillsMap.set(norm, { label, mandatory });
-      }
-    }
-    const jdSkills = Array.from(jdSkillsMap.values()).slice(0, 24);
-
-    // Role / Title keywords
-    const titleKeywords = resolvedPosition
-      .toLowerCase()
-      .split(/[^a-z0-9+#.]+/)
-      .map((w) => w.trim())
-      .filter((w) => w.length >= 2 && !TITLE_STOP_WORDS.has(w));
-
-    // Experience target
-    let minExpTarget: number | null =
-      typeof dbJob?.minExperience === 'number' && dbJob.minExperience > 0 ? dbJob.minExperience : null;
-    let maxExpTarget: number | null =
-      typeof dbJob?.maxExperience === 'number' && dbJob.maxExperience > 0 ? dbJob.maxExperience : null;
-    if (minExpTarget === null) {
-      const m = jdCombinedText.match(/(\d+)\s*(?:-|to)\s*(\d+)\s*(?:\+?\s*)?(?:years?|yrs?)/i) ||
-        jdCombinedText.match(/(\d+)\s*\+?\s*(?:years?|yrs?)/i);
-      if (m) {
-        minExpTarget = parseInt(m[1], 10);
-        if (m[2]) maxExpTarget = parseInt(m[2], 10);
-      }
-    }
-
-    const jobLocTokens = resolvedLocation
-      .toLowerCase()
-      .split(/[,/|()\s]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 3 && !['india', 'remote', 'hybrid', 'onsite', 'work', 'from', 'home'].includes(t));
+      mandatorySkills: dbJob?.mandatorySkills || jobData?.mandatorySkills || [],
+      preferredSkills: dbJob?.preferredSkills || jobData?.preferredSkills || [],
+      skillsRequired: dbJob?.skillsRequired || jobData?.skillsRequired || [],
+      requirements,
+      minExperience: dbJob?.minExperience,
+      maxExperience: dbJob?.maxExperience,
+    });
 
     const recommendations: any[] = [];
 
@@ -2506,7 +2676,6 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
       const candTitle = String(cand.current_title || '').trim();
       const candCompany = String(cand.current_company || '').trim();
       const candLoc = String(cand.location || '').trim();
-      const candExpStr = String(cand.relevant_experience || cand.total_experience || '').trim();
 
       if (search) {
         const searchHay = [
@@ -2524,102 +2693,8 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
         if (!searchHay.includes(search)) continue;
       }
 
-      const candSearchText = [
-        candTitle,
-        candCompany,
-        candSkills.join(' '),
-        cand.summary || '',
-        (cand.raw_text || '').slice(0, 4000),
-      ]
-        .join(' \n ')
-        .toLowerCase();
-
-      // 1. Skills score (45 pts)
-      const matchedSkills: string[] = [];
-      const missingSkills: string[] = [];
-      let weightedSkillHit = 0;
-      let weightedSkillTotal = 0;
-      for (const sk of jdSkills) {
-        const weight = sk.mandatory ? 1.5 : 1.0;
-        weightedSkillTotal += weight;
-        const variants = expandSkillVariants(sk.label);
-        const hit =
-          candSkills.some((cs) => {
-            const csNorm = normalizeSkillToken(cs);
-            return variants.some((v) => csNorm === v || csNorm.includes(v) || v.includes(csNorm));
-          }) || variants.some((v) => textContainsTerm(candSearchText, v));
-        if (hit) {
-          matchedSkills.push(sk.label);
-          weightedSkillHit += weight;
-        } else {
-          missingSkills.push(sk.label);
-        }
-      }
-      const skillScore =
-        weightedSkillTotal > 0 ? Math.round((weightedSkillHit / weightedSkillTotal) * 45) : 18;
-
-      // 2. Role / Title alignment (30 pts)
-      let titleScore = 0;
-      const candTitleLower = candTitle.toLowerCase();
-      let titleKeywordHits = 0;
-      for (const kw of titleKeywords) {
-        if (textContainsTerm(candTitleLower, kw)) {
-          titleKeywordHits += 1.5;
-        } else if (textContainsTerm(candSearchText, kw)) {
-          titleKeywordHits += 0.7;
-        }
-      }
-      if (titleKeywords.length > 0) {
-        titleScore = Math.min(30, Math.round((titleKeywordHits / Math.max(1, titleKeywords.length * 1.1)) * 30));
-      } else {
-        titleScore = 15;
-      }
-
-      // 3. Experience alignment (15 pts)
-      let expScore = 8;
-      const candYears = extractYearsFloat(candExpStr || cand.total_experience);
-      if (minExpTarget !== null && candYears !== null) {
-        if (candYears >= minExpTarget && (!maxExpTarget || candYears <= maxExpTarget + 2)) {
-          expScore = 15;
-        } else if (candYears >= Math.max(0, minExpTarget - 1)) {
-          expScore = 11;
-        } else {
-          expScore = 4;
-        }
-      } else if (candYears !== null && candYears > 0) {
-        expScore = 12;
-      }
-
-      // 4. Location & CV availability bonus (10 pts)
-      let bonusScore = 0;
-      const candLocLower = candLoc.toLowerCase();
-      const locMatched =
-        jobLocTokens.length > 0 && jobLocTokens.some((tok) => candLocLower.includes(tok));
-      if (locMatched) bonusScore += 6;
-      else if (resolvedLocation.toLowerCase().includes('remote')) bonusScore += 4;
-      if (cand.resume_file_url || cand.primaryResumeUrl || (cand.raw_text && cand.raw_text.length > 80)) {
-        bonusScore += 4;
-      }
-
-      const matchScore = Math.max(0, Math.min(99, skillScore + titleScore + expScore + bonusScore));
-      if (matchScore < minScore) continue;
-
-      const matchReasons: string[] = [];
-      if (matchedSkills.length > 0) {
-        matchReasons.push(`Matches ${matchedSkills.length}/${jdSkills.length} key skills (${matchedSkills.slice(0, 4).join(', ')})`);
-      }
-      if (titleScore >= 18 && candTitle) {
-        matchReasons.push(`Role aligns: ${candTitle}`);
-      }
-      if (candYears !== null && minExpTarget !== null && candYears >= minExpTarget) {
-        matchReasons.push(`Experience (${candExpStr || `${candYears} yrs`}) meets ${minExpTarget}+ yrs requirement`);
-      }
-      if (locMatched && candLoc) {
-        matchReasons.push(`Location match: ${candLoc}`);
-      }
-
-      const recommendationTier =
-        matchScore >= 75 ? 'STRONG_FIT' : matchScore >= 50 ? 'GOOD_FIT' : 'POTENTIAL_FIT';
+      const scored = scoreCandidateAgainstJobProfile(cand, jobProfile);
+      if (scored.matchScore < minScore) continue;
 
       recommendations.push({
         id: cand.id,
@@ -2635,14 +2710,14 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
         currentCtc: cand.currentCtc || '',
         expectedCtc: cand.expectedCtc || '',
         noticePeriod: cand.noticePeriod || '',
-        skills: candSkills.slice(0, 12),
+        skills: scored.candSkills.slice(0, 12),
         cvUrl: cand.primaryResumeUrl || cand.resume_file_url || null,
         hasResume: Boolean(cand.primaryResumeUrl || cand.resume_file_url || (cand.raw_text && cand.raw_text.length > 50)),
-        matchScore,
-        recommendationTier,
-        matchedSkills: matchedSkills.slice(0, 8),
-        missingSkills: missingSkills.slice(0, 5),
-        matchReasons,
+        matchScore: scored.matchScore,
+        recommendationTier: scored.recommendationTier,
+        matchedSkills: scored.matchedSkills.slice(0, 8),
+        missingSkills: scored.missingSkills.slice(0, 5),
+        matchReasons: scored.matchReasons,
         alreadyInJob,
       });
     }
@@ -2660,6 +2735,186 @@ export const getRecommendedCandidatesForJobController = async (req: AuthRequest,
   } catch (err: any) {
     console.error('[Recommended Candidates Error]:', err);
     res.status(500).json({ error: err?.message || 'Failed to compute recommended candidates' });
+  }
+};
+
+/**
+ * GET /api/candidates/:candidateId/recommended-jobs
+ * Evaluates a candidate against active organization jobs and returns ranked best-fit roles.
+ */
+export const getRecommendedJobsForCandidateController = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user?.userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const candidateId = String(req.params.candidateId || '').trim();
+    if (!candidateId) {
+      res.status(400).json({ error: 'Candidate ID is required' });
+      return;
+    }
+
+    const organizationId = req.user.organizationId || 'org-tasknera';
+    const isSuperAdmin = isSuperAdminUser(req.user);
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit ?? 50) || 50));
+    const includeInactive = String(req.query.includeInactive || 'false').toLowerCase() === 'true';
+
+    const cand = await prisma.candidate
+      .findFirst({
+        where: {
+          ...(isUuid(candidateId) ? { id: candidateId } : { candidateCode: candidateId }),
+          ...(isSuperAdmin ? {} : { organizationId: buildOrgFilter(organizationId) }),
+          AND: [ACTIVE_RECORD_FILTER],
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          candidateCode: true,
+          job_id: true,
+          name: true,
+          email: true,
+          location: true,
+          current_title: true,
+          current_company: true,
+          total_experience: true,
+          relevant_experience: true,
+          currentCtc: true,
+          expectedCtc: true,
+          noticePeriod: true,
+          summary: true,
+          raw_text: true,
+          resume_file_url: true,
+          primaryResumeUrl: true,
+          skills: { select: { skill: true } },
+        },
+      })
+      .catch(() => null);
+
+    if (!cand) {
+      res.status(404).json({ error: 'Candidate not found.' });
+      return;
+    }
+
+    if (!isSuperAdmin && !isSameOrg(cand.organizationId, organizationId)) {
+      res.status(403).json({ error: 'Unauthorized: Cannot recommend jobs for another organization candidate.' });
+      return;
+    }
+
+    const targetOrg = cand.organizationId || organizationId;
+    const [orgJobs, existingApps, existingEvals] = await Promise.all([
+      prisma.job.findMany({
+        where: {
+          ...(isSuperAdmin ? {} : { organizationId: buildOrgFilter(targetOrg) }),
+          AND: [ACTIVE_RECORD_FILTER],
+          ...(includeInactive ? {} : { status: { in: ['active', 'published', 'paused'] } }),
+        },
+        orderBy: { created_at: 'desc' },
+        take: 250,
+        include: {
+          requirements: true,
+          clientRecord: { select: { id: true, name: true } },
+        },
+      }),
+      prisma.candidateApplication
+        .findMany({
+          where: { candidate_id: cand.id, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
+          select: { job_id: true, currentStage: true, stage: true, match_score: true },
+        })
+        .catch(() => []),
+      prisma.evaluation
+        .findMany({
+          where: { candidateId: cand.id },
+          orderBy: { createdAt: 'desc' },
+          select: { jobId: true, atsScore: true, score: true },
+        })
+        .catch(() => []),
+    ]);
+
+    const appByJob = new Map<string, { stage: string; matchScore: number | null }>();
+    for (const a of existingApps) {
+      if (a?.job_id && !appByJob.has(a.job_id)) {
+        appByJob.set(a.job_id, {
+          stage: String(a.currentStage || a.stage || 'SCREENED'),
+          matchScore: typeof a.match_score === 'number' ? a.match_score : null,
+        });
+      }
+    }
+
+    const evalScoreByJob = new Map<string, number>();
+    for (const ev of existingEvals) {
+      if (ev?.jobId && !evalScoreByJob.has(ev.jobId)) {
+        const s = typeof ev.atsScore === 'number' ? ev.atsScore : ev.score;
+        if (typeof s === 'number') evalScoreByJob.set(ev.jobId, s);
+      }
+    }
+
+    const recommendedJobs = orgJobs.map((job) => {
+      const jobProfile = buildJobMatchingProfile({
+        resolvedPosition: String(job.position || '').trim(),
+        resolvedLocation: String(job.location || '').trim(),
+        resolvedJdText: String(job.jd_text || job.original_jd || '').trim(),
+        mandatorySkills: job.mandatorySkills || [],
+        preferredSkills: job.preferredSkills || [],
+        skillsRequired: job.skillsRequired || [],
+        requirements: job.requirements || [],
+        minExperience: job.minExperience,
+        maxExperience: job.maxExperience,
+      });
+
+      const scored = scoreCandidateAgainstJobProfile(cand, jobProfile);
+      const appInfo = appByJob.get(job.id);
+      const evalScore = evalScoreByJob.get(job.id) ?? appInfo?.matchScore ?? null;
+      const alreadyApplied = Boolean(appInfo || evalScore !== null || cand.job_id === job.id);
+
+      return {
+        jobId: job.id,
+        jobCode: job.jobCode || null,
+        position: job.position,
+        clientId: job.clientRecord?.id || job.clientId || null,
+        clientName: job.clientRecord?.name || job.client || 'Client',
+        location: job.location || '',
+        workMode: job.work_mode || '',
+        salary: job.salary || '',
+        status: job.status || 'active',
+        openingsCount: job.openingsCount || 1,
+        matchScore: scored.matchScore,
+        recommendationTier: scored.recommendationTier,
+        matchedSkills: scored.matchedSkills.slice(0, 8),
+        missingSkills: scored.missingSkills.slice(0, 5),
+        matchReasons: scored.matchReasons,
+        alreadyApplied,
+        currentStage: appInfo?.stage || null,
+        existingScore: evalScore,
+      };
+    });
+
+    recommendedJobs.sort((a, b) => {
+      const aActive = ['active', 'published'].includes(String(a.status).toLowerCase()) ? 1 : 0;
+      const bActive = ['active', 'published'].includes(String(b.status).toLowerCase()) ? 1 : 0;
+      if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+      if (bActive !== aActive) return bActive - aActive;
+      return b.matchedSkills.length - a.matchedSkills.length;
+    });
+
+    res.status(200).json({
+      success: true,
+      candidate: {
+        id: cand.id,
+        candidateCode: cand.candidateCode || null,
+        name: cand.name,
+        currentTitle: cand.current_title || '',
+        totalExperience: cand.relevant_experience || cand.total_experience || '',
+        location: cand.location || '',
+        skills: (cand.skills || []).map((s) => s.skill).filter(Boolean).slice(0, 12),
+      },
+      totalJobsEvaluated: orgJobs.length,
+      totalMatchedCount: recommendedJobs.filter((j) => j.matchScore >= 40).length,
+      recommendedJobs: recommendedJobs.slice(0, limit),
+    });
+  } catch (err: any) {
+    console.error('[Recommended Jobs Error]:', err);
+    res.status(500).json({ error: err?.message || 'Failed to compute recommended jobs for candidate' });
   }
 };
 
