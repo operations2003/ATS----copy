@@ -110,9 +110,26 @@ export default function CandidateDatabasePage() {
   const [jobFilter, setJobFilter] = useState('all');
   const [recruiterFilter, setRecruiterFilter] = useState('all');
 
-  // Unified Add Candidate Modal State (Manual Entry + Excel Import)
+  // Unified Add Candidate Modal State (Manual Entry + CV Auto-Extract + Excel Import)
   const [showAddModal, setShowAddModal] = useState(false);
-  const [addModalTab, setAddModalTab] = useState<'manual' | 'excel'>('manual');
+  const [addModalTab, setAddModalTab] = useState<'manual' | 'cv' | 'excel'>('manual');
+  const [cvUploadBusy, setCvUploadBusy] = useState(false);
+  const [cvUploadResults, setCvUploadResults] = useState<Array<{
+    id: string;
+    fileName: string;
+    status: 'SAVED' | 'DUPLICATE' | 'FAILED' | 'UPLOADING';
+    candidateId?: string;
+    candidateCode?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+    currentTitle?: string;
+    currentCompany?: string;
+    totalExperience?: string;
+    skills?: string[];
+    error?: string;
+  }>>([]);
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [manualCvFile, setManualCvFile] = useState<File | null>(null);
@@ -642,6 +659,99 @@ export default function CandidateDatabasePage() {
     }
   };
 
+  const handleCvFilesAutoSave = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !token) return;
+    const files = Array.from(fileList);
+    const initialItems = files.map((f, idx) => ({
+      id: `${Date.now()}-${idx}-${f.name}`,
+      fileName: f.name,
+      status: 'UPLOADING' as const,
+    }));
+    setCvUploadResults((prev) => [...initialItems, ...prev]);
+    setCvUploadBusy(true);
+
+    const backendBase = getResolvedBackendUrl();
+    let savedCount = 0;
+    let dupCount = 0;
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const itemId = initialItems[i].id;
+      const fd = new FormData();
+      fd.append('jobId', 'pool');
+      fd.append('source', 'resume_upload');
+      fd.append('files', f);
+
+      try {
+        let res = await fetch(`${backendBase}/candidates/upload`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: fd,
+        }).catch(() => null);
+
+        if (!res || res.status === 404 || res.status >= 500) {
+          const fb = await fetch('/api/candidates/upload', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: fd,
+          }).catch(() => null);
+          if (fb) res = fb;
+        }
+
+        const data = res ? await res.json().catch(() => ({})) : {};
+        if (!res || !res.ok) {
+          throw new Error(data?.error || `Upload failed (HTTP ${res?.status || 500})`);
+        }
+
+        const cand = data?.candidate || data?.candidates?.[0] || {};
+        const isDup = Boolean(data?.isDuplicate || cand?.isDuplicate || cand?.parsingStatus === 'DUPLICATE');
+        const isFail = cand?.parsingStatus === 'FAILED';
+        if (isDup) dupCount += 1;
+        else if (!isFail) savedCount += 1;
+
+        setCvUploadResults((prev) =>
+          prev.map((row) =>
+            row.id === itemId
+              ? {
+                  ...row,
+                  status: isFail ? 'FAILED' : isDup ? 'DUPLICATE' : 'SAVED',
+                  candidateId: cand.id,
+                  candidateCode: cand.candidateCode,
+                  name: cand.name,
+                  email: cand.email,
+                  phone: cand.phone,
+                  location: cand.location,
+                  currentTitle: cand.currentTitle,
+                  currentCompany: cand.currentCompany,
+                  totalExperience: cand.totalExperience,
+                  skills: Array.isArray(cand.skills) ? cand.skills : [],
+                  error: isFail ? cand.errorMessage || data.message || 'Could not extract readable text from CV.' : data.message,
+                }
+              : row
+          )
+        );
+      } catch (err: any) {
+        setCvUploadResults((prev) =>
+          prev.map((row) =>
+            row.id === itemId
+              ? { ...row, status: 'FAILED', error: err?.message || 'Failed to upload CV.' }
+              : row
+          )
+        );
+      }
+    }
+
+    setCvUploadBusy(false);
+    if (savedCount > 0 || dupCount > 0) {
+      const parts: string[] = [];
+      if (savedCount > 0) parts.push(`${savedCount} candidate(s) extracted & saved`);
+      if (dupCount > 0) parts.push(`${dupCount} duplicate matched`);
+      setToastMsg(parts.join(', '));
+      setTimeout(() => setToastMsg(null), 4500);
+    }
+    await fetchCandidates();
+  };
+
   const parsedCount = candidates.filter((c) => c.parsingStatus !== 'FAILED').length;
   const totalAppsCount = candidates.reduce((acc, c) => acc + (c.applicationsCount || 0), 0);
   const evaluatedCount = candidates.filter((c) => typeof c.matchScore === 'number').length;
@@ -960,7 +1070,7 @@ export default function CandidateDatabasePage() {
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900">Add Candidate</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Create a candidate manually (with optional resume) or import candidates from an Excel / CSV sheet.
+                  Upload a CV to auto-extract &amp; save data, enter details manually, or import from an Excel / CSV sheet.
                 </p>
               </div>
               <button
@@ -983,6 +1093,17 @@ export default function CandidateDatabasePage() {
                 }`}
               >
                 Manual Entry (+ Optional CV)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModalTab('cv')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  addModalTab === 'cv'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Upload CV (Auto-Extract)
               </button>
               <button
                 type="button"
@@ -1199,6 +1320,114 @@ export default function CandidateDatabasePage() {
                   </div>
                 </form>
               </>
+            ) : addModalTab === 'cv' ? (
+              <div className="space-y-4">
+                <label className="block border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-[#3563E9] transition-colors cursor-pointer bg-slate-50/50">
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.doc,.docx,.txt"
+                    className="hidden"
+                    disabled={cvUploadBusy}
+                    onChange={(e) => {
+                      handleCvFilesAutoSave(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="font-bold text-slate-800 text-sm">
+                    {cvUploadBusy
+                      ? 'Reading CV & Extracting Candidate Details...'
+                      : 'Click to Upload CV(s) — PDF, DOCX, DOC, TXT'}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    Automatically fetches name, contact details, experience, skills &amp; stores directly into Candidate Database.
+                  </div>
+                </label>
+
+                {cvUploadResults.length > 0 && (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto">
+                    {cvUploadResults.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.candidateCode && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#3563E9] border border-blue-200 font-mono text-[10px] font-bold">
+                                {item.candidateCode}
+                              </span>
+                            )}
+                            <span className="font-extrabold text-slate-900 truncate">
+                              {item.name || item.fileName}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                item.status === 'SAVED'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : item.status === 'DUPLICATE'
+                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  : item.status === 'FAILED'
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-blue-50 text-blue-700 border border-blue-200'
+                              }`}
+                            >
+                              {item.status === 'SAVED'
+                                ? 'Fetched & Saved'
+                                : item.status === 'DUPLICATE'
+                                ? 'Already in Database'
+                                : item.status === 'UPLOADING'
+                                ? 'Extracting...'
+                                : 'Failed'}
+                            </span>
+                          </div>
+
+                          {(item.email || item.phone || item.location || item.currentTitle || item.totalExperience) && (
+                            <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                              {item.currentTitle && (
+                                <span>
+                                  {item.currentTitle}
+                                  {item.currentCompany ? ` @ ${item.currentCompany}` : ''}
+                                </span>
+                              )}
+                              {item.totalExperience && <span>Exp: {item.totalExperience}</span>}
+                              {item.email && <span>{item.email}</span>}
+                              {item.phone && <span>{item.phone}</span>}
+                              {item.location && <span>{item.location}</span>}
+                            </div>
+                          )}
+
+                          {item.skills && item.skills.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {item.skills.slice(0, 6).map((sk) => (
+                                <span
+                                  key={sk}
+                                  className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-600"
+                                >
+                                  {sk}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {item.status === 'FAILED' && item.error && (
+                            <div className="text-[11px] text-rose-600 font-medium">{item.error}</div>
+                          )}
+                        </div>
+
+                        {item.candidateId && (
+                          <Link
+                            href={`/candidates/${encodeURIComponent(item.candidateId)}`}
+                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-[#3563E9] text-white text-[11px] font-bold shrink-0 text-center"
+                          >
+                            View Profile
+                          </Link>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="space-y-4">
                 {excelError && (
