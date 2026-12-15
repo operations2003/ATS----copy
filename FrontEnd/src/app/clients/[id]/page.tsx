@@ -171,6 +171,7 @@ export default function ClientDetailsPage() {
   const [busyJdId, setBusyJdId] = useState<string | null>(null);
   const [missingJdId, setMissingJdId] = useState<string | null>(null);
   const [uploadingJdId, setUploadingJdId] = useState<string | null>(null);
+  const [busyStatusJobId, setBusyStatusJobId] = useState<string | null>(null);
 
   // Edit Client Profile Modal
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -237,6 +238,68 @@ export default function ClientDetailsPage() {
       showToast(err?.message || 'Could not attach original JD file.');
     } finally {
       setUploadingJdId(null);
+    }
+  };
+
+  const normalizeJobStatusBucket = (status?: string | null): 'active' | 'paused' | 'closed' => {
+    const s = String(status || 'active').toLowerCase().trim();
+    if (s === 'closed' || s === 'archived') return 'closed';
+    if (s === 'paused' || s === 'hold' || s === 'on_hold') return 'paused';
+    return 'active';
+  };
+
+  const handleToggleJobStatus = async (
+    job: ClientDetailsResponse['activeJobs'][number],
+    nextStatus: 'active' | 'paused' | 'closed'
+  ) => {
+    const currentBucket = normalizeJobStatusBucket(job.status);
+    if (currentBucket === nextStatus || busyStatusJobId === job.id) return;
+
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken) {
+      showToast('Authentication required to update job status.');
+      return;
+    }
+
+    setBusyStatusJobId(job.id);
+    try {
+      await fetchApi(
+        `/api/jobs/${encodeURIComponent(job.id)}/status`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: nextStatus }),
+        },
+        authToken
+      );
+
+      setDetails((prev) => {
+        if (!prev) return prev;
+        const nextJobs = prev.activeJobs.map((item) =>
+          item.id === job.id ? { ...item, status: nextStatus } : item
+        );
+        const nextActiveCount = nextJobs.filter((item) =>
+          ['active', 'published'].includes(String(item.status || 'active').toLowerCase().trim())
+        ).length;
+        return {
+          ...prev,
+          activeJobs: nextJobs,
+          kpis: {
+            ...prev.kpis,
+            activeJobs: nextActiveCount,
+          },
+        };
+      });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('tasknera_portal_sync'));
+      }
+      const label = nextStatus === 'paused' ? 'Hold' : nextStatus === 'closed' ? 'Closed' : 'Active';
+      showToast(`Job status updated to ${label}.`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update job status.');
+    } finally {
+      setBusyStatusJobId(null);
     }
   };
 
@@ -338,7 +401,7 @@ export default function ClientDetailsPage() {
         setAvailableCandidates(
           (res?.candidates || []).map((c: any) => ({ id: c.id, name: c.name || 'Candidate', email: c.email }))
         );
-      } catch {}
+      } catch { }
     }
   };
 
@@ -556,11 +619,10 @@ export default function ClientDetailsPage() {
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id as any)}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                    activeTab === t.id
+                  className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${activeTab === t.id
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
+                    }`}
                 >
                   {t.label}
                 </button>
@@ -669,16 +731,56 @@ export default function ClientDetailsPage() {
                         className="rounded-2xl bg-white border border-slate-200 hover:border-[#3563E9] p-5 shadow-2xs cursor-pointer transition-all space-y-3"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
+                          <div className="min-w-0">
                             {job.jobCode && <span className="font-mono text-[10px] font-bold text-slate-500">{job.jobCode}</span>}
                             <h3 className="text-base font-extrabold text-slate-900">{job.position}</h3>
                             <p className="text-xs text-slate-500">
                               {[job.location, job.workMode, job.salary].filter(Boolean).join(' • ') || 'Standard Terms'}
                             </p>
                           </div>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">
-                            {job.status}
-                          </span>
+                          {(() => {
+                            const currentBucket = normalizeJobStatusBucket(job.status);
+                            const isBusy = busyStatusJobId === job.id;
+                            const statusOptions: Array<{
+                              key: 'active' | 'paused' | 'closed';
+                              label: string;
+                              activeClass: string;
+                            }> = [
+                                { key: 'active', label: 'Active', activeClass: 'bg-emerald-600 text-white shadow-2xs' },
+                                { key: 'paused', label: 'Hold', activeClass: 'bg-amber-500 text-white shadow-2xs' },
+                                { key: 'closed', label: 'Closed', activeClass: 'bg-rose-600 text-white shadow-2xs' },
+                              ];
+                            return (
+                              <div
+                                role="group"
+                                aria-label="Job status toggle"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200 shrink-0"
+                              >
+                                {statusOptions.map((opt) => {
+                                  const isSelected = currentBucket === opt.key;
+                                  return (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      disabled={isBusy}
+                                      aria-pressed={isSelected}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleToggleJobStatus(job, opt.key);
+                                      }}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide transition-all cursor-pointer disabled:opacity-60 ${isSelected
+                                          ? opt.activeClass
+                                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
+                                        }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
                         </div>
                         <div className="grid grid-cols-4 gap-1.5 text-center text-[10px]">
                           <div className="rounded-lg bg-slate-50 p-2"><strong className="block text-sm text-slate-900">{job.applicationsCount}</strong>Apps</div>
@@ -862,11 +964,10 @@ export default function ClientDetailsPage() {
                           key={chip.id}
                           type="button"
                           onClick={() => setFeedbackFilter(chip.id as any)}
-                          className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
-                            feedbackFilter === chip.id
+                          className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${feedbackFilter === chip.id
                               ? 'bg-white text-slate-900 shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                            }`}
                         >
                           {chip.label}
                         </button>
@@ -903,11 +1004,10 @@ export default function ClientDetailsPage() {
                               <span className="font-semibold text-slate-700">{fb.jobTitle}</span>
                               {fb.roundName && (
                                 <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    isScreenedEntry
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${isScreenedEntry
                                       ? 'bg-rose-50 text-rose-700 border border-rose-200'
                                       : 'bg-indigo-50 text-indigo-700'
-                                  }`}
+                                    }`}
                                 >
                                   {fb.roundName}
                                 </span>
@@ -918,11 +1018,10 @@ export default function ClientDetailsPage() {
                                 {dateStr} · {timeStr}
                               </span>
                               <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
-                                  isScreenedEntry
+                                className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${isScreenedEntry
                                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                                     : 'bg-blue-50 border-blue-200 text-[#3563E9]'
-                                }`}
+                                  }`}
                               >
                                 {fb.decision || 'REVIEWED'}
                               </span>

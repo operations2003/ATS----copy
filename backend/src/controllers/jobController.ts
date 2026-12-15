@@ -2377,9 +2377,14 @@ export const updateJob = async (
     } = req.body;
 
     // Optional Status Validation if provided
-    if (status) {
+    if (status !== undefined) {
+      const normalizedStatus = String(status).toLowerCase().trim();
+      const canonicalStatus =
+        normalizedStatus === "hold" || normalizedStatus === "on_hold"
+          ? "paused"
+          : normalizedStatus;
       const validStatuses = [...ALLOWED_JOB_STATUSES];
-      if (!validStatuses.includes(String(status).toLowerCase().trim() as any)) {
+      if (!validStatuses.includes(canonicalStatus as any)) {
         res.status(400).json({
           error: `Invalid status. Allowed values: ${validStatuses.join(", ")}`,
         });
@@ -2554,7 +2559,11 @@ export const updateJob = async (
     if (jd_file_url !== undefined)
       updateData.jd_file_url = jd_file_url ? String(jd_file_url).trim() : null;
     if (status !== undefined) {
-      const normalizedStatus = String(status).toLowerCase().trim();
+      const rawInputStatus = String(status).toLowerCase().trim();
+      const normalizedStatus =
+        rawInputStatus === "hold" || rawInputStatus === "on_hold"
+          ? "paused"
+          : rawInputStatus;
       updateData.status = normalizedStatus;
       if (normalizedStatus === "paused") {
         updateData.pausedAt = new Date();
@@ -3092,7 +3101,11 @@ export const patchJobStatusController = async (
 ): Promise<void> => {
   try {
     const jobId = String(req.params.id || "").trim();
-    const rawStatus = String(req.body?.status || "").toLowerCase().trim();
+    const rawStatusInput = String(req.body?.status || "").toLowerCase().trim();
+    const rawStatus =
+      rawStatusInput === "hold" || rawStatusInput === "on_hold"
+        ? "paused"
+        : rawStatusInput;
     if (!jobId) {
       res.status(400).json({ error: "Job ID is required." });
       return;
