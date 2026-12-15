@@ -96,7 +96,11 @@ router.put('/:jobId/requirements/:requirementId', protect, updateRequirement);
 router.delete('/:jobId/requirements/:requirementId', protect, deleteRequirement);
 router.post('/:jobId/requirements/confirm', protect, confirmRequirements);
 
-import { getCandidateEvaluation, evaluateCandidateController } from '../controllers/evaluationController';
+import {
+  getCandidateEvaluation,
+  evaluateCandidateController,
+  getRecommendedCandidatesForJobController,
+} from '../controllers/evaluationController';
 import { getCandidateDecisionIntelligenceController } from '../controllers/decisionIntelligenceController';
 
 import {
@@ -115,6 +119,7 @@ router.get('/:jobId/candidates/batch/:batchId', protect, requirePermission('CAND
 router.post('/:jobId/candidates/batch/:batchId/items/:itemId/retry', protect, requirePermission('CANDIDATES.CREATE'), retryBatchItem);
 router.post('/:jobId/candidates/batch/:batchId/retry-failed', protect, requirePermission('CANDIDATES.CREATE'), retryAllFailedInBatch);
 
+router.get('/:jobId/recommended-candidates', protect, requirePermission('CANDIDATES.READ'), getRecommendedCandidatesForJobController);
 router.get('/:jobId/candidates', protect, requirePermission('CANDIDATES.READ'), getCandidatesForJob);
 router.get('/:jobId/candidates/:candidateId/cv', protect, requirePermission('CANDIDATES.DOWNLOAD_CV'), downloadCandidateCv);
 router.get('/:jobId/candidates/:candidateId', protect, requirePermission('CANDIDATES.READ'), getCandidateById);

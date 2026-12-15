@@ -780,6 +780,18 @@ export default function JobCandidatesPage() {
   const [compareModalTab, setCompareModalTab] = useState<'compare' | 'submit'>('compare');
   const [submitFormCandidate, setSubmitFormCandidate] = useState<any | null>(null);
 
+  // Recommended Candidates from Organization Candidate Database
+  const [recommendedCandidates, setRecommendedCandidates] = useState<any[]>([]);
+  const [recommendationsLoading, setRecommendationsLoading] = useState(false);
+  const [recommendationsTotalDb, setRecommendationsTotalDb] = useState(0);
+  const [showRecommendations, setShowRecommendations] = useState(true);
+  const [recSearch, setRecSearch] = useState('');
+  const [recMinScore, setRecMinScore] = useState<number>(15);
+  const [evaluatingRecId, setEvaluatingRecId] = useState<string | null>(null);
+  const [selectedRecIds, setSelectedRecIds] = useState<string[]>([]);
+  const [bulkEvaluatingRecs, setBulkEvaluatingRecs] = useState(false);
+  const [recActionMsg, setRecActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const handleToggleSelectCandidate = (candId: string) => {
     setSelectedCandidateIds(prev =>
       prev.includes(candId) ? prev.filter(id => id !== candId) : [...prev, candId]
@@ -1494,6 +1506,145 @@ export default function JobCandidatesPage() {
   useEffect(() => {
     fetchJobAndCandidates();
   }, [fetchJobAndCandidates]);
+
+  const fetchRecommendations = useCallback(async () => {
+    if (!jobId) return;
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken) return;
+    setRecommendationsLoading(true);
+    try {
+      const qs = `?minScore=15&limit=80`;
+      let res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/recommended-candidates${qs}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => null);
+      if (!res || res.status === 404 || res.status >= 500) {
+        const fb = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/recommended-candidates${qs}`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        }).catch(() => null);
+        if (fb && fb.ok) res = fb;
+      }
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data?.recommendations)) {
+          setRecommendedCandidates(data.recommendations);
+        }
+        if (typeof data?.totalDatabaseCandidates === 'number') {
+          setRecommendationsTotalDb(data.totalDatabaseCandidates);
+        }
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setRecommendationsLoading(false);
+    }
+  }, [backendUrl, jobId, token]);
+
+  useEffect(() => {
+    fetchRecommendations();
+  }, [fetchRecommendations]);
+
+  const filteredRecommendations = useMemo(() => {
+    const q = recSearch.trim().toLowerCase();
+    return recommendedCandidates.filter((r) => {
+      if (Number(r.matchScore || 0) < recMinScore) return false;
+      if (!q) return true;
+      const hay = [
+        r.name,
+        r.candidateCode,
+        r.email,
+        r.currentTitle,
+        r.currentCompany,
+        r.location,
+        ...(Array.isArray(r.skills) ? r.skills : []),
+        ...(Array.isArray(r.matchedSkills) ? r.matchedSkills : []),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [recommendedCandidates, recMinScore, recSearch]);
+
+  const postMatchCandidateWithJob = async (candId: string, authToken: string) => {
+    let res = await fetch(`${backendUrl}/candidates/${encodeURIComponent(candId)}/match-with-job`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ jobId }),
+    }).catch(() => null);
+
+    if (!res || res.status === 404 || res.status >= 500) {
+      const fb = await fetch(`/api/candidates/${encodeURIComponent(candId)}/match-with-job`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ jobId }),
+      }).catch(() => null);
+      if (fb) res = fb;
+    }
+
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok || data.success === false) {
+      throw new Error(data?.message || data?.error || `Evaluation failed (HTTP ${res?.status || 500})`);
+    }
+    return data;
+  };
+
+  const evaluateRecommendedCandidate = async (candId: string, candName: string) => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || !jobId) return;
+    setEvaluatingRecId(candId);
+    setRecActionMsg(null);
+    try {
+      const data = await postMatchCandidateWithJob(candId, authToken);
+
+      setRecommendedCandidates((prev) => prev.filter((item) => item.id !== candId));
+      setSelectedRecIds((prev) => prev.filter((id) => id !== candId));
+      setNewlyAddedCandidateId(candId);
+      setTimeout(() => setNewlyAddedCandidateId(null), 5000);
+      setRecActionMsg({
+        type: 'success',
+        text: `Evaluated ${candName} (${Math.round(Number(data.overallScore ?? 0))}% match) and added to this JD & Screened pipeline.`,
+      });
+      await Promise.all([fetchJobAndCandidates(), fetchRecommendations()]);
+    } catch (err: any) {
+      setRecActionMsg({
+        type: 'error',
+        text: err?.message || `Unable to evaluate ${candName}.`,
+      });
+    } finally {
+      setEvaluatingRecId(null);
+    }
+  };
+
+  const handleBulkEvaluateRecommended = async () => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || selectedRecIds.length === 0) return;
+    setBulkEvaluatingRecs(true);
+    setRecActionMsg(null);
+    let successCount = 0;
+    let failCount = 0;
+    for (const cid of [...selectedRecIds]) {
+      try {
+        await postMatchCandidateWithJob(cid, authToken);
+        successCount += 1;
+        setRecommendedCandidates((prev) => prev.filter((x) => x.id !== cid));
+      } catch {
+        failCount += 1;
+      }
+    }
+    setSelectedRecIds([]);
+    setBulkEvaluatingRecs(false);
+    setRecActionMsg({
+      type: failCount > 0 && successCount === 0 ? 'error' : 'success',
+      text: `Evaluated ${successCount} recommended candidate(s)${failCount > 0 ? `, ${failCount} failed` : ''} and added to this JD.`,
+    });
+    await Promise.all([fetchJobAndCandidates(), fetchRecommendations()]);
+  };
 
   // Real-time synchronization when candidates apply via public link or in another tab
   useEffect(() => {
@@ -2498,6 +2649,17 @@ export default function JobCandidatesPage() {
                 </svg>
                 <span>Candidate Link</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setShowRecommendations((prev) => !prev)}
+                className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
+                  showRecommendations
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                    : 'bg-white/10 hover:bg-white/15 text-white border-white/15'
+                }`}
+              >
+                <span>Recommended Matches ({recommendedCandidates.length})</span>
+              </button>
               {candidates.length > 0 && (
                 <button
                   onClick={() => setShowUploadZone(prev => !prev)}
@@ -2725,6 +2887,221 @@ export default function JobCandidatesPage() {
                     </button>
                   </div>
                 )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── RECOMMENDED CANDIDATES FROM CANDIDATE DATABASE ── */}
+        {showRecommendations && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 mb-8 shadow-2xs">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900">
+                    Recommended Candidates from Database
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    {filteredRecommendations.length} Match{filteredRecommendations.length === 1 ? '' : 'es'}
+                  </span>
+                  {recommendationsTotalDb > 0 && (
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      Scanned {recommendationsTotalDb} profiles for <strong className="text-slate-700">{job?.position}</strong>
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Automatically ranked by skills, role relevance, experience, and location. Click Evaluate to score &amp; add directly into this JD.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={recSearch}
+                  onChange={(e) => setRecSearch(e.target.value)}
+                  placeholder="Filter matches by name, skill, role..."
+                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#3563E9] outline-none w-56"
+                />
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
+                  {[
+                    { min: 15, label: 'All Fits' },
+                    { min: 50, label: '≥50%' },
+                    { min: 75, label: '≥75% Strong' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.min}
+                      type="button"
+                      onClick={() => setRecMinScore(opt.min)}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                        recMinScore === opt.min
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {selectedRecIds.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkEvaluatingRecs}
+                    onClick={handleBulkEvaluateRecommended}
+                    className="px-3 py-1.5 rounded-lg bg-[#3563E9] hover:bg-[#2851D6] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {bulkEvaluatingRecs ? 'Evaluating...' : `Evaluate Selected (${selectedRecIds.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={recommendationsLoading}
+                  onClick={fetchRecommendations}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  {recommendationsLoading ? 'Matching...' : '↻ Refresh'}
+                </button>
+              </div>
+            </div>
+
+            {recActionMsg && (
+              <div
+                className={`mt-3 p-3 rounded-xl border text-xs font-semibold ${
+                  recActionMsg.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                }`}
+              >
+                {recActionMsg.text}
+              </div>
+            )}
+
+            {recommendationsLoading && recommendedCandidates.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                Matching candidates from Candidate Database against JD requirements...
+              </div>
+            ) : filteredRecommendations.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No additional matching candidates found in the database for the current filter. You can still upload CVs above or adjust the score filter.
+              </div>
+            ) : (
+              <div className="mt-4 max-h-[380px] overflow-y-auto space-y-2.5 pr-1">
+                {filteredRecommendations.map((rec) => {
+                  const score = Math.round(Number(rec.matchScore || 0));
+                  const isStrong = score >= 75;
+                  const isGood = score >= 50 && score < 75;
+                  const isChecked = selectedRecIds.includes(rec.id);
+
+                  return (
+                    <div
+                      key={rec.id}
+                      className="rounded-xl border border-slate-200/90 bg-slate-50/50 hover:bg-white p-3.5 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedRecIds((prev) =>
+                              prev.includes(rec.id) ? prev.filter((x) => x !== rec.id) : [...prev, rec.id]
+                            )
+                          }
+                          className="mt-1.5 rounded h-4 w-4 cursor-pointer"
+                        />
+                        <div
+                          className={`px-2.5 py-1.5 rounded-xl border text-center shrink-0 min-w-[68px] ${
+                            isStrong
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : isGood
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-slate-100 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <div className="text-sm font-black font-mono leading-none">{score}%</div>
+                          <div className="text-[9px] font-bold uppercase mt-0.5">
+                            {isStrong ? 'Strong' : isGood ? 'Good Fit' : 'Potential'}
+                          </div>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {rec.candidateCode && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#3563E9] border border-blue-200 font-mono text-[10px] font-bold">
+                                {rec.candidateCode}
+                              </span>
+                            )}
+                            <Link
+                              href={`/candidates/${encodeURIComponent(rec.id)}`}
+                              className="font-extrabold text-sm text-slate-900 hover:text-[#3563E9] truncate"
+                            >
+                              {rec.name}
+                            </Link>
+                            {rec.currentTitle && (
+                              <span className="text-xs font-semibold text-slate-600 truncate">
+                                • {rec.currentTitle}{rec.currentCompany ? ` @ ${rec.currentCompany}` : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                            {rec.totalExperience && <span>Exp: <strong className="text-slate-700">{rec.totalExperience}</strong></span>}
+                            {rec.location && <span>Loc: <strong className="text-slate-700">{rec.location}</strong></span>}
+                            {(rec.currentCtc || rec.expectedCtc) && (
+                              <span>CTC: <strong className="text-slate-700">{rec.currentCtc || '—'} → {rec.expectedCtc || '—'}</strong></span>
+                            )}
+                            {rec.noticePeriod && <span>Notice: <strong className="text-slate-700">{rec.noticePeriod}</strong></span>}
+                            {rec.email && <span>{rec.email}</span>}
+                            {rec.phone && <span>{rec.phone}</span>}
+                          </div>
+
+                          {(rec.matchedSkills?.length > 0 || rec.missingSkills?.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {(rec.matchedSkills || []).slice(0, 5).map((sk: string) => (
+                                <span
+                                  key={sk}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"
+                                >
+                                  ✓ {sk}
+                                </span>
+                              ))}
+                              {(rec.missingSkills || []).slice(0, 3).map((sk: string) => (
+                                <span
+                                  key={sk}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-medium"
+                                >
+                                  Missing: {sk}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {Array.isArray(rec.matchReasons) && rec.matchReasons.length > 0 && (
+                            <div className="text-[11px] text-slate-500">
+                              {rec.matchReasons.join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Link
+                          href={`/candidates/${encodeURIComponent(rec.id)}`}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700"
+                        >
+                          View Profile
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={evaluatingRecId === rec.id || bulkEvaluatingRecs}
+                          onClick={() => evaluateRecommendedCandidate(rec.id, rec.name)}
+                          className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-[#3563E9] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {evaluatingRecId === rec.id ? 'Evaluating...' : 'Evaluate & Add to JD'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
