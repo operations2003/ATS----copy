@@ -579,6 +579,7 @@ export default function ClientJobPipelinePage() {
       reason: feedbackReason.trim(),
     };
 
+    const prevOutcomes = outcomes;
     setOutcomes((prev) => [
       newOutcome,
       ...prev.filter((o) => !(o.candidateId === candidateRef.id && o.round === roundName)),
@@ -588,23 +589,33 @@ export default function ClientJobPipelinePage() {
     setFeedbackError('');
 
     if (activeToken) {
-      await fetchApi(
-        '/pipeline/outcome',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            id: `${candidateRef.id}-${roundName}`,
-            candidateId: candidateRef.id,
-            candidateName: candidateRef.name,
-            round: roundName,
-            finalRecommendation: feedbackResult,
-            outcome: feedbackResult,
-            comments: newOutcome.reason,
-            submittedAt: new Date().toISOString(),
-          }),
-        },
-        activeToken
-      ).catch(() => null);
+      try {
+        await fetchApi(
+          '/pipeline/outcome',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              id: `${candidateRef.id}-${roundName}`,
+              candidateId: candidateRef.id,
+              candidateName: candidateRef.name,
+              requisitionId: candidateRef.requisitionId || resolvedJobId,
+              role: candidateRef.role || jobTitle,
+              round: roundName,
+              finalRecommendation: feedbackResult,
+              outcome: feedbackResult,
+              comments: newOutcome.reason,
+              failureReason: feedbackResult === 'Fail' ? newOutcome.reason : '',
+              interviewer: user?.name || user?.email || 'Admin',
+              submittedAt: new Date().toISOString(),
+            }),
+          },
+          activeToken
+        );
+      } catch (err: any) {
+        setOutcomes(prevOutcomes);
+        notify(err?.message || `Failed to save ${roundName} result. Please retry.`);
+        return;
+      }
     }
 
     if (feedbackResult === 'Pass' && nextAfterPass && canManageStages) {

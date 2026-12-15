@@ -1068,12 +1068,17 @@ export const saveInterviewFeedbackController = async (req: AuthRequest, res: Res
       return;
     }
 
-    const interviewId = String(req.params.id || '');
     const body = req.body || {};
-    const outcomeId = String(body.id || `outcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const interviewId = String(req.params.id || body.interviewId || body.id || '').trim();
+    const outcomeId = String(
+      body.id ||
+        (body.candidateId && body.round
+          ? `${String(body.candidateId).trim()}-${String(body.round).trim()}`
+          : `outcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+    );
 
     const logs = await listScopedJsonStates('INTERVIEW_ENTRY', req.user);
-    const foundInterview = logs.find((l) => l.targetId === interviewId);
+    const foundInterview = interviewId ? logs.find((l) => l.targetId === interviewId) : undefined;
     const base = (foundInterview?.details || {}) as any;
 
     const outcomeEntry = {
@@ -1085,6 +1090,7 @@ export const saveInterviewFeedbackController = async (req: AuthRequest, res: Res
       role: body.role || base.role || 'Position',
       requisitionId: body.requisitionId || base.requisitionId || 'other',
       round: body.round || base.round || 'Round 1',
+      interviewer: body.interviewer || base.interviewer || req.user.name || req.user.email || 'Admin',
       when: body.when || new Date().toISOString(),
     };
 

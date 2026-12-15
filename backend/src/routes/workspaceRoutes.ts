@@ -25,6 +25,7 @@ const router = Router();
 
 router.get('/pipeline/candidates', protect, requirePermission('PIPELINE.READ'), getPipelineCandidatesController);
 router.post('/pipeline/stage', protect, requirePermission('PIPELINE.MOVE_EARLY_STAGE'), savePipelineStageController);
+router.post('/pipeline/outcome', protect, requirePermission('PIPELINE.MOVE_EARLY_STAGE'), saveInterviewFeedbackController);
 
 // Application-centric 11-stage HireIQ Pipeline routes
 router.get('/pipeline/applications', protect, requirePermission('PIPELINE.READ'), getPipelineApplicationsController);
