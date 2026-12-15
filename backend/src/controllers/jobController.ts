@@ -149,10 +149,15 @@ export const parseJobDescriptionController = async (
 
     let layoutText = "";
     let normalizedText = "";
+    let precomputedSemRes: Awaited<
+      ReturnType<typeof import("../services/jdAiService").semanticallyUnderstandJdPdf>
+    > | null = null;
 
     if (req.file) {
       fileName = req.file.originalname || "uploaded_document";
       mimeType = req.file.mimetype || "application/octet-stream";
+      const isPdfUpload =
+        mimeType === "application/pdf" || fileName.toLowerCase().endsWith(".pdf");
       console.log(
         `[JD Parsing Pipeline] Delegating file to Python Document Service: "${fileName}" (${req.file.size} bytes)`,
       );
@@ -174,10 +179,15 @@ export const parseJobDescriptionController = async (
         );
       }
 
+      const extractedCandidateText = String(
+        resolvedDoc?.normalizedText || resolvedDoc?.text || "",
+      ).trim();
+
       if (
         resolvedDoc &&
         resolvedDoc.success &&
-        (resolvedDoc.normalizedText || resolvedDoc.text)
+        extractedCandidateText.length > 0 &&
+        (!isPdfUpload || extractedCandidateText.length >= 60)
       ) {
         rawText = resolvedDoc.text;
         layoutText = resolvedDoc.layoutText || resolvedDoc.text;
@@ -185,6 +195,104 @@ export const parseJobDescriptionController = async (
         pageCount = resolvedDoc.pageCount;
         method = resolvedDoc.extractionMethod;
         ocrUsed = resolvedDoc.ocrUsed;
+      } else if (isPdfUpload && req.file.buffer && req.file.buffer.length > 0) {
+        console.log(
+          `[JD Parsing Pipeline] Text extraction yielded ${extractedCandidateText.length} chars for PDF "${fileName}". Attempting Gemini Multimodal PDF Reader...`,
+        );
+        try {
+          const { semanticallyUnderstandJdPdf } =
+            await import("../services/jdAiService");
+          const semPdf = await semanticallyUnderstandJdPdf(req.file.buffer, fileName);
+
+          const buildTextFromNormalizedJd = (nj: any): string => {
+            if (!nj || typeof nj !== "object") return "";
+            const parts: string[] = [];
+            if (nj.job_title) parts.push(`Job Title: ${nj.job_title}`);
+            if (nj.company_name) parts.push(`Company: ${nj.company_name}`);
+            if (nj.location) parts.push(`Location: ${nj.location}`);
+            if (nj.work_mode) parts.push(`Work Mode: ${nj.work_mode}`);
+            if (nj.salary) parts.push(`Salary / CTC: ${nj.salary}`);
+            if (nj.experience?.description) {
+              parts.push(`Experience: ${nj.experience.description}`);
+            } else if (nj.experience?.minimum_years != null) {
+              parts.push(
+                `Experience: ${nj.experience.minimum_years}${
+                  nj.experience.maximum_years != null ? `-${nj.experience.maximum_years}` : "+"
+                } years`,
+              );
+            }
+            if (nj.summary) parts.push(`\nJob Summary:\n${nj.summary}`);
+            if (Array.isArray(nj.mandatory_requirements) && nj.mandatory_requirements.length > 0) {
+              parts.push(
+                `\nMandatory Requirements:\n${nj.mandatory_requirements
+                  .map((r: any) => `- ${r.name}${r.description ? `: ${r.description}` : ""}`)
+                  .join("\n")}`,
+              );
+            }
+            if (Array.isArray(nj.preferred_requirements) && nj.preferred_requirements.length > 0) {
+              parts.push(
+                `\nPreferred Qualifications:\n${nj.preferred_requirements
+                  .map((r: any) => `- ${r.name}${r.description ? `: ${r.description}` : ""}`)
+                  .join("\n")}`,
+              );
+            }
+            if (Array.isArray(nj.responsibilities) && nj.responsibilities.length > 0) {
+              parts.push(
+                `\nResponsibilities:\n${nj.responsibilities.map((r: string) => `- ${r}`).join("\n")}`,
+              );
+            }
+            return parts.join("\n").trim();
+          };
+
+          const multimodalRaw = String(semPdf?.rawText || "").trim();
+          const synthesizedText = buildTextFromNormalizedJd(semPdf?.normalizedJd);
+          const resolvedPdfText =
+            multimodalRaw.length >= 25
+              ? multimodalRaw
+              : synthesizedText.length >= 20
+                ? synthesizedText
+                : extractedCandidateText;
+
+          if (resolvedPdfText && resolvedPdfText.trim().length > 0 && (semPdf?.normalizedJd || multimodalRaw.length >= 25)) {
+            rawText = resolvedPdfText;
+            layoutText = resolvedPdfText;
+            normalizedText = resolvedPdfText;
+            pageCount = resolvedDoc?.pageCount || 1;
+            method = "gemini-multimodal-pdf";
+            ocrUsed = true;
+            precomputedSemRes = semPdf;
+            console.log(
+              `[JD Parsing Pipeline] Gemini Multimodal PDF Reader succeeded for "${fileName}" (${resolvedPdfText.length} chars).`,
+            );
+          } else if (resolvedDoc && resolvedDoc.success && extractedCandidateText.length > 0) {
+            rawText = resolvedDoc.text;
+            layoutText = resolvedDoc.layoutText || resolvedDoc.text;
+            normalizedText = resolvedDoc.normalizedText || resolvedDoc.text;
+            pageCount = resolvedDoc.pageCount;
+            method = resolvedDoc.extractionMethod;
+            ocrUsed = resolvedDoc.ocrUsed;
+          } else {
+            res.status(422).json({
+              error: `Unable to extract readable text from "${fileName}": ${resolvedDoc?.error || "Document text extraction yielded insufficient characters and scanned PDF analysis could not recover text."}`,
+            });
+            return;
+          }
+        } catch (pdfFallbackErr: any) {
+          console.error("[JD Parsing Pipeline] Multimodal PDF fallback failed:", pdfFallbackErr);
+          if (resolvedDoc && resolvedDoc.success && extractedCandidateText.length > 0) {
+            rawText = resolvedDoc.text;
+            layoutText = resolvedDoc.layoutText || resolvedDoc.text;
+            normalizedText = resolvedDoc.normalizedText || resolvedDoc.text;
+            pageCount = resolvedDoc.pageCount;
+            method = resolvedDoc.extractionMethod;
+            ocrUsed = resolvedDoc.ocrUsed;
+          } else {
+            res.status(422).json({
+              error: `Unable to extract readable text from "${fileName}": ${resolvedDoc?.error || "Document extraction yielded insufficient text."}`,
+            });
+            return;
+          }
+        }
       } else {
         res.status(422).json({
           error: `Unable to extract readable text from "${fileName}": ${resolvedDoc?.error || "Document extraction yielded insufficient text."}`,
@@ -232,7 +340,9 @@ export const parseJobDescriptionController = async (
     try {
       const { semanticallyUnderstandJd } =
         await import("../services/jdAiService");
-      const semRes = await semanticallyUnderstandJd(textToParse);
+      const semRes = precomputedSemRes?.normalizedJd
+        ? precomputedSemRes
+        : await semanticallyUnderstandJd(textToParse);
 
       if (
         semRes &&

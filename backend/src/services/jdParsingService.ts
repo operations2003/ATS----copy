@@ -21,13 +21,14 @@ try {
             PDFParseClass.setWorker(pathToFileURL(resolvedWorker).href);
             break;
           }
-        } catch {}
+        } catch { }
       }
-    } catch {}
+
+    } catch { }
   } else if (typeof pkg === "function") {
     pdfParseFn = pkg;
   }
-} catch {}
+} catch { }
 import zlib from "zlib";
 import mammoth from "mammoth";
 import { createWorker } from "tesseract.js";
@@ -56,13 +57,13 @@ export interface ParsedRequirement {
   requirement: string;
   category: string;
   type:
-    | "SKILL"
-    | "HIRING_CRITERIA"
-    | "EXPERIENCE"
-    | "EDUCATION"
-    | "CERTIFICATION"
-    | "METHODOLOGY"
-    | "SOFT_SKILL";
+  | "SKILL"
+  | "HIRING_CRITERIA"
+  | "EXPERIENCE"
+  | "EDUCATION"
+  | "CERTIFICATION"
+  | "METHODOLOGY"
+  | "SOFT_SKILL";
   weight: number;
   isMandatory: boolean;
   mandatory: boolean; // Alias for backward compatibility
@@ -156,13 +157,13 @@ export interface ParsingResult {
 
 export interface JobSection {
   type:
-    | "TOP_HIRING"
-    | "SUMMARY"
-    | "RESPONSIBILITIES"
-    | "MANDATORY_SKILLS"
-    | "PREFERRED_SKILLS"
-    | "COMMERCIALS"
-    | "GENERAL";
+  | "TOP_HIRING"
+  | "SUMMARY"
+  | "RESPONSIBILITIES"
+  | "MANDATORY_SKILLS"
+  | "PREFERRED_SKILLS"
+  | "COMMERCIALS"
+  | "GENERAL";
   title: string;
   lines: string[];
   rawText: string;
@@ -268,7 +269,7 @@ export const performOcrFallback = async (buffer: Buffer): Promise<string> => {
         return ocrTexts.join("\n\n");
       } finally {
         if (worker && typeof worker.terminate === "function") {
-          await worker.terminate().catch(() => {});
+          await worker.terminate().catch(() => { });
         }
       }
     })();
@@ -345,7 +346,7 @@ export const recoverTextFromPdfStreams = (buffer: Buffer): string => {
       } catch {
         try {
           decomp = zlib.inflateRawSync(rawStream);
-        } catch {}
+        } catch { }
       }
 
       if (decomp) {
@@ -491,7 +492,7 @@ export const extractTextFromBuffer = async (
           }
         } finally {
           if (typeof parser.destroy === "function") {
-            await parser.destroy().catch(() => {});
+            await parser.destroy().catch(() => { });
           }
         }
       } else if (pdfParseFn) {
@@ -560,7 +561,7 @@ export const extractTextFromBuffer = async (
           extractedText = mammothRes.value;
           method = "mammoth-docx-fallback";
         }
-      } catch {}
+      } catch { }
     }
 
     // OCR Fallback if PDF text is still empty or scanned image PDF (< 30 characters or < 8 words)
@@ -583,7 +584,7 @@ export const extractTextFromBuffer = async (
   // B. DOCX & Word Extraction
   if (
     mimeType ===
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
     mimeType === "application/msword" ||
     lowerName.endsWith(".docx") ||
     lowerName.endsWith(".doc")
@@ -619,7 +620,7 @@ export const extractTextFromBuffer = async (
           extractedText = recoveredUtf8;
           method = "doc-binary-utf8";
         }
-      } catch {}
+      } catch { }
 
       if (!extractedText || extractedText.length < 40) {
         try {
@@ -638,7 +639,7 @@ export const extractTextFromBuffer = async (
             extractedText = recoveredUtf16;
             method = "doc-binary-utf16";
           }
-        } catch {}
+        } catch { }
       }
 
       if (!extractedText) {
@@ -649,7 +650,7 @@ export const extractTextFromBuffer = async (
             const res = await parser.getText();
             if (res && res.text) extractedText = res.text;
           }
-        } catch {}
+        } catch { }
         if (!extractedText) {
           extractedText = recoverTextFromPdfStreams(buffer);
         }
