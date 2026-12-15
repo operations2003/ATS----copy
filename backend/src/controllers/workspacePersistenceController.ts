@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { ApplicationStage } from '@prisma/client';
 import prisma from '../config/prisma';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { isUuid, isSameOrg as isSameLogicalOrg, buildOrgFilter, resolveAuditOrgId } from '../utils/orgUtils';
@@ -125,14 +126,30 @@ async function listScopedJsonStates(
 
 const mapStageToDbStage = (uiStage?: string): string => {
   const s = String(uiStage || '').toLowerCase().trim();
-  if (s === 'joined') return 'JOINED';
-  if (s === 'offered') return 'OFFERED';
-  if (s === 'selected') return 'SELECTED';
-  if (s.includes('round 3')) return 'INTERVIEW_ROUND_3';
-  if (s.includes('round 2')) return 'INTERVIEW_ROUND_2';
-  if (s.includes('round 1') || s.includes('interview')) return 'INTERVIEW_ROUND_1';
+  if (s === 'joined' || s.includes('join')) return 'JOINED';
+  if (s === 'offered' || s.includes('offer')) return 'OFFERED';
+  if (s.includes('select')) return 'SELECTED';
+  if (s.includes('round 3') || s.includes('round_3')) return 'INTERVIEW_ROUND_3';
+  if (s.includes('round 2') || s.includes('round_2')) return 'INTERVIEW_ROUND_2';
+  if (s.includes('round 1') || s.includes('round_1') || s.includes('interview')) return 'INTERVIEW_ROUND_1';
+  if (s.includes('client review') || s.includes('client_review')) return 'CLIENT_REVIEW';
+  if (s.includes('submitted')) return 'SUBMITTED_TO_CLIENT';
   if (s.includes('shortlist')) return 'SHORTLISTED';
   return 'SCREENING';
+};
+
+const mapStageToAppStage = (uiStage?: string): ApplicationStage => {
+  const s = String(uiStage || '').toLowerCase().trim();
+  if (s === 'joined' || s.includes('join')) return ApplicationStage.JOINED;
+  if (s === 'offered' || s.includes('offer')) return ApplicationStage.OFFERED;
+  if (s.includes('select')) return ApplicationStage.SELECTED;
+  if (s.includes('round 3') || s.includes('round_3')) return ApplicationStage.INTERVIEW_IN_PROGRESS;
+  if (s.includes('round 2') || s.includes('round_2')) return ApplicationStage.ROUND_2;
+  if (s.includes('round 1') || s.includes('round_1') || s.includes('interview')) return ApplicationStage.ROUND_1;
+  if (s.includes('client review') || s.includes('client_review')) return ApplicationStage.CLIENT_REVIEW;
+  if (s.includes('submitted')) return ApplicationStage.SUBMITTED_TO_CLIENT;
+  if (s.includes('shortlist')) return ApplicationStage.SHORTLISTED;
+  return ApplicationStage.SCREENING;
 };
 
 const DUMMY_PIPELINE_IDS = new Set([
@@ -181,17 +198,36 @@ const mapDbStageToUiStage = (dbStage?: string | null, _score?: number | null): s
   if (s.includes('SELECT') || s.includes('OFFER')) return 'Selected';
   if (s.includes('ROUND_3') || s.includes('ROUND 3')) return 'Round 3';
   if (s.includes('ROUND_2') || s.includes('ROUND 2')) return 'Round 2';
-  if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW' || s.includes('RECRUITER')) return 'Round 1';
-  if (s.includes('SHORTLIST')) return 'Shortlisted';
+  if (s.includes('ROUND_1') || s.includes('ROUND 1') || s.includes('INTERVIEW') || s === 'SENT_FOR_INTERVIEW' || s.includes('RECRUITER_SCREEN')) return 'Round 1';
+  if (s.includes('SHORTLIST') || s.includes('SUBMITTED') || s.includes('CLIENT_REVIEW')) return 'Shortlisted';
   return 'Screened';
 };
 
 const ADVANCED_UI_STAGES = new Set([
+  'Shortlisted',
+  'Submitted',
+  'Submitted to Client',
+  'Client Review',
   'Round 1',
   'Round 2',
   'Round 3',
   'Selected',
   'Joined',
+]);
+
+const ADVANCED_DB_STAGES = new Set([
+  'SHORTLISTED',
+  'SUBMITTED_TO_CLIENT',
+  'CLIENT_REVIEW',
+  'INTERVIEW_IN_PROGRESS',
+  'ROUND_1',
+  'ROUND_2',
+  'INTERVIEW_ROUND_1',
+  'INTERVIEW_ROUND_2',
+  'INTERVIEW_ROUND_3',
+  'SELECTED',
+  'OFFERED',
+  'JOINED',
 ]);
 
 /**
@@ -260,28 +296,44 @@ export async function syncCandidateToPipeline(params: {
       (existingForOrg?.action === 'PIPELINE_UPDATED' && existingState.movedByAdmin !== false)
   );
 
-  // Only Admin manual moves (savePipelineStageController) can advance past Screened.
-  // All automatic submissions/decisions/evaluations stay in 'Screened'.
+  // Never regress an application that already moved past Screened (e.g. Shortlisted / Submitted / Interview / Selected).
+  const existingAppStageRecord =
+    isUuid(candidateId) && isUuid(targetJobId)
+      ? await prisma.candidateApplication
+          .findUnique({
+            where: { job_id_candidate_id: { job_id: targetJobId, candidate_id: candidateId } },
+            select: { currentStage: true, stage: true },
+          })
+          .catch(() => null)
+      : null;
+  const existingAppRawStage = String(
+    existingAppStageRecord?.currentStage || existingAppStageRecord?.stage || ''
+  ).toUpperCase().trim();
+
   let nextStage = 'Screened';
   if (
     wasMovedByAdmin &&
-    (ADVANCED_UI_STAGES.has(String(existingState.stage || '')) || existingState.stage === 'Shortlisted')
+    ADVANCED_UI_STAGES.has(String(existingState.stage || ''))
   ) {
-    nextStage = existingState.stage;
+    nextStage = mapDbStageToUiStage(mapStageToDbStage(String(existingState.stage)));
+  } else if (ADVANCED_DB_STAGES.has(existingAppRawStage)) {
+    nextStage = mapDbStageToUiStage(existingAppRawStage);
   }
 
   const dbStage = mapStageToDbStage(nextStage);
   if (isUuid(candidateId) && isUuid(targetJobId)) {
+    const keepExistingStage = ADVANCED_DB_STAGES.has(existingAppRawStage);
     await prisma.candidateApplication
       .upsert({
         where: { job_id_candidate_id: { job_id: targetJobId, candidate_id: candidateId } },
         update: {
-          stage: dbStage,
+          ...(!keepExistingStage ? { stage: dbStage } : {}),
           status: normalizedDecision === 'REJECT' ? 'rejected' : 'active',
         },
         create: {
           job_id: targetJobId,
           candidate_id: candidateId,
+          currentStage: mapStageToAppStage(nextStage),
           stage: dbStage,
           status: normalizedDecision === 'REJECT' ? 'rejected' : 'active',
         },
@@ -387,8 +439,16 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
           skills: { select: { skill: true } },
           applications: {
             orderBy: { updated_at: 'desc' },
-            take: 1,
-            select: { job_id: true, stage: true, match_score: true, created_at: true, submittedAt: true },
+            take: 10,
+            select: {
+              job_id: true,
+              currentStage: true,
+              stage: true,
+              match_score: true,
+              created_at: true,
+              updated_at: true,
+              submittedAt: true,
+            },
           },
           evaluations: {
             orderBy: { createdAt: 'desc' },
@@ -435,7 +495,7 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       if (isDummyPipelineRecord(c.id, c.name)) return false;
 
       const latestEvalDecision = String(c.evaluations?.[0]?.decision || '').toUpperCase().trim();
-      const latestAppStage = String(c.applications?.[0]?.stage || '').toUpperCase().trim();
+      const latestAppStage = String(c.applications?.[0]?.currentStage || c.applications?.[0]?.stage || '').toUpperCase().trim();
       const savedState = pipelineStateByCand.get(c.id);
       const savedDecision = String(savedState?.decision || '').toUpperCase().trim();
 
@@ -450,7 +510,25 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
         savedDecision === 'SUBMIT' ||
         pipelineStateByCand.has(c.id) ||
         submissionByCand.has(c.id) ||
-        ['SCREENING', 'SHORTLISTED', 'RECRUITER_SCREEN', 'INTERVIEW_ROUND_1', 'INTERVIEW_ROUND_2', 'SELECTED', 'OFFERED', 'JOINED'].includes(latestAppStage);
+        [
+          'SCREENING',
+          'AI_SCREENING',
+          'RECRUITER_REVIEW',
+          'SHORTLISTED',
+          'SUBMITTED_TO_CLIENT',
+          'CLIENT_REVIEW',
+          'INTERVIEW_IN_PROGRESS',
+          'ROUND_1',
+          'ROUND_2',
+          'RECRUITER_SCREEN',
+          'INTERVIEW_ROUND_1',
+          'INTERVIEW_ROUND_2',
+          'INTERVIEW_ROUND_3',
+          'SELECTED',
+          'OFFERED',
+          'JOINED',
+          'ON_HOLD',
+        ].includes(latestAppStage);
 
       if (!isSubmittedOrInPipeline) return false;
       if (isSuper || scope.isAdmin) return true;
@@ -458,37 +536,57 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
     });
 
     const formatted: any[] = visibleCandidates.map((c) => {
-      const app = c.applications?.[0] || null;
       const latestEval = c.evaluations?.[0] || null;
       const savedState = pipelineStateByCand.get(c.id) || {};
       const subDetails = submissionByCand.get(c.id) || null;
-      const resolvedJobId = savedState.requisitionId || subDetails?.jobId || app?.job_id || c.job_id || 'other';
+      const fallbackApp = c.applications?.[0] || null;
+      const resolvedJobId = savedState.requisitionId || subDetails?.jobId || fallbackApp?.job_id || c.job_id || 'other';
+      const app =
+        (c.applications || []).find((a) => a.job_id === resolvedJobId) ||
+        fallbackApp;
       const jobRec = jobById.get(resolvedJobId);
       const rawScore = Number(
         latestEval?.atsScore ?? latestEval?.score ?? app?.match_score ?? subDetails?.atsScore ?? savedState.score ?? 0
       );
       const score = Number.isFinite(rawScore) ? Math.round(rawScore) : 0;
 
-      // Never auto-advance stages from hiring activities, interviews, scores, or submissions;
-      // only explicit Admin moves saved via savePipelineStageController (PIPELINE_UPDATED / movedByAdmin) move ahead.
       const savedAction = pipelineActionByCand.get(c.id) || '';
       const isAdminMoved = Boolean(
         savedState.movedByAdmin === true ||
           (savedAction === 'PIPELINE_UPDATED' && savedState.movedByAdmin !== false)
       );
       const rawSavedStage = isAdminMoved ? String(savedState.stage || '').trim() : '';
-      const uiStage =
-        !rawSavedStage || rawSavedStage === 'Screening' || rawSavedStage === 'Sourced'
-          ? 'Screened'
-          : rawSavedStage === 'Round 1 Phase' || rawSavedStage === 'Recruiter Name' || rawSavedStage === 'Recruiter Screen'
-            ? 'Round 1'
-            : rawSavedStage === 'Round 2 Phase'
-              ? 'Round 2'
-              : rawSavedStage === 'Round 3 Phase'
-                ? 'Round 3'
-                : rawSavedStage === 'Offered'
-                  ? 'Selected'
-                  : rawSavedStage;
+      const appRawStage = String(app?.currentStage || app?.stage || '').toUpperCase().trim();
+      const auditUpdatedMs = savedState.updatedAt
+        ? new Date(savedState.updatedAt).getTime()
+        : pipelineLogDateByCand.get(c.id)?.getTime() || 0;
+      const appUpdatedMs = app?.updated_at ? new Date(app.updated_at).getTime() : 0;
+
+      let resolvedUiStage = 'Screened';
+      if (ADVANCED_DB_STAGES.has(appRawStage) && (!rawSavedStage || appUpdatedMs >= auditUpdatedMs)) {
+        resolvedUiStage = mapDbStageToUiStage(appRawStage);
+      } else if (rawSavedStage) {
+        resolvedUiStage =
+          rawSavedStage === 'Screening' || rawSavedStage === 'Sourced'
+            ? 'Screened'
+            : rawSavedStage === 'Round 1 Phase' || rawSavedStage === 'Recruiter Name' || rawSavedStage === 'Recruiter Screen'
+              ? 'Round 1'
+              : rawSavedStage === 'Round 2 Phase'
+                ? 'Round 2'
+                : rawSavedStage === 'Round 3 Phase'
+                  ? 'Round 3'
+                  : rawSavedStage === 'Offered'
+                    ? 'Selected'
+                    : ADVANCED_UI_STAGES.has(rawSavedStage)
+                      ? mapDbStageToUiStage(mapStageToDbStage(rawSavedStage))
+                      : rawSavedStage;
+      } else if (ADVANCED_DB_STAGES.has(appRawStage)) {
+        resolvedUiStage = mapDbStageToUiStage(appRawStage);
+      } else if (subDetails) {
+        // Explicit client submission without earlier stage record -> Shortlisted column
+        resolvedUiStage = 'Shortlisted';
+      }
+      const uiStage = resolvedUiStage;
 
       const decisionRaw = String(
         savedState.decision || latestEval?.decision || (subDetails ? 'SUBMIT' : '')
@@ -605,13 +703,36 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
 
     const targetJobId = isUuid(requisitionId) ? requisitionId : undefined;
     const dbStage = mapStageToDbStage(stage);
+    const appStage = mapStageToAppStage(stage);
+    const stageTimestamp = new Date();
 
     if (isUuid(candidateId) && targetJobId) {
       await prisma.candidateApplication
         .upsert({
           where: { job_id_candidate_id: { job_id: targetJobId, candidate_id: candidateId } },
-          update: { stage: dbStage, status: 'active' },
-          create: { job_id: targetJobId, candidate_id: candidateId, stage: dbStage, status: 'active' },
+          update: {
+            currentStage: appStage,
+            stage: dbStage,
+            stageEnteredAt: stageTimestamp,
+            updated_at: stageTimestamp,
+            status: 'active',
+            ...(appStage === ApplicationStage.SHORTLISTED ? { shortlistedAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.SUBMITTED_TO_CLIENT ? { submittedAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.OFFERED ? { offeredAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.JOINED ? { joinedAt: stageTimestamp } : {}),
+          },
+          create: {
+            job_id: targetJobId,
+            candidate_id: candidateId,
+            currentStage: appStage,
+            stage: dbStage,
+            stageEnteredAt: stageTimestamp,
+            status: 'active',
+            ...(appStage === ApplicationStage.SHORTLISTED ? { shortlistedAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.SUBMITTED_TO_CLIENT ? { submittedAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.OFFERED ? { offeredAt: stageTimestamp } : {}),
+            ...(appStage === ApplicationStage.JOINED ? { joinedAt: stageTimestamp } : {}),
+          },
         })
         .catch(() => null);
 

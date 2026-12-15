@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import Header from '@/components/Header';
@@ -121,10 +121,18 @@ interface RoundOutcomeRecord {
 
 const normalizeBoardStage = (rawStage?: string): JobPipelineStage => {
   const s = String(rawStage || '').trim().toLowerCase();
-  if (s === 'shortlisted' || s.includes('shortlist')) return 'Shortlisted';
-  if (s.includes('round 1') || s === 'round1' || s === 'recruiter name' || s === 'recruiter screen') return 'Round 1';
-  if (s.includes('round 2') || s === 'round2') return 'Round 2';
-  if (s.includes('round 3') || s === 'round3') return 'Round 3';
+  if (
+    s === 'shortlisted' ||
+    s.includes('shortlist') ||
+    s.includes('submitted') ||
+    s.includes('client_review') ||
+    s.includes('client review')
+  ) {
+    return 'Shortlisted';
+  }
+  if (s.includes('round 1') || s.includes('round_1') || s === 'round1' || s === 'recruiter name' || s === 'recruiter screen') return 'Round 1';
+  if (s.includes('round 2') || s.includes('round_2') || s === 'round2') return 'Round 2';
+  if (s.includes('round 3') || s.includes('round_3') || s === 'round3') return 'Round 3';
   if (s.includes('select') || s === 'offered' || s.includes('offer')) return 'Selected';
   if (s.includes('join') || s.includes('hired')) return 'Joined';
   return 'Screened';
@@ -179,6 +187,9 @@ export default function ClientJobPipelinePage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const hasLoadedOnceRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const lastSelfSyncAtRef = useRef(0);
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [draggedCandidateId, setDraggedCandidateId] = useState<string | null>(null);
@@ -229,14 +240,17 @@ export default function ClientJobPipelinePage() {
     setTimeout(() => setToastMsg(null), 3500);
   }, []);
 
-  const loadBoardData = useCallback(async () => {
+  const loadBoardData = useCallback(async (opts?: { silent?: boolean }) => {
     const activeToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     if (!activeToken || !clientId || !jdId) {
       setIsLoading(false);
       return;
     }
 
-    setIsLoading(true);
+    const seq = ++loadSeqRef.current;
+    if (!hasLoadedOnceRef.current && !opts?.silent) {
+      setIsLoading(true);
+    }
     setError(null);
     try {
       const [portalsRes, pipeRes, jdCandsRes, allJobsRes] = await Promise.all([
@@ -253,6 +267,8 @@ export default function ClientJobPipelinePage() {
         ).catch(() => null),
         fetchApi<{ jobs?: any[] }>('/api/jobs', { cache: 'no-store' }, activeToken).catch(() => null),
       ]);
+
+      if (seq !== loadSeqRef.current) return;
 
       const portals = Array.isArray(portalsRes?.clientPortals) ? portalsRes.clientPortals : [];
       const sysJob = (Array.isArray(allJobsRes?.jobs) ? allJobsRes.jobs : []).find(
@@ -351,7 +367,9 @@ export default function ClientJobPipelinePage() {
           name: String(jc.name || 'Candidate'),
           role: targetTitle,
           score: Number.isFinite(Number(jc.atsScore)) ? Math.round(Number(jc.atsScore)) : 0,
-          stage: jc.workflowStatus === 'SELECTED' ? 'Selected' : 'Screened',
+          stage: normalizeBoardStage(
+            jc.currentStage || jc.stage || (jc.workflowStatus === 'SELECTED' ? 'Selected' : 'Screened')
+          ),
           requisitionId: targetJobUuid,
           requisitionTitle: targetTitle,
           clientName: targetClient,
@@ -376,18 +394,26 @@ export default function ClientJobPipelinePage() {
           reason: o.comments || o.feedback || '',
         }));
       setOutcomes(loadedOutcomes);
+      hasLoadedOnceRef.current = true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to load pipeline board.');
+      if (seq === loadSeqRef.current && !hasLoadedOnceRef.current) {
+        setError(err?.message || 'Failed to load pipeline board.');
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [clientId, jdId, token]);
 
   useEffect(() => {
     if (!authLoading) {
-      loadBoardData();
+      void loadBoardData();
     }
-    const onSync = () => loadBoardData();
+    const onSync = () => {
+      if (Date.now() - lastSelfSyncAtRef.current < 1500) return;
+      void loadBoardData({ silent: true });
+    };
     window.addEventListener('tasknera_pipeline_sync', onSync);
     window.addEventListener('tasknera_portal_sync', onSync);
     return () => {
@@ -465,12 +491,13 @@ export default function ClientJobPipelinePage() {
           : `Moved ${candidate.name} to ${nextStage}`
       );
       if (typeof window !== 'undefined') {
+        lastSelfSyncAtRef.current = Date.now();
         window.dispatchEvent(new CustomEvent('tasknera_pipeline_sync'));
         window.dispatchEvent(new CustomEvent('tasknera_portal_sync'));
       }
     } catch (err: any) {
       notify(err?.message || 'Failed to save stage update.');
-      await loadBoardData();
+      await loadBoardData({ silent: true });
     }
   };
 
@@ -707,6 +734,7 @@ export default function ClientJobPipelinePage() {
       setRoundsModalOpen(false);
       notify(`Updated active pipeline rounds (${draftEnabledRounds.length > 0 ? draftEnabledRounds.join(', ') : 'No Interview Rounds'})`);
       if (typeof window !== 'undefined') {
+        lastSelfSyncAtRef.current = Date.now();
         window.dispatchEvent(new CustomEvent('tasknera_portal_sync'));
       }
     } catch (err: any) {
@@ -809,7 +837,7 @@ export default function ClientJobPipelinePage() {
             </Link>
             <button
               type="button"
-              onClick={loadBoardData}
+              onClick={() => void loadBoardData({ silent: true })}
               className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
             >
               ↻ Refresh
