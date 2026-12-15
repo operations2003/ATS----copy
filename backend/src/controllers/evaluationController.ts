@@ -2760,7 +2760,7 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
     const limit = Math.max(1, Math.min(100, Number(req.query.limit ?? 50) || 50));
     const includeInactive = String(req.query.includeInactive || 'false').toLowerCase() === 'true';
 
-    const cand = await prisma.candidate
+    let cand: any = await prisma.candidate
       .findFirst({
         where: {
           ...(isUuid(candidateId) ? { id: candidateId } : { candidateCode: candidateId }),
@@ -2792,6 +2792,33 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
       .catch(() => null);
 
     if (!cand) {
+      const memCand = await findCandidateRecord(candidateId, '', isSuperAdmin ? undefined : organizationId).catch(() => null);
+      if (memCand) {
+        cand = {
+          id: memCand.id,
+          organizationId: memCand.organizationId || organizationId,
+          candidateCode: (memCand as any).candidateCode || null,
+          job_id: memCand.jobId || null,
+          name: memCand.name,
+          email: memCand.email || '',
+          location: memCand.location || '',
+          current_title: memCand.currentTitle || '',
+          current_company: memCand.currentCompany || '',
+          total_experience: memCand.totalExperience || '',
+          relevant_experience: memCand.relevantExperience || '',
+          currentCtc: memCand.currentCtc || '',
+          expectedCtc: memCand.expectedCtc || '',
+          noticePeriod: memCand.noticePeriod || '',
+          summary: memCand.summary || '',
+          raw_text: memCand.rawText || '',
+          resume_file_url: memCand.fileName || null,
+          primaryResumeUrl: memCand.fileName || null,
+          skills: Array.isArray(memCand.skills) ? memCand.skills.map((s: string) => ({ skill: s })) : [],
+        };
+      }
+    }
+
+    if (!cand) {
       res.status(404).json({ error: 'Candidate not found.' });
       return;
     }
@@ -2811,24 +2838,44 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
         },
         orderBy: { created_at: 'desc' },
         take: 250,
-        include: {
-          requirements: true,
+        select: {
+          id: true,
+          jobCode: true,
+          position: true,
+          client: true,
+          clientId: true,
+          location: true,
+          work_mode: true,
+          salary: true,
+          status: true,
+          openingsCount: true,
+          mandatorySkills: true,
+          preferredSkills: true,
+          skillsRequired: true,
+          jd_text: true,
+          minExperience: true,
+          maxExperience: true,
+          requirements: { select: { requirement: true, is_mandatory: true } },
           clientRecord: { select: { id: true, name: true } },
         },
       }),
-      prisma.candidateApplication
-        .findMany({
-          where: { candidate_id: cand.id, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
-          select: { job_id: true, currentStage: true, stage: true, match_score: true },
-        })
-        .catch(() => []),
-      prisma.evaluation
-        .findMany({
-          where: { candidateId: cand.id },
-          orderBy: { createdAt: 'desc' },
-          select: { jobId: true, atsScore: true, score: true },
-        })
-        .catch(() => []),
+      isUuid(cand.id)
+        ? prisma.candidateApplication
+            .findMany({
+              where: { candidate_id: cand.id, AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } },
+              select: { job_id: true, currentStage: true, stage: true, match_score: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      isUuid(cand.id)
+        ? prisma.evaluation
+            .findMany({
+              where: { candidateId: cand.id },
+              orderBy: { createdAt: 'desc' },
+              select: { jobId: true, atsScore: true, score: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     const appByJob = new Map<string, { stage: string; matchScore: number | null }>();
@@ -2853,7 +2900,7 @@ export const getRecommendedJobsForCandidateController = async (req: AuthRequest,
       const jobProfile = buildJobMatchingProfile({
         resolvedPosition: String(job.position || '').trim(),
         resolvedLocation: String(job.location || '').trim(),
-        resolvedJdText: String(job.jd_text || job.original_jd || '').trim(),
+        resolvedJdText: String(job.jd_text || '').trim(),
         mandatorySkills: job.mandatorySkills || [],
         preferredSkills: job.preferredSkills || [],
         skillsRequired: job.skillsRequired || [],

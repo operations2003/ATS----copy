@@ -783,6 +783,7 @@ export default function JobCandidatesPage() {
   // Recommended Candidates from Organization Candidate Database
   const [recommendedCandidates, setRecommendedCandidates] = useState<any[]>([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
+  const [recommendationsError, setRecommendationsError] = useState<string | null>(null);
   const [recommendationsTotalDb, setRecommendationsTotalDb] = useState(0);
   const [showRecommendations, setShowRecommendations] = useState(true);
   const [recSearch, setRecSearch] = useState('');
@@ -1512,16 +1513,17 @@ export default function JobCandidatesPage() {
     const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
     if (!authToken) return;
     setRecommendationsLoading(true);
+    setRecommendationsError(null);
     try {
       const qs = `?minScore=15&limit=80`;
       let res = await fetch(`${backendUrl}/jobs/${encodeURIComponent(jobId)}/recommended-candidates${qs}`, {
         headers: { Authorization: `Bearer ${authToken}` },
       }).catch(() => null);
-      if (!res || res.status === 404 || res.status >= 500) {
+      if ((!res || res.status === 404 || res.status >= 500) && backendUrl !== '/api') {
         const fb = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/recommended-candidates${qs}`, {
           headers: { Authorization: `Bearer ${authToken}` },
         }).catch(() => null);
-        if (fb && fb.ok) res = fb;
+        if (fb) res = fb;
       }
       if (res && res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -1531,9 +1533,12 @@ export default function JobCandidatesPage() {
         if (typeof data?.totalDatabaseCandidates === 'number') {
           setRecommendationsTotalDb(data.totalDatabaseCandidates);
         }
+      } else {
+        const errData = res ? await res.json().catch(() => ({})) : {};
+        setRecommendationsError(errData?.error || errData?.message || `Unable to load recommendations (HTTP ${res?.status || 503}).`);
       }
-    } catch {
-      // Non-fatal
+    } catch (err: any) {
+      setRecommendationsError(err?.message || 'Unable to reach recommendation service.');
     } finally {
       setRecommendationsLoading(false);
     }
@@ -2973,6 +2978,19 @@ export default function JobCandidatesPage() {
                 }`}
               >
                 {recActionMsg.text}
+              </div>
+            )}
+
+            {recommendationsError && (
+              <div className="mt-3 p-3 rounded-xl border bg-rose-50 border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-3">
+                <span>{recommendationsError}</span>
+                <button
+                  type="button"
+                  onClick={fetchRecommendations}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold hover:bg-rose-100 cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
               </div>
             )}
 

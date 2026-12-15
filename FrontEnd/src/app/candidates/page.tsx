@@ -443,13 +443,18 @@ export default function CandidateDatabasePage() {
 
   const loadRecommendedJobsForCandidate = useCallback(
     async (candId: string) => {
-      if (!token) return;
+      const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+      if (!authToken) {
+        setRecommendedJobsError('Authentication session missing. Please sign in again.');
+        setRecommendedJobsLoading(false);
+        return;
+      }
       setRecommendedJobsLoading(true);
       setRecommendedJobsError(null);
       try {
         const res = await fetchApi<{
           recommendedJobs?: RecommendedJobItem[];
-        }>(`/candidates/${encodeURIComponent(candId)}/recommended-jobs`, { cache: 'no-store' }, token);
+        }>(`/candidates/${encodeURIComponent(candId)}/recommended-jobs?limit=80`, { cache: 'no-store' }, authToken);
         setRecommendedJobs(Array.isArray(res?.recommendedJobs) ? res.recommendedJobs : []);
       } catch (err: any) {
         setRecommendedJobsError(err?.message || 'Failed to compute best-fit jobs for this candidate.');
@@ -467,7 +472,8 @@ export default function CandidateDatabasePage() {
   };
 
   const handleRunAiMatchForRecommendedJob = async (candidateId: string, jobId: string) => {
-    if (!token || evaluatingJobId) return;
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('tasknera_token') : null);
+    if (!authToken || evaluatingJobId) return;
     setEvaluatingJobId(jobId);
     try {
       const res = await fetchApi<{
@@ -481,7 +487,7 @@ export default function CandidateDatabasePage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobId }),
         },
-        token
+        authToken
       );
       const score = res?.evaluation?.atsScore ?? res?.evaluation?.score ?? res?.atsScore ?? res?.score ?? null;
       setToastMsg(
