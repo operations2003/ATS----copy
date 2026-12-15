@@ -412,61 +412,82 @@ export const getPipelineCandidatesController = async (req: AuthRequest, res: Res
       }
     }
 
-    const [jobs, candidates, pipelineLogs, interviewLogs, outcomeLogs, submissionDetailLogs] = await Promise.all([
+    const [jobs, pipelineLogs, interviewLogs, outcomeLogs, submissionDetailLogs] = await Promise.all([
       prisma.job.findMany({
         where: jobWhere,
         orderBy: { created_at: 'desc' },
         select: { id: true, position: true, client: true, organizationId: true },
-      }),
-      prisma.candidate.findMany({
-        where: candWhere,
-        take: 500,
-        orderBy: { created_at: 'desc' },
-        select: {
-          id: true,
-          job_id: true,
-          organizationId: true,
-          name: true,
-          email: true,
-          phone: true,
-          location: true,
-          total_experience: true,
-          current_title: true,
-          resume_file_url: true,
-          created_by: true,
-          created_at: true,
-          user: { select: { id: true, name: true, email: true, role: true } },
-          skills: { select: { skill: true } },
-          applications: {
-            orderBy: { updated_at: 'desc' },
-            take: 10,
-            select: {
-              job_id: true,
-              currentStage: true,
-              stage: true,
-              match_score: true,
-              created_at: true,
-              updated_at: true,
-              submittedAt: true,
-            },
-          },
-          evaluations: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-            select: { atsScore: true, score: true, decision: true },
-          },
-          hiringActivities: {
-            orderBy: { createdAt: 'desc' },
-            take: 10,
-            select: { id: true, status: true, interviewRound: true, feedback: true, createdAt: true },
-          },
-        },
       }),
       listScopedJsonStates('PIPELINE_CANDIDATE_STATE', req.user),
       listScopedJsonStates('INTERVIEW_ENTRY', req.user),
       listScopedJsonStates('INTERVIEW_OUTCOME', req.user),
       listScopedJsonStates('CANDIDATE_SUBMISSION_DETAILS', req.user),
     ]);
+
+    const pipelineLogCandIds = new Set<string>();
+    for (const log of pipelineLogs) {
+      const d = (log.details || {}) as any;
+      const key = String(d.candidateId || log.targetId || '').trim();
+      if (isUuid(key)) pipelineLogCandIds.add(key);
+    }
+    for (const log of submissionDetailLogs) {
+      const d = (log.details || {}) as any;
+      const key = String(d.candidateId || '').trim();
+      if (isUuid(key)) pipelineLogCandIds.add(key);
+    }
+
+    candWhere.AND.push({
+      OR: [
+        { applications: { some: { AND: [ACTIVE_RECORD_FILTER], status: { not: 'archived_orphan' } } } },
+        { evaluations: { some: { decision: { in: ['SUBMIT', 'ACCEPT'] } } } },
+        ...(pipelineLogCandIds.size > 0 ? [{ id: { in: Array.from(pipelineLogCandIds) } }] : []),
+      ],
+    });
+
+    const candidates = await prisma.candidate.findMany({
+      where: candWhere,
+      take: 2000,
+      orderBy: { created_at: 'desc' },
+      select: {
+        id: true,
+        job_id: true,
+        organizationId: true,
+        name: true,
+        email: true,
+        phone: true,
+        location: true,
+        total_experience: true,
+        current_title: true,
+        resume_file_url: true,
+        created_by: true,
+        created_at: true,
+        user: { select: { id: true, name: true, email: true, role: true } },
+        skills: { select: { skill: true } },
+        applications: {
+          orderBy: { updated_at: 'desc' },
+          take: 10,
+          select: {
+            job_id: true,
+            currentStage: true,
+            stage: true,
+            match_score: true,
+            created_at: true,
+            updated_at: true,
+            submittedAt: true,
+          },
+        },
+        evaluations: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { atsScore: true, score: true, decision: true },
+        },
+        hiringActivities: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: { id: true, status: true, interviewRound: true, feedback: true, createdAt: true },
+        },
+      },
+    });
 
     const jobById = new Map(jobs.map((j) => [j.id, j]));
     const pipelineStateByCand = new Map<string, any>();

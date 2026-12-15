@@ -1694,6 +1694,7 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
               take: 1,
             },
             applications: {
+              ...(resolvedJobId && isUuid(resolvedJobId) ? { where: { job_id: resolvedJobId } } : {}),
               orderBy: { updated_at: 'desc' },
               take: 1,
             },
@@ -1762,7 +1763,12 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
       }
       return keys;
     };
-    const upsertCandEntry = (cand: any, appStage: string | null, appScore: number | null) => {
+    const upsertCandEntry = (
+      cand: any,
+      appStage: string | null,
+      appScore: number | null,
+      appCurrentStage?: string | null
+    ) => {
       if (!cand || !cand.id) return;
       const keys = getCandKeys(cand);
       let existingId: string | undefined;
@@ -1779,12 +1785,18 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
           ...prev,
           ...cand,
           appStage: prev.appStage || appStage,
+          appCurrentStage: prev.appCurrentStage || appCurrentStage || null,
           appScore: prev.appScore ?? appScore,
         };
         candMap.set(existingId, merged);
         for (const k of keys) dedupKeyToId.set(k, existingId);
       } else {
-        candMap.set(cand.id, { ...cand, appStage, appScore });
+        candMap.set(cand.id, {
+          ...cand,
+          appStage,
+          appCurrentStage: appCurrentStage || null,
+          appScore,
+        });
         for (const k of keys) dedupKeyToId.set(k, cand.id);
       }
     };
@@ -1794,20 +1806,22 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
         upsertCandEntry(
           ev.candidate,
           ev.candidate.applications?.[0]?.stage || null,
-          ev.atsScore ?? ev.score ?? null
+          ev.atsScore ?? ev.score ?? null,
+          ev.candidate.applications?.[0]?.currentStage || null
         );
       }
     }
     for (const app of applications) {
       if (app.candidate) {
-        upsertCandEntry(app.candidate, app.stage, app.match_score ?? null);
+        upsertCandEntry(app.candidate, app.stage, app.match_score ?? null, app.currentStage || null);
       }
     }
     for (const cand of directCandidates) {
       upsertCandEntry(
         cand,
         cand.applications?.[0]?.stage || null,
-        cand.applications?.[0]?.match_score ?? null
+        cand.applications?.[0]?.match_score ?? null,
+        cand.applications?.[0]?.currentStage || null
       );
     }
 
@@ -1873,6 +1887,8 @@ export const getClientJdCandidates = async (req: AuthRequest, res: Response): Pr
           role: c.user?.role || 'MEMBER',
         },
         uploadedAt: c.created_at ? c.created_at.toISOString() : new Date().toISOString(),
+        stage: c.appStage || null,
+        currentStage: c.appCurrentStage || c.appStage || null,
         workflowStatus,
         interviewRound: latestAct?.interviewRound || null,
         interviewDate: latestAct?.interviewDate ? latestAct.interviewDate.toISOString() : null,
