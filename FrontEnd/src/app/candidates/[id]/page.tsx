@@ -16,6 +16,33 @@ interface ProfileResponse {
   documents: any[];
   notes: any[];
   activityHistory: any[];
+  submissionDetails?: any[];
+  latestSubmission?: {
+    fatherName?: string;
+    dob?: string;
+    altMobileNumber?: string;
+    maritalStatus?: string;
+    qualification?: string;
+    languagesKnown?: string;
+    aadhaarNumber?: string;
+    panNumber?: string;
+    process?: string;
+    currentCtc?: string;
+    expectedCtc?: string;
+    noticePeriod?: string;
+    experience?: string;
+    currentLocation?: string;
+    contactNumber?: string;
+    email?: string;
+    clientName?: string;
+    jobTitle?: string;
+    recruiterNotes?: string;
+    submittedByName?: string;
+    submittedByEmail?: string;
+    submittedAt?: string;
+    updatedAt?: string;
+    originalCvFileName?: string;
+  } | null;
 }
 
 const SOURCE_OPTIONS = [
@@ -93,6 +120,7 @@ export default function CandidateProfilePage() {
       );
       setProfile(data);
       const c = data.candidate;
+      const sub = data.latestSubmission || {};
       setEditForm({
         name: c.name || '',
         email: c.email || '',
@@ -103,12 +131,21 @@ export default function CandidateProfilePage() {
         totalExperience: c.totalExperience || '',
         relevantExperience: c.relevantExperience || '',
         skills: Array.isArray(c.skills) ? c.skills.join(', ') : '',
-        currentCtc: c.currentCtc || '',
-        expectedCtc: c.expectedCtc || '',
-        noticePeriod: c.noticePeriod || '',
+        currentCtc: c.currentCtc || sub.currentCtc || '',
+        expectedCtc: c.expectedCtc || sub.expectedCtc || '',
+        noticePeriod: c.noticePeriod || sub.noticePeriod || '',
         source: c.source || 'manual_entry',
         linkedinUrl: c.linkedinUrl || '',
         summary: c.summary || '',
+        fatherName: sub.fatherName || '',
+        dob: sub.dob || '',
+        altMobileNumber: sub.altMobileNumber || '',
+        maritalStatus: sub.maritalStatus || '',
+        qualification: sub.qualification || '',
+        languagesKnown: sub.languagesKnown || '',
+        aadhaarNumber: sub.aadhaarNumber || '',
+        panNumber: sub.panNumber || '',
+        process: sub.process || '',
       });
     } catch (err: any) {
       setError(err?.message || 'Failed to load candidate profile');
@@ -372,6 +409,8 @@ export default function CandidateProfilePage() {
   const documents = profile?.documents || [];
   const notes = profile?.notes || [];
   const activityHistory = profile?.activityHistory || [];
+  const submissionDetails = profile?.submissionDetails || [];
+  const latestSubmission = profile?.latestSubmission || null;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
@@ -487,6 +526,83 @@ export default function CandidateProfilePage() {
                   <div className="text-slate-400 font-bold uppercase text-[10px]">Notice Period</div>
                   <div className="font-semibold text-slate-800 mt-0.5">{c.noticePeriod || '—'}</div>
                 </div>
+              </div>
+
+              {/* Submission & Personal Details */}
+              <div className="mt-5 pt-5 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                    Submission & Personal Details
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditModal(true)}
+                    className="text-[11px] font-bold text-[#3563E9] hover:underline cursor-pointer"
+                  >
+                    + Edit Submission Details
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 rounded-xl bg-slate-50/90 border border-slate-200/80 p-4 text-xs">
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Father&apos;s Name</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.fatherName || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Date of Birth (DOB)</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.dob || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Alternate Mobile</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.altMobileNumber || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Marital Status</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.maritalStatus || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Qualification</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.qualification || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Languages Known</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.languagesKnown || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Aadhaar Number</div>
+                    <div className="font-semibold text-slate-800 mt-0.5 font-mono">{latestSubmission?.aadhaarNumber || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">PAN Number</div>
+                    <div className="font-semibold text-slate-800 mt-0.5 font-mono uppercase">{latestSubmission?.panNumber || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Process</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{latestSubmission?.process || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase text-[10px]">Submitted By</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">
+                      {latestSubmission?.submittedByName || latestSubmission?.submittedByEmail || '—'}
+                      {latestSubmission?.submittedAt ? (
+                        <div className="text-[10px] font-medium text-slate-400 mt-0.5">
+                          {new Date(latestSubmission.submittedAt).toLocaleString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+                {latestSubmission?.recruiterNotes && (
+                  <div className="mt-3 rounded-xl bg-blue-50/60 border border-blue-200/70 px-3.5 py-2.5 text-xs text-slate-700">
+                    <span className="font-bold text-slate-900">Submission Remarks: </span>
+                    {latestSubmission.recruiterNotes}
+                  </div>
+                )}
               </div>
 
               {/* Skills & Summary */}
@@ -700,6 +816,44 @@ export default function CandidateProfilePage() {
                       </div>
                     );
                   })
+                )}
+
+                {submissionDetails.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Recorded Submission Forms ({submissionDetails.length})
+                    </h3>
+                    <div className="space-y-3">
+                      {submissionDetails.map((sub: any) => (
+                        <div key={sub.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-bold text-slate-900">
+                              {[sub.jobCode, sub.jobTitle || sub.process || 'Submission'].filter(Boolean).join(' · ')}
+                              {sub.clientName ? ` — ${sub.clientName}` : ''}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {sub.submittedByName || sub.submittedByEmail || 'Recruiter'}
+                              {sub.submittedAt ? ` • ${new Date(sub.submittedAt).toLocaleString('en-GB')}` : ''}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
+                            <div><span className="text-slate-400 font-bold">Father:</span> <span className="font-semibold text-slate-800">{sub.fatherName || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">DOB:</span> <span className="font-semibold text-slate-800">{sub.dob || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Alt Mobile:</span> <span className="font-semibold text-slate-800">{sub.altMobileNumber || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Marital:</span> <span className="font-semibold text-slate-800">{sub.maritalStatus || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Qualification:</span> <span className="font-semibold text-slate-800">{sub.qualification || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Languages:</span> <span className="font-semibold text-slate-800">{sub.languagesKnown || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Aadhaar:</span> <span className="font-semibold text-slate-800 font-mono">{sub.aadhaarNumber || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">PAN:</span> <span className="font-semibold text-slate-800 font-mono uppercase">{sub.panNumber || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Current CTC:</span> <span className="font-semibold text-slate-800">{sub.currentCtc || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Expected CTC:</span> <span className="font-semibold text-slate-800">{sub.expectedCtc || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Notice Period:</span> <span className="font-semibold text-slate-800">{sub.noticePeriod || '—'}</span></div>
+                            <div><span className="text-slate-400 font-bold">Location:</span> <span className="font-semibold text-slate-800">{sub.currentLocation || '—'}</span></div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -1012,6 +1166,22 @@ export default function CandidateProfilePage() {
               <input value={editForm.skills || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, skills: e.target.value }))} placeholder="Skills (comma-separated)" className="w-full px-3 py-2 rounded-xl border border-slate-200" />
               <input value={editForm.linkedinUrl || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, linkedinUrl: e.target.value }))} placeholder="LinkedIn URL" className="w-full px-3 py-2 rounded-xl border border-slate-200" />
               <textarea rows={3} value={editForm.summary || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, summary: e.target.value }))} placeholder="Summary" className="w-full px-3 py-2 rounded-xl border border-slate-200" />
+              <div className="pt-2 border-t border-slate-100">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2">
+                  Submission & Personal Dossier Details
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input value={editForm.fatherName || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, fatherName: e.target.value }))} placeholder="Father's Name" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.dob || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, dob: e.target.value }))} placeholder="Date of Birth (e.g. 1998-05-14)" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.altMobileNumber || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, altMobileNumber: e.target.value }))} placeholder="Alternate Mobile Number" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.maritalStatus || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, maritalStatus: e.target.value }))} placeholder="Marital Status (Single / Married)" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.qualification || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, qualification: e.target.value }))} placeholder="Qualification (e.g. B.Tech / BCA / Graduate)" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.languagesKnown || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, languagesKnown: e.target.value }))} placeholder="Languages Known (e.g. English, Hindi)" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.aadhaarNumber || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, aadhaarNumber: e.target.value }))} placeholder="Aadhaar Number" className="px-3 py-2 rounded-xl border border-slate-200" />
+                  <input value={editForm.panNumber || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, panNumber: e.target.value.toUpperCase() }))} placeholder="PAN Number" className="px-3 py-2 rounded-xl border border-slate-200 uppercase" />
+                  <input value={editForm.process || ''} onChange={(e) => setEditForm((p: any) => ({ ...p, process: e.target.value }))} placeholder="Process" className="px-3 py-2 rounded-xl border border-slate-200 sm:col-span-2" />
+                </div>
+              </div>
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setShowEditModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold cursor-pointer">Cancel</button>
                 <button type="submit" disabled={editSaving} className="px-5 py-2 rounded-xl bg-[#3563E9] text-white font-bold cursor-pointer">

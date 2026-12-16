@@ -775,7 +775,7 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
     const mapped = mapDbCandidateToRecord(candFull, candFull.job_id || 'pool');
     const orgId = candFull.organizationId || 'org-tasknera';
 
-    const [resumeCheck, activityHistory, legacyDetailLogs] = await Promise.all([
+    const [resumeCheck, activityHistory, legacyDetailLogs, submissionRows] = await Promise.all([
       loadResumeBinary(candFull.id, candFull.file_hash, candFull.resume_file_url).catch(() => null),
       prisma.activityLog.findMany({
         where: {
@@ -790,11 +790,75 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
           targetType: 'CANDIDATE_SUBMISSION_DETAILS',
           targetId: { startsWith: candFull.id },
         },
-        select: { details: true },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, targetId: true, details: true, createdAt: true },
+      }).catch(() => []),
+      prisma.submission.findMany({
+        where: { candidateId: candFull.id },
+        orderBy: { submittedAt: 'desc' },
+        include: {
+          job: { select: { id: true, jobCode: true, position: true, client: true } },
+          submittedBy: { select: { id: true, name: true, email: true } },
+        },
       }).catch(() => []),
     ]);
 
     const legacyDetailFiles: any[] = [];
+    const normalizedSubmissions: any[] = [];
+    const seenSubKeys = new Set<string>();
+
+    const normalizeSubEntry = (raw: any, fallbackJobId?: string) => {
+      const snap = raw?.dossierSnapshot && typeof raw.dossierSnapshot === 'object' ? raw.dossierSnapshot : {};
+      const pick = (...vals: any[]): string => {
+        for (const v of vals) {
+          const s = String(v ?? '').trim();
+          if (s) return s;
+        }
+        return '';
+      };
+      const jobIdVal = pick(raw?.jobId, raw?.job?.id, fallbackJobId) || undefined;
+      return {
+        id: String(raw?.id || `${candFull.id}:::${jobIdVal || 'profile'}`),
+        candidateId: candFull.id,
+        jobId: jobIdVal,
+        jobCode: raw?.job?.jobCode || undefined,
+        jobTitle: pick(raw?.jobTitle, raw?.job?.position, snap.jobTitle) || undefined,
+        clientName: pick(raw?.clientName, raw?.job?.client, snap.clientName) || undefined,
+        process: pick(raw?.process, snap.process),
+        status: pick(raw?.status) || undefined,
+        atsScore: typeof raw?.atsScore === 'number' ? raw.atsScore : null,
+        candidateName: pick(raw?.candidateName, raw?.name, candFull.name),
+        fatherName: pick(raw?.fatherName, snap.fatherName),
+        contactNumber: pick(raw?.contactNumber, raw?.phone, snap.contactNumber),
+        altMobileNumber: pick(raw?.altMobileNumber, snap.altMobileNumber),
+        email: pick(raw?.email, snap.email),
+        dob: pick(raw?.dob, snap.dob),
+        maritalStatus: pick(raw?.maritalStatus, snap.maritalStatus),
+        qualification: pick(raw?.qualification, snap.qualification),
+        languagesKnown: pick(raw?.languagesKnown, snap.languagesKnown),
+        aadhaarNumber: pick(raw?.aadhaarNumber, snap.aadhaarNumber),
+        panNumber: pick(raw?.panNumber, snap.panNumber).toUpperCase(),
+        currentLocation: pick(raw?.currentLocation, snap.currentLocation),
+        currentCtc: pick(raw?.currentCtc, snap.currentCtc),
+        expectedCtc: pick(raw?.expectedCtc, snap.expectedCtc),
+        noticePeriod: pick(raw?.noticePeriod, snap.noticePeriod),
+        experience: pick(raw?.experience, snap.experience),
+        recruiterNotes: pick(raw?.recruiterNotes, snap.recruiterNotes),
+        originalCvFileName: pick(raw?.originalCvFileName, snap.originalCvFileName) || undefined,
+        submittedByName: pick(raw?.submittedByName, raw?.submittedBy?.name, snap.submittedByName) || undefined,
+        submittedByEmail: pick(raw?.submittedByEmail, raw?.submittedBy?.email, snap.submittedByEmail) || undefined,
+        submittedAt: raw?.submittedAt ? new Date(raw.submittedAt).toISOString() : undefined,
+        updatedAt: raw?.updatedAt ? new Date(raw.updatedAt).toISOString() : undefined,
+      };
+    };
+
+    for (const sub of submissionRows) {
+      const entry = normalizeSubEntry(sub, sub.jobId || undefined);
+      const dedupeKey = entry.jobId ? `job:${entry.jobId}` : `id:${entry.id}`;
+      seenSubKeys.add(dedupeKey);
+      normalizedSubmissions.push(entry);
+    }
+
     for (const row of legacyDetailLogs) {
       const det: any = row.details || {};
       if (Array.isArray(det.files)) {
@@ -813,15 +877,84 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
           });
         }
       }
+      const entry = normalizeSubEntry({
+        ...det,
+        id: det.id || row.targetId || row.id,
+        submittedAt: det.submittedAt || row.createdAt,
+        updatedAt: det.updatedAt || row.createdAt,
+      });
+      const dedupeKey = entry.jobId ? `job:${entry.jobId}` : `id:${entry.id}`;
+      if (seenSubKeys.has(dedupeKey)) {
+        const idx = normalizedSubmissions.findIndex(
+          (s) => (s.jobId ? `job:${s.jobId}` : `id:${s.id}`) === dedupeKey
+        );
+        if (idx >= 0) {
+          const cur = normalizedSubmissions[idx];
+          for (const [k, v] of Object.entries(entry)) {
+            if (!cur[k] && v) cur[k] = v;
+          }
+        }
+      } else {
+        seenSubKeys.add(dedupeKey);
+        normalizedSubmissions.push(entry);
+      }
     }
+
+    normalizedSubmissions.sort((a, b) => {
+      const ta = new Date(a.updatedAt || a.submittedAt || 0).getTime();
+      const tb = new Date(b.updatedAt || b.submittedAt || 0).getTime();
+      return tb - ta;
+    });
+
+    const firstNonEmpty = (field: string): string => {
+      for (const s of normalizedSubmissions) {
+        const val = String(s?.[field] || '').trim();
+        if (val) return val;
+      }
+      return '';
+    };
+
+    const parsedEduSummary = Array.isArray(candFull.education) && candFull.education.length > 0
+      ? candFull.education.map((ed: any) => [ed.degree, ed.field].filter(Boolean).join(' - ')).filter(Boolean).join(', ')
+      : '';
+    const parsedLangSummary = Array.isArray(candFull.languages) && candFull.languages.length > 0
+      ? candFull.languages.map((l: any) => l.language).filter(Boolean).join(', ')
+      : '';
+
+    const latestSubmission = {
+      fatherName: firstNonEmpty('fatherName'),
+      dob: firstNonEmpty('dob'),
+      altMobileNumber: firstNonEmpty('altMobileNumber'),
+      maritalStatus: firstNonEmpty('maritalStatus'),
+      qualification: firstNonEmpty('qualification') || parsedEduSummary,
+      languagesKnown: firstNonEmpty('languagesKnown') || parsedLangSummary,
+      aadhaarNumber: firstNonEmpty('aadhaarNumber'),
+      panNumber: firstNonEmpty('panNumber'),
+      process: firstNonEmpty('process'),
+      currentCtc: candFull.currentCtc || firstNonEmpty('currentCtc'),
+      expectedCtc: candFull.expectedCtc || firstNonEmpty('expectedCtc'),
+      noticePeriod: candFull.noticePeriod || firstNonEmpty('noticePeriod'),
+      experience: firstNonEmpty('experience') || candFull.total_experience || '',
+      currentLocation: firstNonEmpty('currentLocation') || candFull.location || '',
+      contactNumber: firstNonEmpty('contactNumber') || candFull.phone || '',
+      email: firstNonEmpty('email') || candFull.email || '',
+      clientName: firstNonEmpty('clientName'),
+      jobTitle: firstNonEmpty('jobTitle'),
+      recruiterNotes: firstNonEmpty('recruiterNotes'),
+      submittedByName: firstNonEmpty('submittedByName'),
+      submittedByEmail: firstNonEmpty('submittedByEmail'),
+      submittedAt: firstNonEmpty('submittedAt'),
+      updatedAt: firstNonEmpty('updatedAt'),
+      originalCvFileName: firstNonEmpty('originalCvFileName') || resumeCheck?.fileName || candFull.resume_file_url || '',
+    };
 
     const sanitizedCandidate = sanitizeCandidateForCaller(
       {
         ...mapped,
         candidateCode: candFull.candidateCode || null,
-        currentCtc: candFull.currentCtc || null,
-        expectedCtc: candFull.expectedCtc || null,
-        noticePeriod: candFull.noticePeriod || null,
+        currentCtc: candFull.currentCtc || latestSubmission.currentCtc || null,
+        expectedCtc: candFull.expectedCtc || latestSubmission.expectedCtc || null,
+        noticePeriod: candFull.noticePeriod || latestSubmission.noticePeriod || null,
         noticePeriodDays: candFull.noticePeriodDays ?? null,
         linkedinUrl: candFull.linkedinUrl || null,
         isBlacklisted: Boolean(candFull.isBlacklisted),
@@ -839,6 +972,8 @@ export const getCandidateProfileFull = async (req: AuthRequest, res: Response): 
       documents: [...(candFull.documents || []), ...legacyDetailFiles],
       notes: candFull.notes || [],
       activityHistory,
+      submissionDetails: normalizedSubmissions,
+      latestSubmission,
     });
   } catch (err: any) {
     console.error('[Get Candidate Profile Error]:', err);
@@ -992,6 +1127,106 @@ export const updateCandidateProfile = async (req: AuthRequest, res: Response): P
         isBlacklisted: updated.isBlacklisted,
       }
     );
+
+    const hasSubmissionFieldUpdates = [
+      'fatherName',
+      'dob',
+      'altMobileNumber',
+      'maritalStatus',
+      'qualification',
+      'languagesKnown',
+      'aadhaarNumber',
+      'panNumber',
+      'process',
+    ].some((k) => body[k] !== undefined);
+
+    if (hasSubmissionFieldUpdates) {
+      const validAuditOrg = (await resolveAuditOrgId(prisma, orgId)) || null;
+      const nowIso = new Date().toISOString();
+      const existingSubLogs = await prisma.auditLog
+        .findMany({
+          where: { targetType: 'CANDIDATE_SUBMISSION_DETAILS', targetId: { startsWith: candidateId } },
+          orderBy: { createdAt: 'desc' },
+        })
+        .catch(() => []);
+      const baseDet = (existingSubLogs[0]?.details && typeof existingSubLogs[0].details === 'object'
+        ? existingSubLogs[0].details
+        : {}) as Record<string, any>;
+
+      const pickUpdate = (key: string, fallback = '') =>
+        body[key] !== undefined ? String(body[key] || '').trim() : String(baseDet[key] || fallback);
+
+      const mergedSubPayload = {
+        ...baseDet,
+        id: baseDet.id || candidateId,
+        candidateId,
+        name: updated.name,
+        email: updated.email || baseDet.email || '',
+        contactNumber: updated.phone || baseDet.contactNumber || '',
+        currentLocation: updated.location || baseDet.currentLocation || '',
+        currentCtc: updated.currentCtc || baseDet.currentCtc || '',
+        expectedCtc: updated.expectedCtc || baseDet.expectedCtc || '',
+        noticePeriod: updated.noticePeriod || baseDet.noticePeriod || '',
+        experience: updated.total_experience || baseDet.experience || '',
+        fatherName: pickUpdate('fatherName'),
+        dob: pickUpdate('dob'),
+        altMobileNumber: pickUpdate('altMobileNumber'),
+        maritalStatus: pickUpdate('maritalStatus'),
+        qualification: pickUpdate('qualification'),
+        languagesKnown: pickUpdate('languagesKnown'),
+        aadhaarNumber: pickUpdate('aadhaarNumber'),
+        panNumber: pickUpdate('panNumber').toUpperCase(),
+        process: pickUpdate('process'),
+        organizationId: orgId,
+        updatedAt: nowIso,
+        submittedAt: baseDet.submittedAt || nowIso,
+      };
+
+      if (existingSubLogs[0]) {
+        await prisma.auditLog
+          .update({
+            where: { id: existingSubLogs[0].id },
+            data: {
+              action: 'CANDIDATE_DETAILS_UPDATED',
+              details: mergedSubPayload as any,
+            },
+          })
+          .catch(() => null);
+      } else {
+        await prisma.auditLog
+          .create({
+            data: {
+              organizationId: validAuditOrg,
+              userId: isUuid(req.user?.userId) ? req.user?.userId : null,
+              action: 'CANDIDATE_DETAILS_UPDATED',
+              targetType: 'CANDIDATE_SUBMISSION_DETAILS',
+              targetId: candidateId,
+              details: mergedSubPayload as any,
+            },
+          })
+          .catch(() => null);
+      }
+
+      await prisma.submission
+        .updateMany({
+          where: { candidateId },
+          data: {
+            ...(body.fatherName !== undefined ? { fatherName: mergedSubPayload.fatherName || null } : {}),
+            ...(body.dob !== undefined ? { dob: mergedSubPayload.dob || null } : {}),
+            ...(body.altMobileNumber !== undefined ? { altMobileNumber: mergedSubPayload.altMobileNumber || null } : {}),
+            ...(body.maritalStatus !== undefined ? { maritalStatus: mergedSubPayload.maritalStatus || null } : {}),
+            ...(body.qualification !== undefined ? { qualification: mergedSubPayload.qualification || null } : {}),
+            ...(body.languagesKnown !== undefined ? { languagesKnown: mergedSubPayload.languagesKnown || null } : {}),
+            ...(body.aadhaarNumber !== undefined ? { aadhaarNumber: mergedSubPayload.aadhaarNumber || null } : {}),
+            ...(body.panNumber !== undefined ? { panNumber: mergedSubPayload.panNumber || null } : {}),
+            ...(body.process !== undefined ? { process: mergedSubPayload.process || null } : {}),
+            ...(updated.currentCtc ? { currentCtc: updated.currentCtc } : {}),
+            ...(updated.expectedCtc ? { expectedCtc: updated.expectedCtc } : {}),
+            ...(updated.noticePeriod ? { noticePeriod: updated.noticePeriod } : {}),
+          },
+        })
+        .catch(() => null);
+    }
 
     await recordActivityLog({
       organizationId: (await resolveAuditOrgId(prisma, orgId)) || orgId,
