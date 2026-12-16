@@ -8,6 +8,7 @@ import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
 import { downloadOriginalJd, MissingOriginalJdError, uploadOriginalJd } from '@/lib/downloadJdDocument';
+import ClientPipelineBoard from '@/components/ClientPipelineBoard';
 
 interface ClientContactPerson {
   id: string;
@@ -162,7 +163,7 @@ export default function ClientDetailsPage() {
     String(user?.role || '').toUpperCase() === 'SUPER_ADMIN' || user?.allowJdUpload !== false;
 
   const [details, setDetails] = useState<ClientDetailsResponse | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'jobs' | 'submissions' | 'feedback' | 'performance'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'jobs' | 'pipeline' | 'submissions' | 'feedback' | 'performance'>('overview');
   const [feedbackFilter, setFeedbackFilter] = useState<'all' | 'screened' | 'client'>('all');
   const [jobSearch, setJobSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -611,6 +612,7 @@ export default function ClientDetailsPage() {
               {[
                 { id: 'overview', label: 'Client Overview & Commercials' },
                 { id: 'jobs', label: `Active Jobs (${details.activeJobs.length})` },
+                { id: 'pipeline', label: 'Pipeline (All JDs)' },
                 { id: 'submissions', label: `Submitted Candidates (${details.submittedCandidates.length})` },
                 { id: 'feedback', label: `Feedback History (${details.feedbackHistory.length})` },
                 { id: 'performance', label: 'Client Performance' },
@@ -837,6 +839,16 @@ export default function ClientDetailsPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {/* TAB 2B: COMMON PIPELINE ACROSS ALL JDS FOR THIS CLIENT */}
+            {activeTab === 'pipeline' && (
+              <ClientPipelineBoard
+                clientId={clientId}
+                clientName={ov.name}
+                clientJobs={details.activeJobs}
+                onNotify={showToast}
+              />
             )}
 
             {/* TAB 3: SUBMITTED CANDIDATES & RESPONSE TRACKING */}
