@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { fetchApi } from '@/lib/api';
 import { getResolvedBackendUrl } from '@/lib/backendUrl';
@@ -167,6 +168,7 @@ export default function ClientPipelineBoard({
   clientJobs,
   onNotify,
 }: ClientPipelineBoardProps) {
+  const router = useRouter();
   const { user, token, isLoading: authLoading } = useAuth();
 
   const [candidates, setCandidates] = useState<BoardCandidate[]>([]);
@@ -892,13 +894,15 @@ export default function ClientPipelineBoard({
                               setDraggedCandidateId(null);
                               setDragOverStage(null);
                             }}
-                            className={`relative rounded-xl bg-white border border-slate-200/90 px-3.5 py-3 shadow-2xs hover:border-slate-300 hover:shadow-sm transition ${
-                              canManageStages ? 'cursor-grab active:cursor-grabbing' : ''
+                            onClick={() => router.push(`/candidates/${encodeURIComponent(cand.id)}`)}
+                            title={`Open ${cand.name}'s profile`}
+                            className={`group relative rounded-xl bg-white border border-slate-200/90 px-3.5 py-3 shadow-2xs hover:border-[#3563E9]/50 hover:shadow-sm transition cursor-pointer ${
+                              canManageStages ? 'active:cursor-grabbing' : ''
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
-                                <div className="text-[13px] font-bold text-[#101828] truncate">
+                                <div className="text-[13px] font-bold text-[#101828] group-hover:text-[#3563E9] transition-colors truncate">
                                   {cand.name}
                                 </div>
 
@@ -950,6 +954,13 @@ export default function ClientPipelineBoard({
 
                                 {openMenuId === cand.cardKey && (
                                   <div className="absolute right-0 top-7 z-[120] w-48 rounded-xl border border-slate-200 bg-white py-1.5 shadow-xl text-xs">
+                                    <Link
+                                      href={`/candidates/${encodeURIComponent(cand.id)}`}
+                                      onClick={() => setOpenMenuId(null)}
+                                      className="block w-full px-3 py-1.5 text-left font-semibold text-[#3563E9] hover:bg-blue-50 cursor-pointer"
+                                    >
+                                      👤 View Candidate Profile
+                                    </Link>
                                     <button
                                       type="button"
                                       disabled={busyCvId === cand.id}
@@ -982,7 +993,10 @@ export default function ClientPipelineBoard({
                             </div>
 
                             {isRoundStage && (
-                              <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <div
+                                className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 {roundOutcome ? (
                                   <span
                                     className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -1018,7 +1032,10 @@ export default function ClientPipelineBoard({
                             )}
 
                             {canManageStages && (
-                              <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between">
+                              <div
+                                className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
                                   disabled={!prevStage}

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/AuthContext';
@@ -165,6 +165,7 @@ const resolveDisplayStageForActivePipeline = (
 
 export default function ClientJobPipelinePage() {
   const params = useParams();
+  const router = useRouter();
   const { user, token, isLoading: authLoading } = useAuth();
 
   const clientId = decodeURIComponent(String(params?.id || '').trim());
@@ -992,14 +993,16 @@ export default function ClientJobPipelinePage() {
                                 setDraggedCandidateId(null);
                                 setDragOverStage(null);
                               }}
-                              className={`relative rounded-xl bg-white border border-slate-200/90 px-3.5 py-3 shadow-2xs hover:border-slate-300 hover:shadow-sm transition ${
-                                canManageStages ? 'cursor-grab active:cursor-grabbing' : ''
+                              onClick={() => router.push(`/candidates/${encodeURIComponent(cand.id)}`)}
+                              title={`Open ${cand.name}'s profile`}
+                              className={`group relative rounded-xl bg-white border border-slate-200/90 px-3.5 py-3 shadow-2xs hover:border-[#3563E9]/50 hover:shadow-sm transition cursor-pointer ${
+                                canManageStages ? 'active:cursor-grabbing' : ''
                               }`}
                             >
                               {/* Top Row: Name + Context Menu */}
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="text-[13px] font-bold text-[#101828] truncate">
+                                  <div className="text-[13px] font-bold text-[#101828] group-hover:text-[#3563E9] transition-colors truncate">
                                     {cand.name}
                                   </div>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
@@ -1042,6 +1045,13 @@ export default function ClientJobPipelinePage() {
 
                                   {openMenuId === cand.id && (
                                     <div className="absolute right-0 top-7 z-[120] w-48 rounded-xl border border-slate-200 bg-white py-1.5 shadow-xl text-xs">
+                                      <Link
+                                        href={`/candidates/${encodeURIComponent(cand.id)}`}
+                                        onClick={() => setOpenMenuId(null)}
+                                        className="block w-full px-3 py-1.5 text-left font-semibold text-[#3563E9] hover:bg-blue-50 cursor-pointer"
+                                      >
+                                        👤 View Candidate Profile
+                                      </Link>
                                       <button
                                         type="button"
                                         disabled={busyCvId === cand.id}
@@ -1075,7 +1085,10 @@ export default function ClientJobPipelinePage() {
 
                               {/* Round Outcome Row (Pass / Fail) on Round 1 / Round 2 / Round 3 */}
                               {isRoundStage && (
-                                <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                                <div
+                                  className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
                                   {roundOutcome ? (
                                     <span
                                       className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -1112,7 +1125,10 @@ export default function ClientJobPipelinePage() {
 
                               {/* Bottom Quick Navigation Arrows (Admin only) */}
                               {canManageStages && (
-                                <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between">
+                                <div
+                                  className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
                                   <button
                                     type="button"
                                     disabled={!prevStage}
