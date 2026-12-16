@@ -782,7 +782,19 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
       return;
     }
 
-    const { candidateId, requisitionId, stage, dossier, interviewInfo, notes, requisitionTitle, role, clientName } = req.body || {};
+    const {
+      candidateId,
+      requisitionId,
+      previousRequisitionId,
+      reassignFromPreviousJob,
+      stage,
+      dossier,
+      interviewInfo,
+      notes,
+      requisitionTitle,
+      role,
+      clientName,
+    } = req.body || {};
     if (!candidateId) {
       res.status(400).json({ error: 'candidateId is required' });
       return;
@@ -845,6 +857,33 @@ export const savePipelineStageController = async (req: AuthRequest, res: Respons
         .catch(() => null);
 
       const fkOrgId = (await resolveAuditFkOrgId(candOrg)) || 'org-tasknera';
+      const prevJobId = isUuid(previousRequisitionId) ? String(previousRequisitionId).trim() : '';
+      if (reassignFromPreviousJob === true && prevJobId && prevJobId !== targetJobId) {
+        await prisma.candidateApplication
+          .updateMany({
+            where: {
+              job_id: prevJobId,
+              candidate_id: candidateId,
+              status: { not: 'archived_orphan' },
+            },
+            data: {
+              status: 'archived_orphan',
+              updated_at: stageTimestamp,
+            },
+          })
+          .catch(() => null);
+
+        // If a legacy unscoped PIPELINE_CANDIDATE_STATE still points at the replaced job, point it to the new job
+        await prisma.auditLog
+          .deleteMany({
+            where: {
+              targetType: 'PIPELINE_CANDIDATE_STATE',
+              targetId: `${String(candidateId)}::${prevJobId}`,
+            },
+          })
+          .catch(() => null);
+      }
+
       await prisma.candidateHiringActivity
         .create({
           data: {

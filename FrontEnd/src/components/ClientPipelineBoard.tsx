@@ -190,6 +190,12 @@ export default function ClientPipelineBoard({
   const [shortlistJobId, setShortlistJobId] = useState<string>('');
   const [shortlistError, setShortlistError] = useState<string>('');
 
+  // Move to Round 1 (Choose Client JD) Modal
+  const [round1Target, setRound1Target] = useState<BoardCandidate | null>(null);
+  const [round1JobId, setRound1JobId] = useState<string>('');
+  const [round1KeepPrevious, setRound1KeepPrevious] = useState<boolean>(false);
+  const [round1Error, setRound1Error] = useState<string>('');
+
   // Round Pass / Fail Modal
   const [feedbackTarget, setFeedbackTarget] = useState<BoardCandidate | null>(null);
   const [feedbackResult, setFeedbackResult] = useState<'Pass' | 'Fail'>('Pass');
@@ -372,6 +378,7 @@ export default function ClientPipelineBoard({
       requisitionTitle?: string;
       role?: string;
       clientName?: string;
+      reassignFromPreviousJob?: boolean;
     }
   ) => {
     if (!canManageStages) {
@@ -387,6 +394,8 @@ export default function ClientPipelineBoard({
     const targetReqTitle = roleOverride?.requisitionTitle || candidate.requisitionTitle;
     const targetRole = roleOverride?.role || candidate.role || targetReqTitle;
     const targetClient = roleOverride?.clientName || candidate.clientName || clientName;
+    const isDifferentJob = targetReqId !== candidate.requisitionId;
+    const shouldReassign = roleOverride?.reassignFromPreviousJob !== false && isDifferentJob;
 
     const movedToAnotherClient =
       Boolean(roleOverride?.clientName) &&
@@ -394,15 +403,50 @@ export default function ClientPipelineBoard({
       !jobLookup.byId.has(String(targetReqId).toLowerCase());
 
     const prevCandidates = candidates;
+    const nextCardKey = `${candidate.id}::${targetReqId}`;
     setCandidates((prev) => {
       if (movedToAnotherClient) {
         return prev.filter((c) => c.cardKey !== candidate.cardKey);
       }
-      return prev.map((c) =>
+      if (isDifferentJob && !shouldReassign) {
+        const existsTarget = prev.some((c) => c.cardKey === nextCardKey);
+        if (existsTarget) {
+          return prev.map((c) =>
+            c.cardKey === nextCardKey
+              ? {
+                  ...c,
+                  stage: nextStage,
+                  requisitionId: targetReqId,
+                  requisitionTitle: targetReqTitle,
+                  role: targetRole,
+                  clientName: targetClient,
+                }
+              : c
+          );
+        }
+        return [
+          {
+            ...candidate,
+            cardKey: nextCardKey,
+            stage: nextStage,
+            requisitionId: targetReqId,
+            requisitionTitle: targetReqTitle,
+            role: targetRole,
+            clientName: targetClient,
+          },
+          ...prev,
+        ];
+      }
+
+      const withoutDuplicateTarget = isDifferentJob
+        ? prev.filter((c) => c.cardKey !== nextCardKey)
+        : prev;
+
+      return withoutDuplicateTarget.map((c) =>
         c.cardKey === candidate.cardKey
           ? {
               ...c,
-              cardKey: `${c.id}::${targetReqId}`,
+              cardKey: nextCardKey,
               stage: nextStage,
               requisitionId: targetReqId,
               requisitionTitle: targetReqTitle,
@@ -420,6 +464,8 @@ export default function ClientPipelineBoard({
           method: 'POST',
           body: JSON.stringify({
             candidateId: candidate.id,
+            previousRequisitionId: candidate.requisitionId,
+            reassignFromPreviousJob: shouldReassign,
             requisitionId: targetReqId,
             requisitionTitle: targetReqTitle,
             role: targetRole,
@@ -432,7 +478,9 @@ export default function ClientPipelineBoard({
       onNotify(
         movedToAnotherClient
           ? `Shortlisted ${candidate.name} for "${targetReqTitle}"`
-          : `Moved ${candidate.name} to ${nextStage}`
+          : isDifferentJob
+            ? `Moved ${candidate.name} to ${nextStage} for "${targetReqTitle}"`
+            : `Moved ${candidate.name} to ${nextStage}`
       );
       if (typeof window !== 'undefined') {
         lastSelfSyncAtRef.current = Date.now();
@@ -461,7 +509,40 @@ export default function ClientPipelineBoard({
       return;
     }
 
+    if (targetStage === 'Round 1' && clientJobs.length > 0) {
+      const matchedCurrent = clientJobs.find(
+        (j) => j.id.toLowerCase() === String(candidate.requisitionId || '').toLowerCase()
+      );
+      setRound1Target(candidate);
+      setRound1JobId(matchedCurrent?.id || clientJobs[0]?.id || '');
+      setRound1KeepPrevious(false);
+      setRound1Error('');
+      return;
+    }
+
     void commitStageMove(candidate, targetStage);
+  };
+
+  const handleConfirmRound1 = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!round1Target) return;
+
+    const pickedJob = clientJobs.find((j) => j.id === round1JobId);
+    if (!pickedJob) {
+      setRound1Error(`Please choose a JD linked to ${clientName}.`);
+      return;
+    }
+
+    const target = round1Target;
+    const isSameJob = pickedJob.id === target.requisitionId;
+    setRound1Target(null);
+    void commitStageMove(target, 'Round 1', {
+      requisitionId: pickedJob.id,
+      requisitionTitle: pickedJob.position,
+      role: isSameJob ? target.role || pickedJob.position : pickedJob.position,
+      clientName,
+      reassignFromPreviousJob: !isSameJob && !round1KeepPrevious,
+    });
   };
 
   const handleConfirmShortlist = (e: React.FormEvent<HTMLFormElement>) => {
@@ -1083,6 +1164,97 @@ export default function ClientPipelineBoard({
                   className="rounded-xl bg-[#3563E9] px-5 py-2 text-xs font-bold text-white hover:bg-[#2851D6] cursor-pointer"
                 >
                   Shortlist Candidate
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* Move to Round 1 (Choose Client JD) Modal */}
+      {round1Target && (
+        <div
+          className="fixed inset-0 z-[320] flex items-center justify-center bg-slate-950/50 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setRound1Target(null);
+          }}
+        >
+          <section className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <span className="inline-flex items-center rounded-full bg-purple-50 px-2.5 py-0.5 text-[11px] font-bold text-purple-700">
+              Move to Round 1
+            </span>
+            <h2 className="mt-2 text-lg font-bold text-[#101828]">
+              Select JD for Round 1
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Choose which <span className="font-semibold text-slate-700">{clientName}</span> JD you are moving{' '}
+              <span className="font-semibold text-slate-700">{round1Target.name}</span> to Round 1 for.
+            </p>
+
+            <form className="mt-4 space-y-4" onSubmit={handleConfirmRound1}>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Current Application JD
+                </div>
+                <div className="mt-1 font-bold text-slate-900">
+                  {round1Target.requisitionTitle}
+                </div>
+              </div>
+
+              <label className="block text-xs font-semibold text-slate-700">
+                Target JD ({clientName}) <span className="text-rose-600">*</span>
+                <select
+                  required
+                  value={round1JobId}
+                  onChange={(e) => {
+                    setRound1JobId(e.target.value);
+                    if (round1Error) setRound1Error('');
+                  }}
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-[#3563E9]"
+                >
+                  <option value="">Select a JD for {clientName}...</option>
+                  {clientJobs.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.jobCode ? `${j.jobCode} · ` : ''}
+                      {j.position}
+                      {j.id === round1Target.requisitionId ? ' (Current JD)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {round1JobId && round1JobId !== round1Target.requisitionId && (
+                <label className="flex items-start gap-2.5 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={round1KeepPrevious}
+                    onChange={(e) => setRound1KeepPrevious(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-[#3563E9] focus:ring-[#3563E9]"
+                  />
+                  <span>
+                    Also keep <span className="font-semibold">{round1Target.requisitionTitle}</span> active in{' '}
+                    <span className="font-semibold">{round1Target.stage}</span> (uncheck to transfer cleanly to the selected JD).
+                  </span>
+                </label>
+              )}
+
+              {round1Error && (
+                <p className="text-xs font-semibold text-rose-600">{round1Error}</p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRound1Target(null)}
+                  className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#3563E9] px-5 py-2 text-xs font-bold text-white hover:bg-[#2851D6] cursor-pointer"
+                >
+                  Move to Round 1
                 </button>
               </div>
             </form>
